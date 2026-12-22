@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 570 180" fill="none">
+<defs>
+ <linearGradient id="top" x2="1" y2="1"><stop stop-color="#9bccff"/><stop offset="1" stop-color="#4079fa"/></linearGradient>
+ <linearGradient id="side"><stop stop-color="#699cff"/><stop offset=".5" stop-color="#4f80fd"/><stop offset=".501" stop-color="#3367f8"/><stop offset="1" stop-color="#5483fb"/></linearGradient>
+ <linearGradient id="aqua" x2="1" y2="1"><stop stop-color="#dcfaff"/><stop offset="1" stop-color="#58d1eb"/></linearGradient>
+ <pattern id="grid" width="120" height="60" patternUnits="userSpaceOnUse"><path d="m0 0 120 60M0 60 120 0" stroke="#bdd5f9" stroke-width=".9"/><circle cx="60" cy="30" r="1.5" fill="#94bdfa"/></pattern>
+ <linearGradient id="fade"><stop stop-color="white" stop-opacity="0"/><stop offset=".55" stop-color="white"/></linearGradient>
+ <mask id="mask"><path fill="url(#fade)" d="M0 0h570v180H0z"/></mask>
+ <g id="plate" stroke="#f6fbff" stroke-width="1.4" stroke-linejoin="round">
+  <path d="M-66 0v13L0 47l66-34V0" fill="url(#side)"/>
+  <path d="M-66 0 0-34 66 0 0 34z" fill="url(#top)"/>
+ </g>
+ <g id="node" stroke="#fff" stroke-width="2"><path d="m-24 0 24-12L24 0v15L0 27l-24-12Z" fill="#6b9dfd"/><path d="m-24 0 24-12L24 0 0 12Z" fill="#c1daff"/><path d="M0 12v15"/></g>
+</defs>
+<g mask="url(#mask)">
+ <path fill="url(#grid)" d="M0 0h570v180H0z"/>
+ <path d="M60 90 180 30l180 90L600 0M120 240l240-120 180 90M240-60l180 90 120-60M180 210l120-60 60 30" stroke="#9bbefa" stroke-width="2"/>
+ <path d="m240 60 120-60 120 60v60l60 30 60-30M240 180l-60-30 60-30" stroke="#62b4fd" stroke-dasharray="5 4" stroke-width="1.6"/>
+ <use href="#node" x="180" y="14"/><use href="#node" x="480" y="45"/><use href="#node" x="240" y="166"/>
+ <g fill="#fff" stroke="#689fea" stroke-width="2.5"><ellipse cx="240" cy="120" rx="8" ry="4"/><ellipse cx="540" cy="150" rx="8" ry="4"/><ellipse cx="420" cy="30" rx="8" ry="4"/></g>
+ <path d="M273 120 360 76l87 44-87 44Z" fill="#4f89fa" opacity=".13"/>
+ <g transform="translate(360 110)"><use href="#plate"/><use href="#plate" y="-25"/><use href="#plate" y="-50"/>
+ <path d="M-32-50 0-66l32 16L0-34z" fill="url(#aqua)" stroke="#f6fbff" stroke-width="2"/>
+ <path d="M0-84v-21m0 71v-16m-32 0v-34L0-100l32 16v34" stroke="white" stroke-width="1.5"/>
+ <path d="M-32-84 0-68l32-16-32-16Z" fill="#e9fbff" fill-opacity=".91" stroke="white" stroke-width="1.4"/>
+ <path d="M0-68v34l-32-16v-34Z" fill="#90ddff" fill-opacity=".6" stroke="white" stroke-width="1.4"/>
+ <path d="M0-68v34l32-16v-34Z" fill="#4fb1fa" fill-opacity=".6" stroke="white" stroke-width="1.4"/></g>
+</g>
+</svg>

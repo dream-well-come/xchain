@@ -1,0 +1,86 @@
+"""回环 HTTP 宿主的私有标准输入输出通道。没有浏览器可调用的通用 RPC。"""
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+from contextlib import ExitStack, nullcontext
+
+from xchain.crypto import SigningCancelled, SigningUnavailable, SignatureMismatch
+from xchain.protocol.guard import IdentityRefused
+from claimant import exclusive
+from terms import MarketError, require
+
+
+def user_error(error):
+    if isinstance(error, MarketError):
+        return str(error)
+    if isinstance(error, IdentityRefused):
+        return '身份凭证、输入或链尖状态已变化，已停止签字，请同步后核对'
+    if isinstance(error, SigningCancelled):
+        return '已取消签字，请核对原订单状态'
+    if isinstance(error, SigningUnavailable):
+        return '签名器暂不可用，请检查原授权设备'
+    if isinstance(error, SignatureMismatch):
+        return '签名与原授权不符，已停止提交'
+    return '请求未确认，请刷新核对链上状态，勿重复付款'
+
+
+def gateway(market, database, session, sandbox=None):
+    def dispatch(op, did=None, **args):
+        if op=='session':
+            if sandbox:
+                user = args.get('testDid') or next(iter(market.wallets))
+                if user not in market.wallets:
+                    user=next(iter(market.wallets))
+            else:
+                user=session(args.get('cookie',''))
+            require(user in market.wallets, '请先通过宿主身份验证')
+            return user
+        require(did in market.wallets, '身份不可用')
+        action=args.get('data',{}).get('action')
+        # seal 会请求另一进程自行获取链锁核验。网关本身顺序处理命令。
+        with (nullcontext() if op=='transfer' and action in ('seal','custodyKey') else exclusive(database)):
+            if op=='snapshot':
+                state=market.snapshot(did)
+                state['chain']['isolated']=bool(sandbox)
+                return state
+            if op=='submit':
+                result=market.submit(did,args['record'],args.get('context') or {})
+            elif op=='transfer':
+                result=market.transfer(did,args['data'])
+            else:
+                raise ValueError('未知请求')
+        return sandbox.confirm(result,action) if sandbox else result
+
+    print(json.dumps(dict(ready=True)),flush=True)
+    for line in sys.stdin:
+        try:
+            response=dict(result=dispatch(**json.loads(line)))
+        except Exception as e:
+            # 不把节点日志、认证文件、签名、请求内容或解锁脚本写到页面及日志。
+            print('RC2 请求未完成',type(e).__name__,file=sys.stderr)
+            response=dict(error=user_error(e))
+        print(json.dumps(response,ensure_ascii=False),flush=True)
+
+
+if __name__=='__main__':
+    os.umask(0o077)
+    parser=argparse.ArgumentParser()
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--isolated',type=Path)
+    mode.add_argument('--provider',type=Path)
+    args=parser.parse_args()
+    if args.isolated:
+        from sandbox import Sandbox, node
+        with ExitStack() as stack:
+            root=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='ds-',dir='/tmp')))
+            demo=Sandbox(stack.enter_context(node(args.isolated,root)),root)
+            gateway(stack.enter_context(demo.market()),root/'chain.db',None,demo)
+    else:
+        # 由宿主提供已授权钱包、节点、保管服务和会话解析器，禁止回退到演示签名器。
+        provider=runpy.run_path(str(args.provider.resolve(strict=True)))
+        with provider['connect']() as (market,database,session):
+            gateway(market,database,session)

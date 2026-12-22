@@ -1,0 +1,311 @@
+import { esc, icon, action, dataTitle, nameOf, money, stars, when, options, modelSelect } from './ui.js';
+import { licenses, modes, deliveries, deliveryOptions, demandOpen, fits, responsesFor, checkQuote, buyerTotal, canSample, canEditListing, canEditDemand, identityIssue } from './community.js';
+import { peerOf, reputation, isConfirmed, canReview } from './reputation.js';
+import { permissionsView, profileLink, sampleButton, statusOf, tradeNotices } from './views.js';
+import { models } from './match.js';
+import { disclosed, fileFingerprint } from './trade.js';
+import { resaleLookup } from './rights.js';
+import { sampleLabel } from './sample.js';
+import { MAX_READ_BYTES } from './source.js';
+import { rightsView } from './rights-view.js';
+
+const row = (label, value) => `<div class="pair"><small>${label}</small><b>${esc(value)}</b></div>`;
+const hidden = (key, value) => `<input type="hidden" name="${key}" value="${esc(value)}">`;
+const reference = (kind, item, editing = false) => hidden(kind + 'Id', item.id) +
+  (editing || item.revision ? hidden(kind + 'Revision', item.revision ?? 0) : '');
+const area = (key, label, value = '') => `<label>${label}<textarea name="${key}" maxlength="500" required>${esc(value)}</textarea></label>`;
+const amountField = (key, label, value = '', optional = false) => `<label>${label}（聪）<input name="${key}" value="${esc(value)}" inputmode="numeric" pattern="[1-9][0-9]*" ${optional ? '' : 'required'} placeholder="${optional ? '选填，不限' : '输入正整数'}"></label>`;
+const select = (key, label, values, current) => `<label>${label}<select name="${key}">${Object.entries(values).map(([id, name]) =>
+  `<option value="${esc(id)}"${id === current ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select></label>`;
+
+function tagField(tags, model) {
+  const ai = models[model]?.label;
+  return `<div class="tag-field"><label>公开标签（选填）<input name="tags" maxlength="180" value="${esc(tags?.join('、'))}"
+    placeholder="逗号或顿号分隔，最多 8 个，每个限 20 字"></label>
+    <div>${action('suggest', '', '推荐标签')}${ai ? action('synonym', '', '查找近义标签') : ''}
+      <small>${ai || '关键词匹配'}</small></div>
+    <div class="suggestions" role="status"></div></div>`;
+}
+
+export function updateDelivery(form) {
+  const { fingerprint, delivery } = form.elements;
+  const choices = deliveryOptions(fingerprint.value), previous = delivery.value;
+  delivery.innerHTML = options(choices);
+  if (Object.hasOwn(choices, previous)) delivery.value = previous;
+  const helper = form.querySelector('.assistant');
+  if (helper) helper.hidden = delivery.value === 'link';
+}
+
+function publish(s, model, draft, edit) {
+  const assets = s.assets.filter(a => a.owner === s.did);
+  const asset = edit ?? draft?.asset ?? assets[0];
+  if (!asset) return ['发布数据', action('assess-data', '', '选择数据后发布', 'soft')];
+  const sampleable = canSample(asset.fingerprint) && !(draft?.file?.size > MAX_READ_BYTES);
+  const sample = sampleable && edit?.sample;
+  const rights = rightsView(s, asset.fingerprint);
+  const target = draft?.target && s.demands.find(d => d.id === draft.target);
+  return [edit ? '修改挂单' : '发布数据', `
+    ${edit ? reference('listing', edit, true) + '<p>只修改当前挂单，原资产和数据指纹保持不变。响应需求或有人发起交易后不能修改。</p>' +
+      (s.chain ? '<div class="notice">保存将提交新版挂单并收取链上手续费。等待确认期间旧版不可交易。</div>' : '')
+      : '<p>发布指纹、公开挂单信息和你自愿展示的样本。请勿在摘要或证据中填写原文、密钥或私密链接。</p>'}
+    ${s.canTransfer && draft?.file ? '<p class="note">确认后在本浏览器保存加密副本，请保留原件。直传挂单会显示设备近期在线状态，交付时双方需同时在线。</p>' : ''}
+    ${target ? `<div class="notice">目标需求 · ${esc(target.title)}，预算 ${money(target.budget)}。挂单确认后再由你提交响应。</div>` : ''}
+    ${draft || edit ? hidden('fingerprint', asset.fingerprint)
+      + (edit ? `<label>数据名称<input name="title" maxlength="80" required value="${esc(edit.title)}"></label>` : row('数据名称', asset.title))
+      + row('数据指纹', asset.fingerprint)
+      + row('类型', asset.level === 'raw' ? '原始数据' : '已整理')
+      : select('fingerprint', '选择资产', Object.fromEntries(assets.map(a => [a.fingerprint, a.title]))) + action('assess-data', '', '选择新文件或评估数据')}
+    <div data-rights${rights.html ? '' : ' hidden'}>${rights.html}</div>
+    ${draft || edit ? '' : `
+    <details class="assistant"${asset.fingerprint.startsWith('link-v1:') ? ' hidden' : ''}><summary>生成摘要（可选）</summary>
+      <label>本机摘要素材<textarea class="source" maxlength="12000" autocomplete="off" placeholder="粘贴数据说明、字段描述或文档段落。留空时从本机资产读取素材。"></textarea></label>
+      <div class="row">${modelSelect(model, s)}${action('summarize', '', '生成摘要', 'soft')}</div>
+      <small>素材只在本机处理，最多 12000 字。采用前请核对内容与隐私。</small>
+      <p class="summary-status" role="status"></p>
+      <div class="draft" hidden><p></p>${action('apply', '', '填入公开摘要')}</div>
+    </details>`}
+    ${area('summary', '公开摘要', asset.summary)}
+    ${tagField(asset.tags, model)}
+    <div class="fields">${select('license', '授权用途', licenses, edit?.license)}${select('mode', '交易方式', s.chain ? { bundle: modes.bundle } : modes, edit?.mode)}</div>
+    <div class="fields">${select('delivery', '交付方式', deliveryOptions(asset.fingerprint), edit?.delivery)}${amountField('price', '价格', edit?.price)}</div>
+    ${s.chain ? `<small>最低成交额 ${money(s.chain.minimum)}。成交时从价格中扣除佣金 ${money(s.chain.commission)}。</small>` : ''}
+    <label>公开来源证据（选填）<input name="evidence" maxlength="500" value="${esc(edit?.evidence)}" placeholder="证据编号或公开引用"></label>
+    <fieldset><label><input type="checkbox" data-sample${sampleable ? '' : ' disabled'}${sample ? ' checked' : ''}> 从原数据抽样展示</label>
+      <small data-no-source${sampleable ? ' hidden' : ''}>仅支持从 32 MiB 以内的本机原件抽样。更大文件和开放链接可直接发布。</small></fieldset>
+    <div class="sample-field"${sample ? '' : ' hidden'}>
+      <label>抽样比例（%）<input type="number" name="sampleRate" min="0.01" max="99.99" step="0.01" placeholder="0.01 至 99.99" ${sample ? `value="${esc(sample.rate)}"` : 'disabled'} required></label>
+      <small>按比例向下取整。CSV、TSV 会额外显示表头。样本最多 2 MiB。</small>
+      <div class="sample-preview">${sample ? '比例未变，保留原样本。' : ''}</div>
+      <div class="notice">确认发布后，任何人都能查看这份样本。样本保留原文，请先核对是否包含隐私。</div>
+    </div>`, edit ? '保存修改' : '确认发布', rights.blocked];
+}
+
+function createDemand(model, chain, edit) {
+  const date = new Date(edit?.expiresAt ?? Date.now() + 7 * 86400000);
+  const deadline = new Date(+date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  return [edit ? '修改需求' : '发布需求', `${edit ? reference('demand', edit, true) : ''}
+    <label>需求标题<input name="title" maxlength="80" required value="${esc(edit?.title)}" placeholder="需要什么数据？"></label>
+    ${area('summary', '需求说明', edit?.summary)}
+    ${tagField(edit?.tags, model)}
+    <div class="fields">${amountField('budget', '最高标价预算', edit?.budget)}${amountField('maxTotal', '含费上限', edit?.maxTotal, true)}</div>
+    ${chain ? `<small>最低标价 ${money(chain.minimum)}。${buyerTotal(0, chain) == null ? '费用待核实，暂不能设置含费上限。' :
+      `买家总支出按标价加备款费 ${money(chain.fundingFee ?? 0)}、锁款费 ${money(chain.lockFee)} 和结算费 ${money(chain.settleFee)} 计算。`}</small>` : ''}
+    <div class="fields">${select('license', '要求的授权用途', { '': '不限', ...licenses }, edit?.license)}<label>响应截止时间<input type="datetime-local" name="expiresAt" value="${deadline}" data-original="${+date}" required></label></div>
+    <fieldset><legend>可接受的交付方式</legend>${Object.entries(deliveries).map(([id, label]) =>
+      `<label><input type="checkbox" name="deliveries" value="${id}"${!edit || edit.deliveries.includes(id) ? ' checked' : ''}>${label}</label>`).join('')}</fieldset>
+    <p>${edit ? '收到响应后不能再修改需求。' : '需求在社区公开，收到响应后由你选择挂单并确认交易。'}</p>`, edit ? '保存修改' : '发布需求'];
+}
+
+function respond(s, d, listingId) {
+  if (!d || !demandOpen(s, d)) return ['需求已失效', '<p>需求已截止或已接单，请刷新广场。</p>'];
+  const brief = `<h3>${esc(d.title)}</h3><p>${esc(d.summary)}</p>${row('预算', money(d.budget))}
+    ${d.maxTotal ? row('含费上限', money(d.maxTotal)) : ''}${row('授权用途', licenses[d.license] ?? '不限')}
+    ${row('接受交付', d.deliveries.map(key => deliveries[key]).join(' / '))}${row('截止', when(d.expiresAt))}`;
+  const listings = new Map(s.listings.map(l => [l.id, l]));
+  const rights = resaleLookup(s, listings);
+  const responses = responsesFor(s, d, listings, rights);
+  if (d.buyer === s.did) {
+    return ['查看响应', brief + (responses.map(l => `<div class="note"><h3>${dataTitle(l)}</h3>
+      <p>${nameOf(s, l.seller)} · ${money(l.price)} · ${licenses[l.license]} · ${deliveries[l.delivery]}</p>
+      <div class="card-actions">${action('assess-listing', l.id, '数据评估', 'outline', d.id)}
+        ${identityIssue(s) ? '' : action('buy', l.id, '查看并交易', 'soft', d.id)}</div></div>`).join('') || '<p>暂无有效响应。</p>')];
+  }
+  const mine = s.listings.filter(l => l.seller === s.did && (!listingId || l.id === listingId) &&
+    fits(d, l, s.chain, s.did) && !responses.includes(l) && !rights(l.fingerprint)?.blocked);
+  const sent = responses.some(l => l.seller === s.did && (!listingId || l.id === listingId));
+  if (!mine.length) return ['响应需求', brief + (sent ? '<p>已提交响应，等待需求方确认。</p>'
+    : `<p>暂无符合预算、含费上限、授权和交付要求的挂单。</p>${action('list', '', '发布数据', 'soft')}`)];
+  return ['响应需求', brief + reference('demand', d) + `<label>选择我的挂单<select name="listingId">${mine.map(l =>
+    `<option value="${esc(l.id)}" data-price="${esc(l.price)}" data-revision="${esc(l.revision ?? 0)}">${esc(l.title)} · ${money(l.price)} · ${licenses[l.license]} · ${deliveries[l.delivery]}</option>`
+  ).join('')}</select></label><p>提交后挂单和需求均不可修改。买方确认后才会发起交易。</p>
+    ${s.chain && d.maxTotal ? '<small>初筛已计锁款费和结算费，买家的额外备款费由其钱包另行核对。</small>' : ''}`, '提交响应'];
+}
+
+function fees(amount, terms, settled = false) {
+  const { commission, lockFee, settleFee, fundingFee = '0' } = terms;
+  const total = buyerTotal(amount, terms);
+  if (commission == null || total == null) return '<small>费用明细待核实</small>';
+  return `<div class="note">
+    ${row(settled ? '卖家实收' : '约定卖家净收', money(BigInt(amount) - BigInt(commission)))}
+    ${row('成交佣金', money(commission))}${row('备款费', money(fundingFee))}${row('锁款费', money(lockFee))}${row('结算费', money(settleFee))}
+    ${row('买家锁款总支出', money(total))}</div>`;
+}
+
+function chainDetail(t, { chain, did, canTransfer }) {
+  // 仅导出核对资金和签收需要的字段，避免带出分析请求、文件指纹和身份材料。
+  const keys = ['network','id','listingId','delivery','amount','fundingFee','lockFee','settleFee','commission','sellerNet',
+    'status','delivered','lockTxId','lockHeight','lockBlockHash','pendingTxId','txId','height','blockHash','settlement','disclosureRisk'];
+  const record = Object.fromEntries(keys.map(k => [k,t[k]]));
+  if (t.claimHistory?.length) record.claimHistory = t.claimHistory.map(({ txId, lockTxId, height, blockHash }) =>
+    ({ txId, lockTxId, height, blockHash }));
+  const data = encodeURIComponent(JSON.stringify({ ...record, observedHeight: chain.height }, null, 2));
+  const ticket = canTransfer && did === t.buyer && t.lockTxId && t.lockHeight &&
+    !['confirmed', 'refunded', 'failed'].includes(t.status);
+  const inspect = canTransfer && did === t.buyer && (disclosed(t) || isConfirmed(t));
+  return row('订单编号', t.id) + row('网络', 'xctest2 · 当前高度 ' + chain.height) +
+    row('买家签收', t.delivered ? '已确认' : '未确认') +
+    (inspect ? action('inspectCopy', t.id, '核验本机副本', 'outline') + '<small role="status">只读本机缓存，不会发起签收。</small>' : '') +
+    fees(t.amount, t, isConfirmed(t)) + (t.maxTotal ? row('含费上限', money(t.maxTotal)) : '') + permissionsView(t) +
+    (t.lockTxId ? row('锁款交易', t.lockTxId) + row('锁款输出', 0) : '') +
+    (t.lockHeight != null ? row('锁款高度 / 块内序号', t.lockHeight + ' / ' + t.lockIndex) +
+      row('锁款区块', t.lockBlockHash) + row('可领取区块', t.firstClaim + ' 至 ' + t.lastClaim) +
+      row('最早退款区块', t.firstRefund) : '') +
+    (t.pendingTxId ? row('待核交易', t.pendingTxId) : '') +
+    (t.txId ? row(t.settlement === 'refunded' ? '退款交易' : '领取交易', t.txId) +
+      row('结算高度 / 块内序号', t.height + ' / ' + t.index) + row('结算区块', t.blockHash) : '') +
+    (record.claimHistory ?? []).filter(c => c.txId !== t.txId || c.blockHash !== t.blockHash)
+      .map(c => '<div class="note">历史领取记录（非当前结算）' + row('原领取交易', c.txId) + row('原锁款交易', c.lockTxId) +
+        row('原领取高度', c.height ?? '未确认') + row('原领取区块', c.blockHash ?? '未确认') + '</div>').join('') +
+    (t.status === 'refunded' ? row('退回原址的本金', money(t.amount)) + '<small>已付手续费不退。原址到账后的支出权限须由钱包另行核验。</small>' : '') +
+    (ticket ? action('refundTicket', t.id, '保存退款凭据', 'outline') + '<small>请妥善保管。凭据供独立钱包核对原单，仍需原退款权限签字。</small>' : '') +
+    `<a class="link" download="community-order.json" href="data:application/json;charset=utf-8,${esc(data)}">下载对账记录</a>
+      <small>含交易编号和金额，请谨慎分享。该记录仅供核对，以有效链为准。</small>`;
+}
+
+function listing(s, l, buying, demandId) {
+  if (!l) return ['数据详情', '<p>原挂单记录不可用。</p>'];
+  const sources = s.statements.filter(x => x.fingerprint === l.fingerprint);
+  const result = l.delivery === 'result';
+  const local = s.canTransfer && fileFingerprint(l.fingerprint);
+  const rights = rightsView(s, l.fingerprint, l.seller);
+  const demand = demandId && s.demands.find(d => d.id === demandId);
+  const body = `<h3>${esc(l.title)}</h3><p>${esc(l.summary)}</p>${profileLink(s, l.seller)}
+    ${rights.html}
+    ${l.active === false ? '<small>该挂单已下架</small>' : ''}
+    ${l.level ? row('数据类型', l.level === 'raw' ? '原始数据' : '已整理') : ''}
+    ${l.tags?.length ? row('数据标签', l.tags.join('、')) : ''}
+    ${sampleButton(l, true)}
+    ${row('授权与计费', licenses[l.license] + ' · ' + modes[l.mode])}${row('交付方式', deliveries[l.delivery])}
+    ${result ? '<small>卖家自行处理请求并交付结果文件，买家无法获得原始数据。结果质量需双方另行约定。</small>' : ''}
+    ${l.delivery === 'link' ? '<small>只传输加密的链接文本。签收核验地址指纹，无法保证远端内容、访问权限和有效期。</small>' : ''}
+    ${row('价格', money(l.price))}${row('数据指纹', l.fingerprint)}${l.evidence ? row('来源证据', l.evidence) : ''}
+    <div class="row"><b>来源声明 (${sources.length})</b>${!buying && !identityIssue(s) ? action('statement', l.id, '发布声明') : ''}</div>
+    ${sources.map(x => `<div class="note"><b>${nameOf(s, x.author)}</b><p>${esc(x.text)}</p></div>`).join('')}
+    <p>链上登记仅证明登记先后。平台不核验来源和质量，纠纷由双方处理。</p>`;
+  if (!buying) return ['数据详情', body];
+  if (demandId && (!demand || demand.buyer !== s.did || !demandOpen(s, demand) || !responsesFor(s, demand).includes(l))) {
+    return ['响应已失效', '<p>请返回需求广场，重新查看有效响应。</p>'];
+  }
+  const order = (demand ? row('关联需求', demand.title) + reference('demand', demand) : '')
+    + body + reference('listing', l) + hidden('price', l.price)
+    + (result ? area('analysis', '分析请求（链下发送给卖家）') : '')
+    + (result && local ? `<label>买家输入文件（选填，最多 2 GiB）<input type="file" name="buyerFile"></label>
+      <small>下单后请在「我的交易」主动发送输入文件。发送后卖家可在付款前收到明文，无法撤回。请确认有权分享并先脱敏。</small>` : '');
+  if (s.chain) {
+    if (!local || l.mode !== 'bundle') return ['暂不可购买', '<p>当前测试链仅支持整包加密直传。</p>'];
+    if (buyerTotal(l.price, s.chain) == null) return ['暂不可购买', '<p>费用待核实，请先确认买家钱包的备款费。</p>'];
+    if (s.identities.find(i => i.did === s.did)?.ownerDid) return ['需要本人签字', '<p>请使用本人的独立账户发起交易。</p>'];
+    try { checkQuote(s.chain, l.price); }
+    catch (e) { return ['暂不可购买', `<p>${esc(e.message)}</p>`]; }
+    return ['确认交易', order + fees(l.price, s.chain) + (demand?.maxTotal ? row('含费上限', money(demand.maxTotal)) : '') +
+      '<p>创建订单时不扣款。双方在「我的交易」选择同一笔订单，系统自动配对并直传密文，买家核验专属钥匙包后再确认锁款。</p>' +
+      '<div class="notice">从锁款块起，第 6 至 36 块可领取。未领取时，原退款方可从第 37 块起签字退回本金，手续费不退。有效领取后即结清，开包失败或质量问题由双方协商。</div>',
+      '创建订单', rights.blocked];
+  }
+  return ['确认交易', order +
+    `<div class="notice">${local ? '本地加密直传。下单后双方须同时打开「我的交易」，选择同一订单进行连接。密文校验后锁款，解密核验后签收。请先确认卖家可上线。' :
+      result ? '只收到分析结果，结果是否可信取决于卖方机器，风险由买方承担。' : '付款后由卖方交付钥匙。买方取得明文后无法收回。'}平台不托管资金。</div>`,
+    `确认交易 · ${money(l.price)}`, rights.blocked];
+}
+
+function reputationView(s, did) {
+  const { tradeCount, score, counterparties, entries } = reputation(did, s.trades, s.reviews);
+  const { ownerDid: owner, status } = s.identities.find(i => i.did === did) ?? {};
+  const labels = { active: '使用中', pending: '待核实', conflict: '冲突待核', recovering: '找回待生效', retired: '已退役' };
+  return ['信誉明细', `<h3>${nameOf(s, did)}</h3><p>${esc(did)}</p>${owner ? row('AI 代理所属身份', owner) : ''}
+    ${status ? row('身份状态', labels[status] ?? '待核实') : ''}
+    ${row('金额加权评分', score ? score.toFixed(2) + ' / 5' : '暂无评分')}${row('成交笔数', tradeCount)}${row('收到评价', entries.length + ' 笔')}${row('评价来自', counterparties + ' 位交易对手')}
+    <p>货款结清且买家签收后才可评价。每笔成交按对方评分和成交金额加权，未收到评价的交易不计分。信誉仅供参考。</p>
+    ${entries.map(({ review: r, trade }) => `<div class="note">
+      <b>${nameOf(s, r.author)}</b> ${stars(r.score)}<p>${esc(r.text)}</p>
+      <small>成交金额 ${money(trade.amount)} · ${esc(trade.txId)}</small>
+      ${r.reply != null ? `<p>公开回复　${esc(r.reply)}</p>` : ''}</div>`).join('')}`];
+}
+
+function promotion(item, plan) {
+  const { price, durationMs, demo } = plan;
+  const duration = durationMs % 3600000 === 0 ? durationMs / 3600000 + ' 小时' : durationMs / 60000 + ' 分钟';
+  return ['付费推广', hidden('listingId', item.id) + hidden('price', price) + hidden('durationMs', durationMs) +
+    hidden('requestId', crypto.randomUUID()) + row('挂单', item.title) + row('推广时长', duration) +
+    row('一次性费用', money(price)) + '<p>付款确认后，在数据广场的综合排序中优先展示并标注「推广」。仅对符合筛选条件的结果生效，按时间或价格排序时不优先。到期自动结束。</p>' +
+    (demo ? '<div class="notice">本地演示使用模拟付款，不会扣除真实资金。</div>' : ''),
+    (demo ? '确认模拟支付' : '确认支付') + ' · ' + money(price)];
+}
+
+function content(s, type, id, demandId, model, draft) {
+  const issue = identityIssue(s);
+  if (issue && (['list','editListing','demand','editDemand','buy','offer','statement','review','reply','promote'].includes(type)
+    || (type === 'respond' && !s.demands.some(d => d.id === id && d.buyer === s.did)))) {
+    return ['当前操作已暂停', `<div class="notice">${esc(issue)}</div>`];
+  }
+  const trade = s.trades.find(t => t.id === id);
+  const item = s.listings.find(l => l.id === (type === 'trade' || type === 'deliver' ? trade?.listingId : id));
+  if (['trade', 'deliver', 'review'].includes(type) && !peerOf(trade, s.did)) return ['交易不可用', '<p>请刷新后重试。</p>'];
+  switch (type) {
+    case 'reputation': return reputationView(s, id);
+    case 'list': return publish(s, model, draft);
+    case 'editListing': return item && canEditListing(s, item) ? publish(s, model, null, item)
+      : ['无法修改挂单', '<p>挂单已失效、已用于响应或已有交易，请刷新核对。</p>'];
+    case 'editDemand': {
+      const demand = s.demands.find(d => d.id === id);
+      return demand && canEditDemand(s, demand) ? createDemand(model, s.chain, demand)
+        : ['无法修改需求', '<p>需求已截止、已收到响应或已有交易，请刷新核对。</p>'];
+    }
+    case 'sample': return ['公开样本', item?.sample && item.active !== false && canSample(item.fingerprint, item.delivery)
+      ? `<h3>${esc(item.title)}</h3><p>${esc(sampleLabel(item.sample))}</p><div class="sample-preview">正在读取样本…</div>
+        <small>此样本由卖家发布，所有人看到相同内容。完整数据需在交付后核验。</small>`
+      : '<p>当前挂单没有可查看的样本。</p>'];
+    case 'promote': return promotion(item, s.promotionPlan);
+    case 'asset-match': return ['匹配我的数据', `<p>${model === 'user-llm'
+      ? '确认后将向 ' + esc(s.modelDestination) + ' 发送所选资产的标题、标签、摘要和候选需求，可能产生费用。'
+      : '用资产标题、标签与摘要匹配其他人的公开需求。'}</p>
+      ${select('fingerprint', '选择资产', Object.fromEntries(s.assets.map(a => [a.fingerprint, a.title])))}
+      ${action('match-selected', '', '匹配需求', 'primary')}`];
+    case 'demand': return createDemand(model, s.chain);
+    case 'respond': return respond(s, s.demands.find(d => d.id === id));
+    case 'offer': return respond(s, s.demands.find(d => d.id === demandId), id);
+    case 'details':
+    case 'buy': return listing(s, item, type === 'buy', demandId);
+    case 'statement': return ['发布来源声明', hidden('listingId', id) + row('数据指纹', item.fingerprint) +
+      '<p>作为原主人，以当前身份公开说明来源。声明不代表平台确认权属。</p>' + area('text', '公开声明'), '发布声明'];
+    case 'deliver': return ['执行交付', hidden('tradeId', id) + row('交易编号', trade.txId) +
+      row('买方', trade.buyer) + row('交付方式', deliveries[trade.delivery ?? item?.delivery]) +
+      '<p>通过交付通道向买方发送约定的钥匙或分析结果。请确认交易编号和买方身份。</p>', '确认交付'];
+    case 'trade': return ['交易详情', `<h3>${item ? dataTitle(item) : esc(trade.listingId)}</h3>
+      ${row('交易对手', peerOf(trade, s.did))}${row('金额', money(trade.amount))}
+      ${row('授权用途', licenses[trade.license ?? item?.license])}${row('交易方式', modes[trade.mode ?? item?.mode])}
+      ${row('交付方式', deliveries[trade.delivery ?? item?.delivery])}${row('状态', statusOf(trade))}
+      ${tradeNotices(trade, s.chain?.height)}
+      ${trade.delivery === 'result' ? row('分析请求', trade.analysis ?? '—') +
+        (trade.inputFingerprint ? row('输入文件指纹', trade.inputFingerprint) + row('输入状态', trade.inputReceived ? '卖家已接收' : '待传输') : '') +
+        row('结果指纹', trade.resultFingerprint ?? '待卖家准备') : ''}
+      ${trade.network === 'xctest2' ? chainDetail(trade, s) :
+        row('交易编号', trade.txId || '暂未返回') + row('区块高度', trade.height ?? '—')}`];
+    case 'review':
+      if (!canReview(trade)) return ['暂不可评价', '<p>货款结清且买家签收后才可评价。</p>'];
+      return ['评价对方', hidden('tradeId', id) + row('成交金额', money(trade.amount)) +
+      '<label>评分<select name="score" required><option value="">请选择星级</option>' +
+      options({ 1: '1 星', 2: '2 星', 3: '3 星', 4: '4 星', 5: '5 星' }) + '</select></label>' +
+      area('text', '公开评价') + '<p>评价公开后不可删改。</p>', '提交评价'];
+    case 'reply': {
+      const review = s.reviews.find(r => r.id === id);
+      const order = review && s.trades.find(t => t.id === review.tradeId);
+      if (!canReview(order) || peerOf(order, review.author) !== s.did || review.reply != null) {
+        return ['暂不可回复', '<p>请刷新并核对交易与评价状态。</p>'];
+      }
+      return ['回复评价', hidden('reviewId', id) + `<p>${esc(review.text)}</p>`
+        + area('text', '公开回复') + '<p>仅可回复一次，提交后不可修改。</p>', '提交回复'];
+    }
+  }
+}
+
+function dialog(s, type, id, demandId, model, draft) {
+  const [title, body, submit, blocked] = content(s, type, id, demandId, model, draft);
+  const fee = s.chain && submit && ['list', 'editListing', 'review', 'reply', 'statement'].includes(type);
+  return `<form data-type="${type === 'respond' ? 'offer' : type}">
+    <div class="row"><h2 id="dialog-title">${title}</h2>${action('close', '', icon('close') + '<span class="sr">关闭</span>', 'close')}</div>
+    ${body}${fee ? row('链上手续费', money(s.chain.lockFee)) : ''}<div class="error" role="alert"></div>
+    ${submit ? `<footer>${action('close', '', '取消', 'outline')}<button class="primary"${blocked ? ' disabled' : ''}>${submit}</button></footer>` : ''}</form>`;
+}
+
+export { dialog };

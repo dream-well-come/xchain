@@ -1,0 +1,24 @@
+network xcpriv 7c819d69817c34c54c63167d5e148b1506e2d712805106b780635c6acf9cfab2
+policy {"dust":582,"boundary":{"581":"dust","582":"accepted","3828":"accepted","3829":"accepted"},"samples":{"78":"dust","465":"dust","620":"accepted","775":"accepted","1080":"accepted","1240":"accepted"},"opReturn":{"223":"accepted","224":"oversize-op-return"},"plainWithoutCommission":"accepted","smallCommission":"dust","orphanReview":"accepted"}
+SDK 78 sat: signed, rejected by sendrawtransaction (dust)
+listing JSON 374 bytes rejected, using commitment script 75 bytes
+policy: correct split without purchase record accepted (preflight only)
+bundle: matched, listed, offered, confirmed, rollback blocked delivery, restored, paid but offline, retried, decrypted, reviewed
+listing JSON 377 bytes rejected, using commitment script 75 bytes
+review rollback: 4.33 -> 4.43 -> 4.33
+{"type":"list","id":"7b05ff2a791d6c1b35d0ebb9b2f855484349f5c853892b3fecc0be22531bec08","height":104,"index":1,"fee":7934,"block":"49b51e0a5e443855f1ade6028998a8f247c9ca1b27e19bd92e3e16732386fe9d"}
+{"type":"statement","id":"f218073580bf909c6a7c39f9b8d6b9974e8e58c5dbb8b5b9f5a7274a03dc7531","height":105,"index":1,"fee":7858,"block":"3843cd9f0f45badba750d63ca131ed0b7ced4d01875c9554e5bba2b473d7b9da"}
+{"type":"buy","id":"dca6270697d846a2fa682d90dd765de9637a937f9694752ea0d38dbbfd3a3f28","height":106,"index":1,"fee":8638,"block":"27abacb827ea8de162d52f77aef50204466ffdd5b9cf22e4a58a4222227209c6","split":["45000","5000"]}
+{"type":"review","id":"e76e8b4076354ef62bf302b8baacbceea19435d3cfd1146f35cdf3f988449ff3","height":107,"index":1,"fee":7850,"block":"31f21994eb2b315de94a13360ec632f924462eaee03a2f618e7ce5386b1672cc"}
+{"type":"reply","id":"883474e862204a96292227424be553e4b68248ba8ecab6ee43f6d57fb67dbd8a","height":108,"index":1,"fee":7848,"block":"2a5cfe0cbcb50debbac01329765f3a964e84840a84a83fba85cefc652aec184b"}
+{"type":"review","id":"64dc4607de1e35b79e2930047440b6974333a6e9070dd907dceddb494982793f","height":109,"index":1,"fee":7850,"block":"7e63059e0e305222ee4171f1580956b9f3b487fe8b6123372ef6d195d110f655"}
+{"type":"list","id":"0d53faefefb266bbcafaab376927dc6cb90e8de4bc8a0e37f27213dc89cc35ac","height":110,"index":1,"fee":7934,"block":"32ed7cffd9c6415f6ec73a543503bde227e2b84bcc3338214d383eb322bf9782"}
+{"type":"buy","id":"bd560ef447eff25b2968120ef34b2ac34fddd4960597b32a4ca8e454ef823fb1","height":111,"index":1,"fee":8374,"block":"60e50edffa44fdf6fcde82f9682abacb45077684d36ff9a4354f43149250dc12","split":["20000"]}
+{"type":"review","id":"45186fe627848495cdf12aa2d19a3027c5507769d5ae603566c775bbbbb6e980","height":112,"index":1,"fee":7850,"block":"0aa8aff4348e35119c4ec75c3ee31258fafac2fc670c5828f9327975d946fc05"}
+{"type":"buy","id":"49a4c042db46eb1f70e8935d055ca437c033129ab5c232599e897e1d59293dbc","height":113,"index":1,"fee":8374,"block":"65c0b66457dedeaeb5c20dcbee3f101f4fd1726e970666cb8cc6c8907ebf7fb1","split":["20000"]}
+{"type":"review","id":"272372d57bfe96a2bd90f6fc6d13c33cb1d83601d674c932fba4b438e9615204","height":114,"index":1,"fee":7850,"block":"535079223577b15d7bda9aaa7e0c141d3193f9b36276eba38ec4d9edea9595b5"}
+rejected signed mispayments [{"reason":"少付一聪","error":"mandatory-script-verify-flag-failed (Script failed an OP_NUMEQUALVERIFY operation)"},{"reason":"遗漏分账","error":"mandatory-script-verify-flag-failed (Script failed an OP_NUMEQUALVERIFY operation)"},{"reason":"收款地址不符","error":"mandatory-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)"},{"reason":"少付一聪","error":"mandatory-script-verify-flag-failed (Script failed an OP_NUMEQUALVERIFY operation)"},{"reason":"未续挂","error":"mandatory-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)"},{"reason":"少付一聪","error":"mandatory-script-verify-flag-failed (Script failed an OP_NUMEQUALVERIFY operation)"},{"reason":"未续挂","error":"mandatory-script-verify-flag-failed (Script failed an OP_EQUALVERIFY operation)"}]
+perUse: two sales, results 400 and 2 by trade ID, reputation 4.33 observed median 50000
+explorer: independent scan from genesis matched 11 records, authors, digests and fees
+# tests 28 # pass 28 # fail 0 # skipped 0
+same tip 56261fb886d4495262e6f0ce3c9f66653075335f2ae7cec21f3565ed6cf874bc height 422
