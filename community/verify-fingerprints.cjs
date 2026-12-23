@@ -42,6 +42,18 @@ async function verify() {
     await page.goto('http://127.0.0.1:' + (process.env.PORT || 4173));
     await click('数据评估');
     await field('kind').selectOption('file');
+    const ordinary = part('other.zip', 'PK普通文件');
+    await field('files').setInputFiles(ordinary);
+    await check(source(ordinary), 'sha256');
+    const pack = await datasetFile([new File(['{"schema":"experience-asset-pack/0.1"}'], 'manifest.json'),
+      new File(['私有样本\n经验卡'], 'experience.md')]);
+    await field('files').setInputFiles({ name:'mindpack-dataset-001.zip', mimeType:pack.type,
+      buffer:Buffer.from(await pack.arrayBuffer()) });
+    await check(pack, 'dataset-v1');
+    await field('title').fill('经验包');
+    await click('开始评估');
+    await page.locator('.results').getByText(/数据集 · 2 份/).waitFor();
+    assert.equal(await page.locator('.results details summary').count(), 2);
     await field('files').setInputFiles([second, first]);
     await field('member').selectOption('dataset');
     const fp = await check(await datasetFile([source(first), source(second)]), 'dataset-v1');
@@ -65,7 +77,7 @@ async function verify() {
     assert.deepEqual(posts.map(p => p.type), ['asset', 'list', 'asset', 'list']);
     assert.doesNotMatch(JSON.stringify(posts), /私有|内部文件|dataset\.zip/);
     assert.deepEqual(errors, []);
-    console.log('整包与流快照指纹跨端一致，追加、评估、发布和原文路径隔离通过');
+    console.log('单选 ZIP 识别、整包与流快照指纹、追加、评估、发布和原文路径隔离通过');
   } finally {
     await browser.close();
     demo.close();

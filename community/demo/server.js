@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { models } from '../src/match.js';
@@ -81,4 +82,4 @@ export function serveDemo(demo = createDemo()) {
   }).listen(port, '127.0.0.1', () => console.log('DataSovereign 社区 · ' + (demo.label || '本地演示') + ' ' + origin));
 }
 
-if (import.meta.main) serveDemo();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) serveDemo();

@@ -48,6 +48,7 @@ class Chain:
               ref TEXT PRIMARY KEY, id TEXT UNIQUE, intent TEXT, parent TEXT, vout INTEGER,
               payment TEXT, seen INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS rc_data(id TEXT PRIMARY KEY, raw BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS rc_imports(ref TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL);
             CREATE TABLE IF NOT EXISTS rc_old_locks(
               id TEXT PRIMARY KEY, ref TEXT NOT NULL, payment TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS rc_descriptors(
@@ -219,6 +220,12 @@ class Chain:
     def status(self, ref):
         row = self._sent(ref)
         if not row:
+            # 外部挂单只记关联，不占用钱包凭证，不存重播材料。撤块后保留关联供对账。
+            if ref.startswith('data/'):
+                imported = self.db.execute('SELECT id FROM rc_imports WHERE ref=?', (ref,)).fetchone()
+                if imported:
+                    return self._position(imported[0], 'confirmed') or dict(
+                        status='detached', txId=imported[0], external=True)
             return None
         txid = row['id']
         active = self._position(txid, 'confirmed')
@@ -265,6 +272,7 @@ class Chain:
         prior = self.status(ref)
         if prior['status'] in ('confirmed','pending'):
             return prior
+        require(not prior.get('external'), '外部挂单已撤块，请由原发布方核对')
         saved = self.db.execute('SELECT raw FROM rc_data WHERE id=?',(prior['txId'],)).fetchone()
         require(saved, '缺少原签名交易，请先核对原发布记录')
         tx = Transaction.parse(saved[0])

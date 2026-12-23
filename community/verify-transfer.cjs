@@ -57,7 +57,7 @@ async function verify() {
       };
     });
 
-    const first = file('secretA.txt', 'SECRET-RAW-MARKER\n' + 'abc'.repeat(400000));
+    const first = file('secretA.txt', 'SECRET-RAW-MARKER\n' + 'abc'.repeat(400000) + '\n' + '公开示例\n'.repeat(97));
     const second = file('secretB.txt', 'SECRET-RAW-END\n');
     for (const kind of ['dataset','stream','file']) {
       const title = '测试交付-' + kind;
@@ -82,7 +82,7 @@ async function verify() {
       let sample;
       if (kind === 'dataset') {
         await publish.locator('[name=sampleRate]').fill('1');
-        sample = await publish.locator('.sample-preview pre').filter({ hasText: /^[a-f0-9]{24000}$/ }).textContent();
+        sample = await publish.locator('.sample-preview pre').filter({ hasText: /^公开示例$/ }).textContent();
       } else await publish.locator('[data-sample]').uncheck();
       const presence = seller.waitForResponse(r => r.url().endsWith('/api/presence') && r.ok());
       await click(publish, '确认发布');

@@ -184,7 +184,8 @@ export function prepare(state, input, now = Date.now()) {
       const rights = resale(state, fingerprint);
       check(!rights?.blocked, rights?.message);
       const tags = input.listingTags === undefined ? old?.tags ?? asset.tags ?? [] : publicTags(input.listingTags);
-      const record = { type:'list', seller: did, fingerprint, title:old ? text(input.title, '挂单标题', 80) : title, tags, level,
+      const record = { type:'list', seller: did, fingerprint, tags, level,
+        title: old || input.title !== undefined ? text(input.title, '挂单标题', 80) : title,
         summary: text(input.summary, '公开摘要'), price: amount(input.price),
         license: choice(licenses, input.license), mode: choice(modes, input.mode),
         delivery: choice(deliveryOptions(fingerprint), input.delivery) };
@@ -357,7 +358,7 @@ async function readPromotions(promotions) {
   finally { clearTimeout(timer); }
 }
 
-export function createCommunity({ snapshot, board, submit, deliver, saveAsset, promotions, canEditListing = false }) {
+export function createCommunity({ snapshot, board, submit, importRecord, deliver, saveAsset, promotions, canEditListing = false }) {
   const inFlight = new Set();
   async function readState(includePromotions, internal = false) {
     const [s, posts, ads] = await Promise.all([snapshot(), board.read(), includePromotions && readPromotions(promotions)]);
@@ -380,7 +381,10 @@ export function createCommunity({ snapshot, board, submit, deliver, saveAsset, p
       'lockFee settleFee commission sellerNet pendingTxId ' + terms);
     s.trades.forEach((trade, i) => {
       if (!peerOf(trade, s.did)) return;
-      Object.assign(trades[i], project([trade], 'accountNotice refundNotice fundingFee maxTotal issueReported')[0]);
+      Object.assign(trades[i], project([trade], 'accountNotice refundNotice fundingFee maxTotal issueReported cloudStatus')[0]);
+      if (trade.buyer === s.did && trade.cloudStatus === 'sent' && Number.isSafeInteger(trade.cloudRevision)) {
+        trades[i].cloudRevision = trade.cloudRevision;
+      }
       if (trade.permissions) trades[i].permissions = project([trade.permissions],
         'claimant refundSigner refundDestination refundController')[0];
       if (trade.claimHistory?.length) trades[i].claimHistory = project(trade.claimHistory, 'txId lockTxId height blockHash');
@@ -411,6 +415,12 @@ export function createCommunity({ snapshot, board, submit, deliver, saveAsset, p
     return checkedSample({ ...l.sample, text: await board.sample(l.sample.hash) });
   }
   async function execute(input) {
+    const importing = Object.hasOwn(input, 'importTxId');
+    if (importing) {
+      check(input.type === 'list' && !Object.hasOwn(input, 'replaces') && !Object.hasOwn(input, 'listingId') &&
+        typeof input.importTxId === 'string' && /^[0-9a-f]{64}$/.test(input.importTxId), '外部交易编号仅用于导入新挂单');
+      check(typeof importRecord === 'function', '宿主未接入外部挂单导入');
+    }
     const { post, record, context, sample, delivery, asset, existing, promotion } = prepare(await readState(input.type === 'promote', true), input);
     if (existing) return { status: 'saved' };
     if (post) {
@@ -450,7 +460,8 @@ export function createCommunity({ snapshot, board, submit, deliver, saveAsset, p
         const { text, ...info } = sample;
         extra = { sample: { ...info, hash: await board.saveSample(text) } };
       }
-      const receipt = await submit(record, extra);
+      const receipt = importing ? await importRecord(record, extra, input.importTxId) : await submit(record, extra);
+      if (importing) check(receipt?.status === 'confirmed' && receipt.txId === input.importTxId, '导入凭证与已确认交易不符');
       if (record.replaces && receipt?.status === 'saved') return { status:'saved' };
       check(['pending', 'confirmed', 'approvalRequired'].includes(receipt?.status) ||
         (input.type === 'buy' && receipt?.status === 'ordered'), '提交状态未知，请刷新核对');

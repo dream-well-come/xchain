@@ -1,4 +1,5 @@
 import { fingerprintOf } from './fingerprint.js';
+import { datasetMembers } from './dataset-members.js';
 import { MAX_READ_BYTES } from './source.js';
 import { MAX_SAMPLE_BYTES, sampleCount } from './sample.js';
 
@@ -6,25 +7,35 @@ function checkSize(size) {
   if (size > MAX_SAMPLE_BYTES) throw new Error('公开样本超过 2 MiB，请降低抽样比例');
 }
 
-// 只取本应用生成的 STORE ZIP 的文件内容，跳过路径、本地文件头和中央目录。
-function contents(bytes) {
-  const view = new DataView(bytes.buffer), end = bytes.length - 22;
-  const u32 = i => view.getUint32(i, true), u16 = i => view.getUint16(i, true);
-  const invalid = () => { throw new Error('数据集格式不符，请使用本应用生成的整包'); };
-  if (end < 0 || u32(end) !== 0x06054b50 || u32(end + 16) + u32(end + 12) !== end) invalid();
-  const limit = u32(end + 16);
-  let i = 0, size = 0;
-  for (let n = 0; n < u16(end + 10); n++) {
-    if (i + 30 > limit || u32(i) !== 0x04034b50 || u16(i + 6) !== 0x800 ||
-        u16(i + 8) || u16(i + 28) || u32(i + 18) !== u32(i + 22)) invalid();
-    const start = i + 30 + u16(i + 26);
-    i = start + u32(i + 18);
-    if (i > limit) invalid();
-    bytes.copyWithin(size, start, i);
-    size += i - start;
+const textTypes = new Set(['csv','tsv','json','jsonl','ndjson','txt','md','log']);
+const extension = file => file.name?.split('.').at(-1).toLowerCase();
+
+// 整包优先展示正文，避免把清单等 JSON 元数据混入经验卡。路径和 ZIP 头始终不参与抽样。
+async function datasetSample(zip, bytes, rate) {
+  const texts = [], json = [], decoder = new TextDecoder('utf-8', { fatal: true });
+  let size = 0;
+  for await (const member of datasetMembers(zip)) {
+    const ext = extension(member);
+    const data = new Uint8Array(await member.arrayBuffer());
+    bytes.set(data, size);
+    size += data.length;
+    if (!textTypes.has(ext)) continue;
+    let text;
+    try { text = decoder.decode(data); } catch { continue; }
+    if (!text.trim() || /[\x00-\x08\x0b\x0e-\x1f]/.test(text)) continue;
+    (ext === 'json' ? json : texts).push(text);
   }
-  if (i !== limit) invalid();
-  return bytes.subarray(0, size);
+  if (!texts.length && !json.length) return byteSample(bytes.subarray(0, size), rate);
+  return select(function* () {
+    for (const text of texts.length ? texts : json) yield* lines(text);
+  }, rate, '行');
+}
+
+function byteSample(data, rate) {
+  const total = data.length, count = sampleCount(total, rate);
+  checkSize(count * 2);
+  const hex = Array.from({ length: count }, (_, i) => data[midpoint(i, total, count)].toString(16).padStart(2, '0'));
+  return { rate, unit: '字节', count, total, text: hex.join('') };
 }
 
 // 保留原始字段、空格和引号内换行，避免将一条记录拆成多条。
@@ -109,15 +120,11 @@ export async function extractSample(file, fingerprint, rate) {
   if (!file?.size || file.size > MAX_READ_BYTES) throw new Error('请选择非空且不超过 32 MiB 的原件，或关闭抽样后发布');
   const kind = fingerprint.split(':')[0];
   const bytes = new Uint8Array(await file.arrayBuffer());
-  if (await fingerprintOf(new Blob([bytes]), kind) !== fingerprint) throw new Error('原件与挂单指纹不符');
-  const ext = file.name?.split('.').at(-1).toLowerCase();
-  if (kind === 'dataset-v1' || !['csv','tsv','json','jsonl','ndjson','txt','md','log'].includes(ext)) {
-    const data = kind === 'dataset-v1' ? contents(bytes) : bytes;
-    const total = data.length, count = sampleCount(total, rate);
-    checkSize(count * 2);
-    const hex = Array.from({ length: count }, (_, i) => data[midpoint(i, total, count)].toString(16).padStart(2, '0'));
-    return { rate, unit: '字节', count, total, text: hex.join('') };
-  }
+  const original = new Blob([bytes]);
+  if (await fingerprintOf(original, kind) !== fingerprint) throw new Error('原件与挂单指纹不符');
+  if (kind === 'dataset-v1') return datasetSample(original, bytes, rate);
+  const ext = extension(file);
+  if (!textTypes.has(ext)) return byteSample(bytes, rate);
   let text;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
   catch { throw new Error('请使用 UTF-8 编码的文本原件'); }

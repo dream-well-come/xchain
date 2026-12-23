@@ -11,7 +11,7 @@ import { checkQuote, demandOpen, fits, fitsAsset, identityIssue } from './commun
 import { updateRights } from './rights-view.js';
 import { updateSample, showSample } from './sample-view.js';
 
-export function mountCommunity(root, service, { switchDemoIdentity, matcher, readSummarySource, saveLocalFile, transfer, catalog = [], ai = true } = {}) {
+export function mountCommunity(root, service, { switchDemoIdentity, matcher, readSummarySource, saveLocalFile, transfer, receiveDraft, catalog = [], ai = true } = {}) {
   root.classList.add('ds');
   root.innerHTML = '<div class="page"></div><dialog aria-labelledby="dialog-title"></dialog><output role="status"></output>';
   const page = root.querySelector('.page');
@@ -187,6 +187,11 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     for (const [key, value] of Object.entries(draft.terms)) form.elements[key].value = value;
     form.draft = draft;
     modal.showModal();
+    if (draft.sampleRate) {
+      form.elements.sampleRate.value = draft.sampleRate;
+      form.querySelector('[data-sample]').checked = true;
+      updateSample(form.elements.sampleRate, state.did);
+    }
   }
 
   function navigate(tab) {
@@ -499,6 +504,21 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       state = viewState(next);
       failures = 0;
       paint(true);
+      if (receiveDraft) {
+        const receive = receiveDraft;
+        receiveDraft = null;
+        const progress = document.createElement('p');
+        progress.className = 'notice';
+        progress.textContent = '正在本机接收并核对 MindPack 经验包…';
+        page.prepend(progress);
+        try {
+          const draft = await receive(state);
+          progress.remove();
+          showPublish(draft);
+        } catch (error) {
+          progress.textContent = error.message;
+        }
+      }
       resumeOffer();
       if (filters.tab === 'assess') {
         const { mountAssessment } = await import('./assessment-page.js');
@@ -545,6 +565,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     form.inert = true;
     try {
       const draft = form.draft;
+      if (draft?.importTxId) input.importTxId = draft.importTxId;
       if (draft?.file || form.elements.buyerFile?.files.length) {
         pending.textContent = '正在本机核对文件指纹，请保持页面打开…';
         error.before(pending);
@@ -584,14 +605,16 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         }
       }
       if (draft?.file) {
+        if (draft.handoff && (await service.read()).did !== input.actor) throw new Error('发布身份已变化，请重新交接');
         const { title, tags, level, fingerprint } = draft.asset;
         const metadata = { type: 'asset', actor: state.did, fingerprint, title, tags, level, summary: input.summary };
         pending.textContent = '正在核对原件并保存本机加密副本，请保持页面打开…';
         await saveLocalFile?.(draft.file, fingerprint, state.did);
-        pending.textContent = '正在提交挂单…';
+        pending.textContent = draft.importTxId ? '正在核对已上链挂单…' : '正在提交挂单…';
         if (!draft.existing) await service.execute(metadata);
       }
       const receipt = await service.execute(input);
+      draft?.handoff?.finish(receipt);
       const notices = {
         ordered: '订单已创建，请双方在「我的交易」连接并传输文件。',
         delivered: demo ? '已模拟交付，未传输真实数据' : '交付已确认',
@@ -680,6 +703,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
 
   modal.onclose = () => {
     if (!modal.open) {
+      modal.querySelector('form')?.draft?.handoff?.finish({ status:'cancelled' });
       parents.length = 0;
       modal.replaceChildren();
       if (!busy && service.poll) schedulePoll();
@@ -694,6 +718,16 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (!button || busy) return;
     const { action, id, demand } = button.dataset;
     switch (action) {
+      case 'backup-zip': {
+        const file = button.form.draft?.file;
+        if (!file) return;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(file);
+        a.download = 'mindpack-dataset.zip';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+        return;
+      }
       case 'model-settings': return settings();
       case 'close': return dismiss();
       case 'refresh': return load();
@@ -821,6 +855,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (e.target.name === 'fingerprint' && e.target.form.dataset.type === 'list') {
       updateRights(e.target.form, state);
       updateDelivery(e.target.form);
+      e.target.form.elements.title.value = selectedAsset().title;
       e.target.form.elements.summary.value = selectedAsset().summary ?? '';
       e.target.form.elements.tags.value = selectedAsset().tags?.join('、') ?? '';
       tagVersion++;

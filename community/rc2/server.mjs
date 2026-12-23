@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { createCommunity, hasAsset } from '../src/community.js';
 import { createBoard } from '../src/board.js';
@@ -38,6 +38,7 @@ function bridge(args) {
 }
 
 export async function createHost({ isolated, provider, store }) {
+  if (process.platform === 'win32') throw new Error('RC2 领款服务需要 Unix 套接字与文件锁，请在 Linux、macOS 或 WSL2 中运行');
   if (!!isolated === !!provider || (provider && !store)) {
     throw new Error('请指定 --isolated 和节点程序，或 --provider 和宿主模块并配置 XCHAIN_STORE');
   }
@@ -66,6 +67,7 @@ export async function createHost({ isolated, provider, store }) {
           }
         },
         submit: (record, context) => call({ op: 'submit', did, record, context }),
+        importRecord: (record, context, txId) => call({ op: 'importRecord', did, txId, record, context }),
       });
       return {
         read: community.read,
@@ -85,7 +87,7 @@ export async function createHost({ isolated, provider, store }) {
   };
 }
 
-if (import.meta.main) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [, , mode, path] = process.argv;
   const host = await createHost({ isolated: mode === '--isolated' && path,
     provider: mode === '--provider' && path, store: process.env.XCHAIN_STORE });

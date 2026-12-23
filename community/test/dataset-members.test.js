@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { datasetFile } from '../src/fingerprint.js';
-import { datasetMembers } from '../src/dataset-members.js';
+import { datasetMembers, isDatasetZip } from '../src/dataset-members.js';
 
 const collect = file => Array.fromAsync(datasetMembers(file));
 const member = (name, data = '') => new File([data], name);
@@ -20,6 +20,7 @@ test('逐个读取本机整包，保留顺序、子目录、空文件和完整�
     return part;
   };
   const files = await collect(zip);
+  assert.equal(await isDatasetZip(zip), true);
   assert.ok(files.every(file => file instanceof File));
   assert.deepEqual(files.map(file => file.name), ['a.md', 'b.txt', '门店/原件.csv']);
   assert.equal(files[0].size, 0);
@@ -27,6 +28,21 @@ test('逐个读取本机整包，保留顺序、子目录、空文件和完整�
   const hash = createHash('sha256');
   for await (const bytes of files[2].stream()) hash.update(bytes);
   assert.equal(hash.digest('hex'), createHash('sha256').update(data).digest('hex'));
+});
+
+test('单选探测核对完整目录、固定日期、属性、末项内容 CRC，取消和 I/O 出错不能当普通文件', async () => {
+  const zip = await datasetFile([member('a.txt', 'abc'), member('b.txt', 'xyz')]);
+  const bytes = Buffer.from(await zip.arrayBuffer());
+  const central = bytes.readUInt32LE(bytes.length - 6);
+  for (const indices of [[central - 1], [central + 4], [central + 36], [central + 38], [central + 14, 12],
+    [central + 46 + 5 + 46]]) {
+    const changed = Buffer.from(bytes);
+    for (const i of indices) changed[i] ^= 1;
+    assert.equal(await isDatasetZip(new Blob([changed])), false);
+  }
+  await assert.rejects(isDatasetZip(zip, AbortSignal.abort()), { name: 'AbortError' });
+  zip.slice = () => { throw new Error('I/O'); };
+  await assert.rejects(isDatasetZip(zip), /I\/O/);
 });
 
 test('仅接受连续的 STORE 文件和一致的目录，拒绝截断、错位、压缩和不安全路径', async () => {

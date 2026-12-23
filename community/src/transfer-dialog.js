@@ -1,6 +1,7 @@
 import { action, esc, icon, money, nameOf } from './ui.js';
 import { connectPeer } from './rtc.js';
 import { orderOf, transferKeys, transferFile } from './transfer.js';
+import { cloudSale, cloudPurchase } from './cloud.js';
 import { buyerId, readLocal, readSecret, checkedFile, saveLocalFile, partials, digest, cacheFile, removeLocal } from './vault.js';
 import { commitments, openOrder, orderContext } from './rc2-package.js';
 import { hasInput, inputContext, linkFile, localFile, resultId, stageInput } from './delivery.js';
@@ -154,7 +155,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
   }
 
   function chain(action, fields) {
-    if (!['verify', 'open', 'custodyKey'].includes(action)) changed = true;
+    if (!['verify', 'open', 'custodyKey', 'cloudReceiver'].includes(action)) changed = true;
     return connection.chain(action, fields);
   }
 
@@ -351,12 +352,59 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     }
   }
 
-  let local;
+  let local, cloud;
+  const canCloud = rc2 && trade.status === 'ordered' && listing.delivery === 'key' && fingerprint.startsWith('dataset-v1:');
+  const cloudSubmit = () => back + primary(buyer ? '核验密文' : '签单并发送地址');
+  async function startCloud() {
+    await connection.recheck();
+    cloud = await (buyer ? cloudPurchase : cloudSale)(order, chain, signal);
+    signal.throwIfAborted();
+    status.textContent = '';
+    if (!cloud) {
+      steps.innerHTML = buyer
+        ? '<p>已登记本机接收公钥，可下线。卖家发送后，请用本浏览器再次选择「云盘密文」接收。请勿清除网站数据。</p>'
+        : '<p>请先让买家在本单选择「云盘密文」登记接收公钥，之后再回来生成密文。无需同时在线。</p>';
+      footer.innerHTML = cancelOrder + back;
+      cancelButton();
+      return;
+    }
+    if (buyer) {
+      steps.innerHTML = `<p>核对域名后自行下载密文（${cloud.size} 字节），再选择下载的文件。请勿执行文件或向陌生网站提供密码。</p>
+        <a href="${esc(cloud.url)}" target="_blank" rel="noopener noreferrer">${esc(cloud.url)}</a>
+        <label>选择本单密文<input required type="file"></label><small>核验通过后还需手动确认锁款。链接失效可请卖家重新发送。</small>`;
+    } else {
+      objectURL = URL.createObjectURL(cloud.file);
+      steps.innerHTML = `<p>仅将下面的密文上传至自己的云盘，并授权本单买家下载。请勿上传原件。</p>
+        <a download="${esc(trade.id)}.dsenc" href="${objectURL}">下载本单密文</a>
+        <label>密文分享地址<input required type="url" autocomplete="off" maxlength="2048" placeholder="https://"></label>
+        <small>地址和钥匙包会加密给买家，秘密将加密交给领款服务。锁款前可在原浏览器重发同一份密文的新地址。</small>`;
+    }
+    footer.innerHTML = cloudSubmit();
+  }
+
   form.onsubmit = async e => {
     e.preventDefault();
     e.stopPropagation();
     if (!find('footer [type=submit]')) return;
     footer.replaceChildren();
+    find('.error').textContent = '';
+    if (cloud) {
+      try {
+        status.textContent = buyer ? '正在核对本单密文和钥匙包…' : '正在签单并加密发送下载资料…';
+        await connection.recheck();
+        if (buyer) return checkout(await cloud.receive(find('[type=file]').files[0]));
+        await cloud.publish(find('[type=url]').value);
+        steps.replaceChildren();
+        status.textContent = '已发送加密地址和钥匙包，可下线。请保持云盘密文可下载，等待买家核验并锁款。';
+        footer.innerHTML = back;
+      } catch (error) {
+        if (signal.aborted) return;
+        status.textContent = '';
+        find('.error').textContent = error.message;
+        footer.innerHTML = cloudSubmit();
+      }
+      return;
+    }
     try {
       status.textContent = '正在核对文件并在本机加密，请保持窗口打开…';
       if (waiting) return await commitResult(find('[type=file]').files[0]);
@@ -372,7 +420,8 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
         }
         await saveLocalFile(raw, fingerprint, actor, sourceId, signal);
       }
-      await start();
+      if (canCloud && e.submitter?.hasAttribute('data-cloud')) await startCloud();
+      else await start();
     } catch (e) { failed(e); }
   };
 
@@ -408,7 +457,8 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     const associate = link ? '<label>请重新输入原链接<input type="url" autocomplete="off" required maxlength="2048"></label>' :
       `<label>本机无加密副本，请重新关联${pack ? '原 ZIP 或全组文件' : payload}<input type="file" ${pack ? 'multiple' : 'required'}></label>
         ${pack ? '<label>或重新选择原文件夹<input type="file" webkitdirectory multiple></label>' : ''}`;
-    steps.innerHTML = `<p>双方需同时在线，系统会按订单自动配对。连接会交换网络地址，优先直连，必要时经配置的中继转发密文。中断后双方重新连接可续传。</p>
+    steps.innerHTML = `<p>直传需双方同时在线，系统会按订单自动配对。连接会交换网络地址，优先直连，必要时经配置的中继转发密文。中断后双方重新连接可续传。</p>
+      ${canCloud ? '<p>也可选择云盘密文，无需同时在线。买家先登记本机公钥，卖家再上传本单密文并加密发送地址。</p>' : ''}
       ${rc2 ? '<small>xctest2 测试链。请仅使用无敏感信息的测试资料。</small>' : host.demo ? '<small>演示身份可切换。传输真实文件，锁款与结算为模拟，请只用测试数据。</small>' : ''}
       ${link ? '<p>仅加密传输链接，不下载远端文件。解密后由买家自行核实并签收。</p>' : ''}
       ${result ? '<p>仅交付本单结果文件，不传输卖家原件。</p>' : ''}
@@ -416,6 +466,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
         (local ? '' : associate) +
         (rc2 ? permissionsView(trade) + '<small>发送时将为本单签名，并向领款服务加密提交一次性秘密。请核对订单和买家。</small>' : '<small>请核对买家。交付后，明文无法收回。</small>')}`;
     footer.innerHTML = cancelOrder + primary(buyer ? '开始接收' : '连接并发送');
+    if (canCloud) footer.insertAdjacentHTML('beforeend', '<button type="submit" class="outline" data-cloud>云盘密文</button>');
     if (buyer && local) {
       steps.innerHTML = '<p>本机已有校验通过的副本。可直接补签收据，若凭据已失效，请双方重新连接。</p>';
       footer.insertAdjacentHTML('beforeend', '<button type="button" data-retry class="soft">重新签收</button>');

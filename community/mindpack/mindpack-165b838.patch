@@ -1,0 +1,220 @@
+diff --git a/src/storage/vault.ts b/src/storage/vault.ts
+index 388d5ac..37df33f 100644
+--- a/src/storage/vault.ts
++++ b/src/storage/vault.ts
+@@ -318,6 +318,7 @@ export class ExperienceVault {
+   exportShareablePack(
+     outDir: string,
+     options?: {
++      selected?: ReadonlySet<string>;
+       passphrase?: string;
+       onlyApproved?: boolean;
+       generalizeForSharing?: boolean;
+@@ -330,11 +331,19 @@ export class ExperienceVault {
+     let count = 0;
+ 
+     for (const u of this.listUnits()) {
++      if (options?.selected && !options.selected.has(u.unit_id)) continue;
+       if (u.privacy.level === 'private') continue;
+       if (options?.onlyApproved && u.review_status !== 'approved') continue;
+       const rawBundle = this.getUnitBundle(u.unit_id);
+       if (!rawBundle) continue;
+ 
++      if (options?.selected) {
++        const { metadata, redactionReport } = rawBundle;
++        if (metadata.unit_id !== u.unit_id || metadata.review_status !== 'approved' ||
++            metadata.privacy.level !== 'shareable_redacted' || !metadata.privacy.user_approved ||
++            !redactionReport.privacy_gate_passed) continue;
++        metadata.source_ref = { tool: metadata.source_ref.tool, session_id: '', source_file_hash: '' };
++      }
+       let bundle = rawBundle;
+       if (shouldGeneralize) {
+         const redactOpts = {
+@@ -386,6 +395,14 @@ export class ExperienceVault {
+         };
+       }
+ 
++      if (options?.selected) {
++        // 与手工脱敏使用同一套内容指纹，避免把脱敏前的摘要当作导出内容摘要。
++        bundle.metadata.fingerprints = {
++          canonical_content_hash: computeCanonicalHash([bundle.metadata.title, bundle.experienceMarkdown, bundle.skillMarkdown]),
++          simhash64: computeSimHash64(bundle.metadata.title + '\n' + bundle.experienceMarkdown),
++          encrypted_blob_hash: null,
++        };
++      }
+       if (options?.passphrase) {
+         const plainPayload = Buffer.from(
+           JSON.stringify({
+diff --git a/src/web/server.ts b/src/web/server.ts
+index 0a583e1..5174052 100644
+--- a/src/web/server.ts
++++ b/src/web/server.ts
+@@ -1,3 +1,4 @@
++import { pipeline } from 'node:stream/promises';
+ import { spawn } from 'node:child_process';
+ import crypto from 'node:crypto';
+ import fs from 'node:fs';
+@@ -147,6 +148,49 @@ function buildRawTranscriptForPreview(session: RawSession): string {
+     .join('\n\n');
+ }
+ 
++// 只导出选择的已授权单元。以 multipart 返回白名单成员，ZIP 由社区浏览器生成。
++async function communityPack(ids: unknown, res: http.ServerResponse) {
++  if (!Array.isArray(ids) || !ids.length || ids.length > 13106 || new Set(ids).size !== ids.length ||
++      ids.some(id => typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(id))) {
++    return sendJson(res, 400, { error: '请勾选要交易的经验单元' });
++  }
++  const config = loadConfig();
++  const vault = new ExperienceVault(config.vaultDir);
++  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mindpack-share-'));
++  try {
++    const { manifest, exportedUnits } = vault.exportShareablePack(dir, {
++      selected: new Set(ids), onlyApproved: true, generalizeForSharing: true, customTerms: config.customRedactTerms,
++    });
++    if (exportedUnits !== ids.length || manifest.stats.units_count !== ids.length) return sendJson(res, 400, { error: '部分经验不可分享，请刷新并复核授权' });
++    const form = new FormData();
++    const dates: string[] = [];
++    let bytes = 0;
++    for (const id of ids) {
++      const base = 'units/' + id + '/';
++      const meta = JSON.parse(fs.readFileSync(path.join(dir, base, 'unit.json'), 'utf8'));
++      dates.push(meta.updated_at);
++      for (const name of ['unit.json', 'experience.md', 'skill.md', 'trajectory.json', 'redaction_report.json']) {
++        const file = await fs.openAsBlob(path.join(dir, base, name));
++        bytes += file.size;
++        if (bytes > 2 ** 31) return sendJson(res, 413, { error: '请拆分至每包 2 GiB 以内' });
++        form.append(base + name, file, name);
++      }
++    }
++    // 保持同一版本重发的 ZIP 字节稳定。
++    manifest.created_at = manifest.updated_at = dates.sort().at(-1)!;
++    manifest.pack_id = 'pack_' + manifest.integrity.pack_merkle_root.slice(-16);
++    form.append('manifest.json', new Blob([JSON.stringify(manifest, null, 2)]), 'manifest.json');
++    const response = new Response(form);
++    res.writeHead(200, { 'Content-Type': response.headers.get('content-type')!, 'Cache-Control': 'no-store' });
++    await pipeline(response.body!, res);
++  } catch (error) {
++    if (res.headersSent) res.destroy();
++    else throw error;
++  } finally {
++    fs.rmSync(dir, { recursive: true, force: true });
++  }
++}
++
+ export function startWebServer(port = 4789): http.Server {
+   const thisDir = path.dirname(fileURLToPath(import.meta.url));
+   const mcpEntryPath = path.resolve(thisDir, '..', 'cli.js');
+@@ -782,6 +826,17 @@ export function startWebServer(port = 4789): http.Server {
+         return sendJson(res, 200, { ok: true, opened: path.resolve(dirPath) });
+       }
+ 
++      if (url.pathname === '/api/xchain/community/pack') {
++        if (port !== 4789 || req.headers.host !== '127.0.0.1:4789' || req.headers.origin !== 'http://127.0.0.1:4789' ||
++            method !== 'POST' || req.headers['content-type'] !== 'application/json') {
++          return sendJson(res, 403, { error: '请从本机 MindPack 页面发起交接' });
++        }
++        if (!Number.isSafeInteger(Number(req.headers['content-length'])) || Number(req.headers['content-length']) > 2 ** 21) {
++          return sendJson(res, 413, { error: '经验选择列表过长' });
++        }
++        return await communityPack((await readJsonBody(req)).ids, res);
++      }
++
+       // ===== EXPORT =====
+       if (method === 'POST' && url.pathname === '/api/export') {
+         const body = await readJsonBody(req);
+diff --git a/src/web/ui.ts b/src/web/ui.ts
+index 70bc2dc..08a22f0 100644
+--- a/src/web/ui.ts
++++ b/src/web/ui.ts
+@@ -775,6 +775,7 @@ function connectPageHtml(){
+     +'<section class="box">'
+       +'<div class="sourceTitle"><span class="sourceLogo">'+icon('Package',21)+'</span><div><h2>导出标准经验资产包 / Agent Skills</h2><p>支持外发深度泛化脱敏（剥离公网 IP 与业务域名）与可选 AES-256-GCM 逐份加密打包</p></div>'
+         +'<div class="right">'
++          +'<button class="btn primary" data-a="openMarket">上架到社区</button>'
+           +'<button class="btn secondary" data-a="openExport" data-v="skills">'+icon('FileCode',15)+'导出 SKILL.md 合集</button>'
+           +'<button class="btn primary" data-a="openExport" data-v="pack">'+icon('Lock',15)+'启动打包导出向导 →</button>'
+         +'</div>'
+@@ -1153,6 +1154,74 @@ async function browseDir(dirPath){
+     :'<p class="help" style="padding:12px 0">此目录下没有子文件夹，可直接点击右上角「选定此目录」。</p>';
+ }
+ 
++function openMarket(){
++  const items=S.units.filter(u=>u.review_status==='approved' && u.privacy.level==='shareable_redacted' && u.privacy.user_approved);
++  openModalBox('交给 DataSovereign 社区',
++    '<p class="help">只列出已审核且允许脱敏分享的经验。单选按份出售，多选合为一包。请核对正文、技能和轨迹中的隐私。</p>'
++    +items.map(u=>'<label class="agree"><input type="checkbox" name="unitForSale" value="'+esc(u.unit_id)+'">'+esc(u.title)+'</label>').join('')
++    +(items.length?'':'<p>暂时没有可上架的经验。</p>')
++    +'<label class="field">公开合集标签（选填）<input id="marketGroup" maxlength="17" placeholder="同一合集使用相同名称"></label>'
++    +'<label class="field">本机社区地址<select id="marketHost"><option>http://127.0.0.1:4178</option><option>http://127.0.0.1:4173</option></select></label>'
++    +'<p class="help">请确认端口运行的是可信社区服务。原件交给该页面后，在社区核对身份、定价、授权和样本并确认发布。</p>'
++    +'<p id="marketStatus" role="status"></p>',
++    '<button class="btn secondary" data-a="closeModal">关闭</button>'
++    + (items.length?'<button class="btn primary" data-a="sendMarket">交接已选经验</button>':''));
++}
++
++function sendMarket(button){
++  const ids=Array.from(modal.querySelectorAll('[name=unitForSale]:checked'),el=>el.value);
++  const group=$('#marketGroup').value.trim(), out=$('#marketStatus');
++  if(!ids.length) return notify('请先选择经验');
++  if(/[,，、]/.test(group)) return notify('请只填一个合集名称');
++  if(location.origin!=='http://127.0.0.1:4789') return notify('请通过 http://127.0.0.1:4789 打开 MindPack');
++  const origin=$('#marketHost').value;
++  if(!['http://127.0.0.1:4173','http://127.0.0.1:4178'].includes(origin)) return;
++  const nonce=crypto.randomUUID().replaceAll('-','');
++  const target=window.open(origin+'/#handoff='+nonce,'_blank');
++  if(!target) return notify('请允许在新窗口打开社区');
++  button.disabled=true;
++  out.textContent='正在等待本机社区…';
++  const stop=(text)=>{out.textContent=text;button.disabled=false;};
++  const timer=setTimeout(()=>{
++    window.removeEventListener('message',ready);
++    stop('社区未响应，请检查本机地址与社区版本。');
++  },60000);
++  async function ready(event){
++    if(event.source!==target || event.origin!==origin || event.data?.type!=='ds-ready/1' ||
++       event.data.nonce!==nonce || event.ports.length!==1) return;
++    clearTimeout(timer);
++    window.removeEventListener('message',ready);
++    const port=event.ports[0];
++    try{
++      const result=await fetch('/api/xchain/community/pack',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
++      if(!result.ok) throw new Error((await result.json()).error);
++      const pack=await result.formData();
++      const members=Array.from(pack,([path,file])=>new File([file],path));
++      const first=JSON.parse(await pack.get('units/'+ids[0]+'/unit.json').text());
++      const title=ids.length===1?(first.title.trim()||'MindPack 经验'):'MindPack 经验合集 · '+ids.length+' 份';
++      const summary=ids.length===1?(first.public_preview.summary.trim()||'包含经验、技能和脱敏轨迹。'):'包含 '+ids.length+' 份已审核经验、技能和脱敏轨迹。';
++      const tags=['MindPack',ids.length===1?'单份经验':'经验合集'];
++      if(group) tags.push('合集·'+group);
++      port.postMessage({nonce,members,asset:{title:title.slice(0,80).toWellFormed(),summary:summary.slice(0,500).toWellFormed(),tags}});
++      out.textContent='请在社区窗口复核并确认发布。';
++      const check=setInterval(()=>{
++        if(target.closed){clearInterval(check);port.close();stop('社区窗口已关闭，请到社区核对挂单状态。');}
++      },2000);
++      port.onmessage=({data})=>{
++        clearInterval(check);
++        port.close();
++        const label={confirmed:'已发布',pending:'等待链上确认',approvalRequired:'等待签字',cancelled:'已取消',rejected:'社区拒绝了交接，请查看提示'};
++        stop((label[data.status]||'请到社区核对结果')+(data.txId?' · '+data.txId:''));
++      };
++    }catch(error){
++      port.postMessage({nonce});
++      port.close();
++      stop(error.message);
++    }
++  }
++  window.addEventListener('message',ready);
++}
++
+ function openExportModal(mode){
+   const skillsOnly=mode==='skills';
+   const defOut=(S.config?.vaultDir||'E:\\\\mindpack_data')+(skillsOnly?'-skills':'-pack');
+@@ -1423,6 +1492,8 @@ async function onAction(a, v){
+         notify((enStr==='true'?'已写入 MCP 配置：':'已移除 MindPack：')+r.configPath);
+         break;
+       }
++      case 'openMarket': openMarket(); break;
++      case 'sendMarket': sendMarket(document.querySelector('[data-a=sendMarket]')); break;
+       case 'openExport': openExportModal(v); break;
+       case 'doExport': {
+         const skillsOnly=v==='1';

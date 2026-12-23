@@ -1,6 +1,10 @@
-# V1.1.4 社区与 xChain RC2
+# V1.1.5 社区与 xChain RC2
 
 此入口已适配 2026-12-22 通用协议增补候选。仅在 xctest2 受限测试环境使用内部测试币，支持本人付款的原件、开放链接和最终结果。未改 V1.0、节点共识、SDK、登录或钱包。原来的 `npm start` 继续启动轻量演示，演示订单不能迁移为测试链成交。
+
+RC2 的领款服务需要 Unix 域套接字和文件锁。请在 Linux、macOS 或 WSL2 运行整个 RC2 栈。原生 Windows 可运行 Node 轻量演示。
+
+本版变化见 [V1.1.5 修正项与测试报告](../V1.1.5.md)。外部签发挂单见 [community/1 规范](RECORD.md)。单个经验及合集均按整包成交。保留 `dataset-v1` 指纹的错时交付步骤见 [MindPack 对接说明](../MINDPACK.md)。
 
 ## 与 V1.1.3 对照
 
@@ -32,7 +36,26 @@
 
 ## 本机复验
 
-在 `community` 目录运行。使用 Node.js 24、Python 3.10 以上和 12 月 22 日候选包（本轮 Python 3.12、cryptography 48.0.1）。新旧 SDK 版本号同为 1.0.0rc2，旧包缺少所需接口。将 `OUT` 指向候选包中含 `dist` 的目录，`WHEELS` 指向已核对的 cryptography 及依赖轮子目录，`BIN` 指向与本机架构和系统版本匹配的 RC2 `bitcoind` 绝对路径。签名需要 OpenSSL 3.5 以上，系统库过旧时将 `XCHAIN_OPENSSL_LIB` 设为可信 `libcrypto` 的绝对路径。随包 macOS 节点面向 Apple Silicon 和 macOS 26，本次 Intel Mac 使用随包源码单独编译。
+### 从公开仓库构建
+
+本轮核对了 [cokechen1108-source/xchain 的 rc2 提交 d6642aa](https://github.com/cokechen1108-source/xchain/tree/d6642aa87381c775d3226ee3a56fcdad9eaa52be)。在干净仓库根目录先核对提交和原始源码清单。构建机需已有 setuptools、wheel、venv 和 pip，`WHEELS` 指向 cryptography 及其依赖的本地轮子目录。节点按仓库的 01-node 说明准备。下列命令使用独立目录，避免加载其他同版本 SDK。
+
+```bash
+test "$(git rev-parse HEAD)" = d6642aa87381c775d3226ee3a56fcdad9eaa52be &&
+  shasum -a 256 -c SOURCE.sha256 &&
+  RUN="$(mktemp -d)" &&
+  bash 04-sdk-python/build-wheel.sh "$RUN/dist" &&
+  python3 -m venv "$RUN/env" &&
+  "$RUN/env/bin/python" -IB -m pip install --no-index --find-links "$WHEELS" cryptography "$RUN"/dist/*.whl
+export XCHAIN_PYTHON="$RUN/env/bin/python"
+"$XCHAIN_PYTHON" -IB -c 'from xchain.crypto import check_environment; print(check_environment("xctest2"))'
+```
+
+源码构建成功后，在 `community` 目录从下面的 `node --test` 开始。下方固定的 wheel 摘要只用于内部增补候选包。自行构建时，构建工具版本会影响 wheel 的元数据和整体摘要。
+
+### 使用内部候选包
+
+在 `community` 目录运行。使用 Node.js 22.13.1 或更新版本、Python 3.10 以上和 12 月 22 日候选包（本轮 Python 3.12、cryptography 48.0.1）。新旧 SDK 版本号同为 1.0.0rc2，旧包缺少所需接口。将 `OUT` 指向候选包中含 `dist` 的目录，`WHEELS` 指向已核对的 cryptography 及依赖轮子目录，`BIN` 指向与本机架构和系统版本匹配的 RC2 `bitcoind` 绝对路径。签名需要 OpenSSL 3.5 以上，系统库过旧时将 `XCHAIN_OPENSSL_LIB` 设为可信 `libcrypto` 的绝对路径。随包 macOS 节点面向 Apple Silicon 和 macOS 26，本次 Intel Mac 使用随包源码单独编译。
 
 ```bash
 python3 -m venv /tmp/ds-rc2-env
@@ -56,6 +79,8 @@ PORT=4176 npm run rc2 -- --isolated "$BIN"
 2. 卖家在数据评估中选文件、整组文件或流式快照，填写说明和价格，例如 1,000,000 聪，直接发布即可。可以响应买家的需求。AI 可关闭。
 3. 买家可先在广场查看卖家确认公开的样本。创建订单后，在「我的交易」开始接收。卖家核对同一笔订单，点「连接并发送」，双方在线时自动配对。
 4. 买家核对费用、样本和风险后确认锁款。隔离模式自动出块，待领取确认后返回交易，选择核验原件，下载并评价。外接节点须等实际出块，前台页面自动同步。退款和撤块由独立的 `verify.py` 场景覆盖。
+
+社区在要求钱包备款前，按账户输入、指定收款表和节点费率调用 SDK 的 `payment_quote`，检查锁款、领取和退款三条路径的实际模板。备款后重新查询中继费和内存池费率，用实际输入复核费用、最小输出和含费预算。费率上涨时暂停锁款。重试前先核对上次备款，不自动追加费用。两次报价均不代表入块承诺。
 
 ## 链接与结果订单
 
@@ -96,4 +121,4 @@ XCHAIN_STORE=/absolute/path/board.db npm run rc2 -- --provider /absolute/path/si
 - 用 `team.team_client()` 取得核对后的 RPC 客户端，传给 `chain.Chain(client, database, accounts)`。使用独立的持久化 SQLite 路径，不能与 `XCHAIN_STORE` 或保管库混用。按顺序启动一个社区宿主和一个独立领款服务。启动和恢复时需提供原账户公开描述与原签名能力。
 - `session(cookie)` 由身份模块解析并返回登记交易号。外接入口忽略演示身份请求头。用身份号映射 `market.Wallet(name, account, signer, fund, owner_did='')`。签名器提供 `pubkey` 和 `sign(digest, network='xctest2')`。钱包应在授权后为 `fund(amount, purpose)` 返回精确金额的 SDK `Coin`。买家承担的其他备款费用通过 `funding_fee` 按聪报价，无额外支出为 0，未知填 None 并暂停下单。签字前重新核价，不自动补差。已返回的备款输入会按订单保存，拒签重试复用该输入。若钱包在返回输入前中断，仍需由钱包核对是否已实际拆币。登记用手机 P2PQH，发布与锁款用本人账户。换钥或恢复前先处理未结订单，原退款脚本仍需原签名权限。
 - 独立进程调用 `claimant.serve(socket_path, database, client, accounts, signer, private_file)`，使用单独且持久的领取签名器。套接字和只供运营方使用的秘密库放在仅服务账户可访问的目录。私库含未公开秘密，须由部署方保护。社区端创建 `market.Market(chain, wallets, operator_pubkey, lambda **m: claimant.request(socket_path, **m), policy)`。公钥与领款服务一致，不能复用用户的签名钥匙。
-- 2026-12-21 团队链只读实测已通过服务器本机 P2P 连接、同步、检查点、社区索引重放及历史回执核验。额外验证了一次性订单签名与缺少资金输入时的拒绝路径。未在团队链广播或出块。外接会话及存储用替身验证，团队链资金闭环、跨设备钱包及长期断电恢复仍需另行验收。
+- 当前版本的验收结果见 [V1.1.5 修正项与测试报告](../V1.1.5.md)。请分别核对团队链和隔离链的测试范围。测试钱包无法代替跨设备签名与长期断电恢复验收。

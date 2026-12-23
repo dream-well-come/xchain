@@ -145,7 +145,7 @@ export function mountAssessment(root, state, { model, catalog = [], focus, encod
       const { file: address, fingerprint } = await linkFile(url);
       const prefix = preview ? await openAssessment(kind, url, { signal:task.signal }) : null;
       if (task.signal.aborted) return;
-      if (prefix?.file) return read(prefix.file, 'sha256', false, true);
+      if (prefix?.file) return read(prefix.file, 'auto', false, true);
       choose({ fingerprint }, address, linkSource(fingerprint, kind, url, prefix));
       if (prefix) info.insertAdjacentHTML('beforeend', local('download', '下载为本地原件（最多 32 MiB）', 'link'));
     } catch (e) {
@@ -153,7 +153,7 @@ export function mountAssessment(root, state, { model, catalog = [], focus, encod
     }
   }
 
-  async function read(localFile, kind = 'sha256', append = false, fromURL = false) {
+  async function read(localFile, kind = 'auto', append = false, fromURL = false) {
     const previous = append && file;
     if (previous && (!localFile.size || previous.size + localFile.size > MAX_FILE_BYTES)) {
       error.textContent = '请追加非空片段，快照合计不能超过 2 GiB。已保留上一次快照。';
@@ -199,7 +199,7 @@ export function mountAssessment(root, state, { model, catalog = [], focus, encod
     } else if (kind === 'file' || kind === 'folder') {
       picker.innerHTML = `<input type="file" name="files" aria-label="选择文件" multiple ${kind === 'folder' ? 'webkitdirectory' : ''}>
         <select name="member" aria-label="选择评估范围" hidden></select>
-        <small>多选后可打包整个数据集或只选一份。单份或整包最多 2 GiB，整包计入 ZIP 头和相对路径。请为加密副本预留本机空间。支持 UTF-8 文本、CSV、TSV、JSON、JSONL 和 NDJSON。</small>`;
+        <small>单选 ZIP 时自动识别 dataset-v1 整包，其他 ZIP 按普通文件处理。多选后可打包整个数据集或只选一份。单份或整包最多 2 GiB，整包计入 ZIP 头和相对路径。请为加密副本预留本机空间。支持 UTF-8 文本、CSV、TSV、JSON、JSONL 和 NDJSON。</small>`;
     } else if (kind === 'stream') {
       picker.innerHTML = `<label>起始文件<input type="file" name="files"></label>
         <label>追加片段<input type="file" name="part" disabled></label>

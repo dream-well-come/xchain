@@ -6,7 +6,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 from xchain import Key, Transaction, TxInput, TxOutput, p2pqh, sha256
-from xchain.protocol import Account, Coin
+from xchain.protocol import Account, Coin, Record, Reference
+from xchain.protocol.guard import IdentityClient
 from xchain.crypto import SigningCancelled
 from custody import seal
 from chain import Chain
@@ -74,6 +75,108 @@ class MarketTests(unittest.TestCase):
         self.send(self.s,'seal',envelope=seal(key,self.id,self.fields,self.secret),**self.fields)
         self.send(self.b,'verify',**self.fields)
 
+    def listing(self,**fields):
+        return dict(type='list',seller=self.s,mode='bundle',delivery='key',license='use',
+                    price='2000000',title='经验包',level='processed',summary='脱敏摘录',
+                    tags=['经验'],fingerprint='dataset-v1:'+'08'*32) | fields
+
+    def external(self,record,*,author=None,note=None):
+        did=author or record['seller']
+        w=self.market.wallets[did]
+        fee=self.market.policy.fee
+        coin=w.fund(fee,'publish')
+        self.c.sync()
+        value=note or Record.data(canonical(dict(schema='community/1',record=record)))
+        tx=IdentityClient(self.node,self.c.index).publish(
+            did,self.c.index.identities[did].credential,coin,w.signer,value,fee)
+        return self.node.broadcast(tx)
+
+    def test_external_listing_recheck_and_detach(self):
+        record=self.listing()
+        txid=self.external(record)
+        context=dict(sample=self.sample)
+        def attach():
+            return self.market.import_record(self.s,txid,record,context)
+        before=self.node.sent
+        with self.assertRaisesRegex(ValueError,'已确认'):
+            attach()
+        self.node.mine()
+        with patch.object(self.market.wallets[self.s].signer,'sign',side_effect=AssertionError):
+            receipt=attach()
+            self.assertEqual(receipt,dict(status='confirmed',txId=txid))
+            listing=self.market.snapshot(self.b)['listings'][0]
+            self.assertEqual(listing['sample'],self.sample)
+            self.assertEqual(receipt,attach())
+            self.assertEqual(receipt,self.market.submit(self.s,record,context))
+            self.assertEqual(self.market.snapshot(self.b)['listings'][0],listing)
+        with self.assertRaisesRegex(ValueError,'不同内容'):
+            self.market.import_record(self.s,txid,record,{})
+        self.assertFalse(self.c.db.execute('SELECT id FROM rc_sent WHERE id=?',(txid,)).fetchone())
+        block,txs=self.node.blocks.popitem()
+        self.assertNotIn(txid,[v['id'] for v in self.market.snapshot(self.b)['listings']])
+        self.assertFalse(self.market.snapshot(self.s)['pendingRecords'])
+        with self.assertRaisesRegex(ValueError,'已确认'):
+            attach()
+        with self.assertRaisesRegex(ValueError,'撤块'):
+            self.market.submit(self.s,record,context)
+        with self.assertRaisesRegex(ValueError,'本人的发布记录'):
+            self.market.submit(self.s,dict(type='retryRecord',txId=txid),{})
+        self.node.blocks[block]=txs
+        self.assertEqual(listing,self.market.snapshot(self.b)['listings'][0])
+        self.assertEqual(before,self.node.sent)
+        duplicate=self.external(record)
+        self.node.mine()
+        with self.assertRaisesRegex(ValueError,'其他交易'):
+            self.market.import_record(self.s,duplicate,record,context)
+        self.market.submit(self.s,dict(record,replaces=txid,title='已调整'),context)
+        self.node.mine()
+        with self.assertRaisesRegex(ValueError,'已被修改'):
+            attach()
+
+    def test_external_requires_same_author_unlinked_data_and_exact_terms(self):
+        record=self.listing()
+        body=canonical(dict(schema='community/1',record=record))
+        for options in (dict(author=self.b),
+                        dict(note=Record.data_hash(bytes.fromhex('08'*32))),
+                        dict(note=Record.data(body,Reference(self.buy['listingId'],1)))):
+            txid=self.external(record,**options)
+            self.node.mine()
+            self.c.sync()
+            self.assertIsNotNone(self.c.accepted_record(txid))
+            with self.assertRaisesRegex(ValueError,'DATA'):
+                self.market.import_record(self.s,txid,record,{})
+        txid=self.external(record)
+        self.node.mine()
+        before=self.node.sent
+        for who,tid,change in [(self.b,txid,{}),(self.s,None,{}),(self.s,'00'*32,{}),
+                               (self.s,txid,dict(title='伪造')),(self.s,txid,dict(price='1000000')),
+                               (self.s,txid,dict(seller=self.b)),(self.s,txid,dict(type='retryRecord')),
+                               (self.s,txid,dict(replaces=self.buy['listingId']))]:
+            with self.assertRaises(ValueError):
+                self.market.import_record(who,tid,dict(record,**change),{})
+        for change in (dict(hash=''),dict(count=2),dict(rate=True),dict(text='不公开正文')):
+            with self.assertRaisesRegex(ValueError,'样本'):
+                self.market.import_record(self.s,txid,record,dict(sample=dict(self.sample,**change)))
+        self.assertEqual(before,self.node.sent)
+        self.assertEqual(len(self.market.snapshot(self.b)['listings']),1)
+
+    def test_external_invalid_price_and_resale(self):
+        low=self.listing(price='1')
+        txid=self.external(low)
+        self.node.mine()
+        with self.assertRaisesRegex(ValueError,'金额'):
+            self.market.import_record(self.s,txid,low,{})
+        self.prepare()
+        self.send(self.b,'lock',**self.fields)
+        self.node.mine(6)
+        self.worker.tick()
+        self.node.mine()
+        resale=self.listing(seller=self.b,fingerprint=self.buy['fingerprint'])
+        txid=self.external(resale)
+        self.node.mine()
+        with self.assertRaisesRegex(ValueError,'转售许可'):
+            self.market.import_record(self.b,txid,resale,{})
+
     def test_custody_and_signature(self):
         with self.assertRaises(ValueError):
             self.send(self.b,'lock',**self.fields)
@@ -89,6 +192,66 @@ class MarketTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.send(self.b,'lock',**self.fields)
         self.assertIsNone(self.c.status(self.id))
+
+    def test_cloud_order_binding(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        def key():
+            return ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+                Encoding.X962,PublicFormat.UncompressedPoint).hex()
+        receiver=dict(receiver=key(),draw=123)
+        with self.assertRaisesRegex(ValueError,'数据集'):
+            self.send(self.b,'cloudRequest',**receiver)
+        sale=self.listing()
+        txid=self.market.submit(self.s,sale,{})['txId']
+        self.node.mine()
+        order=dict(self.buy,listingId=txid,fingerprint=sale['fingerprint'],amount=sale['price'])
+        self.id=self.market.submit(self.b,order,{})['orderId']
+        self.assertIsNone(self.send(self.s,'cloudReceiver')['receiver'])
+        for actor,action,fields in [(self.s,'cloudRequest',receiver),(self.b,'cloudReceiver',{}),
+                                    (self.b,'cloudRequest',dict(receiver,draw=-1)),
+                                    (self.b,'cloudRequest',dict(receiver,receiver='04'+'00'*64))]:
+            with self.assertRaises(ValueError):
+                self.send(actor,action,**fields)
+        self.assertIsNone(self.send(self.b,'cloudRequest',**receiver)['cloud'])
+        self.assertEqual(self.send(self.s,'cloudReceiver'),receiver)
+        self.assertEqual(self.state()['cloudStatus'],'requested')
+        self.assertNotIn('cloudRevision',self.state())
+        with self.assertRaisesRegex(ValueError,'原接收设备'):
+            self.send(self.b,'cloudRequest',receiver=key(),draw=123)
+        package=dict(sender=key(),iv='11'*12,cipher='22'*56)
+        envelope=seal(self.send(self.s,'custodyKey')['custodyKey'],self.id,self.fields,self.secret)
+        def publish(cloud):
+            self.send(self.s,'seal',**receiver,cloud=cloud,envelope=envelope,**self.fields)
+        with self.assertRaisesRegex(ValueError,'密封包'):
+            publish(dict(package,url='https://example.org'))
+        publish(package)
+        self.assertEqual(self.send(self.b,'cloudRequest',**receiver)['cloud'],package)
+        self.assertEqual(self.state()['cloudStatus'],'sent')
+        self.assertEqual(self.state()['cloudRevision'],0)
+        self.assertNotIn(package['cipher'],json.dumps(self.state()))
+
+        # 旧库已发送的包升级后仍可读取，原包重试不产生新提醒。
+        self.c.db.executescript("""
+            ALTER TABLE cloud_orders RENAME TO original_cloud_orders;
+            CREATE TABLE cloud_orders(id TEXT PRIMARY KEY, receiver TEXT NOT NULL, draw INTEGER NOT NULL, package TEXT);
+            INSERT INTO cloud_orders SELECT id, receiver, draw, package FROM original_cloud_orders;
+        """)
+        self.market=Market(self.c,self.market.wallets,self.worker.signer.pubkey,self.worker.hold)
+        self.assertEqual(self.send(self.b,'cloudRequest',**receiver)['cloud'],package)
+        publish(dict(reversed(list(package.items()))))
+        self.assertEqual(self.state()['cloudRevision'],0)
+        for revision in (1,2):
+            replacement=dict(package,iv=f'{revision:024x}',cipher=f'{revision:02x}'*56)
+            publish(replacement)
+            publish(replacement)
+            self.assertEqual(self.state()['cloudRevision'],revision)
+            self.assertNotIn('cloudRevision',self.market.snapshot(self.s)['trades'][0])
+            self.assertEqual(self.send(self.b,'cloudRequest',**receiver)['cloud'],replacement)
+        self.send(self.b,'cancel')
+        self.assertNotIn('cloudRevision',self.state())
+        with self.assertRaisesRegex(ValueError,'当前订单'):
+            self.send(self.b,'cloudRequest',**receiver)
 
     def test_receive_and_rollback(self):
         self.prepare()
@@ -300,6 +463,30 @@ class MarketTests(unittest.TestCase):
         self.assertEqual(charged.quote()['minimum'],'7656')
         with self.assertRaises(ValueError):
             charged.check('7655')
+
+    def test_payment_fee_matches_sdk_template(self):
+        self.prepare()
+        # 9,500 聪/kB 对 RC2 单输入模板足够，固定按 6 kB 收费会误拒。
+        self.node.fee_rate=0.000095
+        self.assertEqual(self.send(self.b,'lock',**self.fields)['status'],'pending')
+        self.node.mine()
+        self.assertEqual(self.state()['status'],'locked')
+
+    def test_fee_change_during_funding_rechecks_before_lock(self):
+        self.prepare()
+        wallet=self.market.wallets[self.b]
+        fund=wallet.fund
+        def prepare(amount,kind):
+            coin=fund(amount,kind)
+            self.node.fee_rate=0.001
+            return coin
+        with patch.object(wallet,'fund',side_effect=prepare) as calls:
+            with self.assertRaisesRegex(ValueError,'手续费'):
+                self.send(self.b,'lock',**self.fields)
+            self.assertIsNone(self.c.status(self.id))
+            self.node.fee_rate=0.00001
+            self.assertEqual(self.send(self.b,'lock',**self.fields)['status'],'pending')
+            self.assertEqual(calls.call_count,1)
 
     def test_agent_and_fee_block_before_funding(self):
         self.prepare()

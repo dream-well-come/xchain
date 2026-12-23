@@ -120,6 +120,18 @@ test('全量扫描支持主动停止，取消后不再发后续分段', async ()
   assert.equal(calls,1);
 });
 
+test('单选经验包完整评估四个 JSON 单对象和 Markdown，无需用户重新打包或开通模型', async () => {
+  const files = ['manifest','unit','trajectory','redaction_report'].map(name =>
+    new File([JSON.stringify({ schema:'experience-asset-pack/0.1', items:[{ value:'PRIVATE' }] })], name + '.json'));
+  files.push(new File(['经验案例\n经验总结'], 'experience.md'), new File(['技能'], 'skill.md'));
+  const source = await readFile(new File([await datasetFile(files)], 'mindpack-dataset-001.zip'));
+  const result = await run(source, { llm:'' });
+  assert.equal(result.coverage.partial, false);
+  assert.equal(result.coverage.missed, 0);
+  assert.deepEqual(result.quality.members.map(m => m.count), [2, 1, 1, 1, 1, 1]);
+  assert.doesNotMatch(JSON.stringify(result.quality), /PRIVATE/);
+});
+
 test('数据集逐个分析，混入不支持的成员明确标记部分，路径不交给模型', async () => {
   const files = [raw('门店,月份\n甲,2025-01\n乙,','csv'),raw('库存到货时间。')];
   const prompts = [];

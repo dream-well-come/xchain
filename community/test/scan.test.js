@@ -64,6 +64,24 @@ test('截取前缀只计完整记录，丢弃尾部半个 UTF-8 码点、未闭�
   await assert.rejects(scan(cut, 'txt'), /UTF-8/);
 });
 
+test('顶层 JSON 单对象按一条统计，跨块嵌套、空值和转义正确，截断和尾随数据不通过', async () => {
+  const row = { schema: 'experience-asset-pack/0.1', 轨迹: [{ note: '私密字段}]"😀' }], value: null };
+  const source = ' \n' + JSON.stringify(row, null, 2) + '\r\n';
+  const rows = [];
+  const { quality } = await scan(source, 'json', { onRow: item => rows.push(item) }, 1);
+  assert.deepEqual(rows, [row]);
+  assert.deepEqual(quality, inspectQuality(source, 'json'));
+  assert.equal(quality.count, 1);
+  assert.equal(quality.metrics[0].value, '66.7%');
+  assert.doesNotMatch(JSON.stringify(quality), /私密字段/);
+  const cut = source.trimEnd().slice(0, -1);
+  assert.equal((await scan(cut, 'json', { partial: true })).quality.count, 0);
+  for (const raw of [cut, source + '{}', source + ']', '{"私密字段":}', 'null', '123']) {
+    await assert.rejects(scan(raw, 'json'), e => /JSON/.test(e.message) && !/私密字段/.test(e.message));
+    assert.deepEqual(inspectQuality(raw, 'json').metrics, []);
+  }
+});
+
 test('真实遍历超过 2 MiB 的全部内容，末尾敏感值、短行及远距离重复仍计入', async () => {
   const middle = '甲'.repeat(3000);
   const source = '城市,销量\r\n杭州,20\n' + (middle + ',3\n').repeat(300) + '杭州,20\n13812345678';

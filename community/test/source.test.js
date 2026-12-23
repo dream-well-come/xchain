@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fetchFile, openAssessment, readFile } from '../src/source.js';
+import { datasetFile, fingerprintOf } from '../src/fingerprint.js';
 
 const MiB = 1024 * 1024;
 const link = 'https://files.example.org/data.csv?signature=SECRET';
+
+test('自动识别单个确定性 ZIP 并保留原件，其他 ZIP、显式单文件和流快照保留各自指纹', async () => {
+  const zip = await datasetFile([new File(['内容'], '经验.md')]);
+  const selected = new File([zip], 'mindpack-dataset-001.ZIP');
+  const source = await readFile(selected);
+  assert.equal(source.fingerprint, await fingerprintOf(zip, 'dataset-v1'));
+  assert.equal(source.file, selected);
+  assert.match(source.note, /整包/);
+  for (const kind of ['sha256', 'stream-v1']) {
+    assert.equal((await readFile(selected, kind)).fingerprint, await fingerprintOf(zip, kind));
+  }
+  const other = new File(['PK\x03\x04other'], 'other.zip');
+  assert.equal((await readFile(other)).fingerprint, await fingerprintOf(other));
+});
 
 test('本地大文件保留完整流供评估，不一次读取或复制整包', async () => {
   const block = new Blob([new Uint8Array(MiB)]);

@@ -2,18 +2,18 @@
 import json
 import os
 import sys
-import tempfile
 import time
-from pathlib import Path
 from secrets import token_bytes
 from unittest.mock import patch
 
 from xchain import Key, p2pqh, sha256
+from xchain.protocol import Record
+from xchain.protocol.guard import IdentityClient
 from custody import seal
 from chain import Chain
 from market import Market
-from sandbox import Sandbox, node
-from terms import Policy
+from sandbox import Sandbox, node, temporary_root
+from terms import Policy, canonical
 
 
 def reject(fn,*args,**kwargs):
@@ -22,6 +22,37 @@ def reject(fn,*args,**kwargs):
     except ValueError:
         return
     raise AssertionError('应拒绝此操作')
+
+
+def external_listing(demo,m,sale):
+    did=sale['seller']
+    w=m.wallets[did]
+    c=demo.chain
+    rpc=demo.client.call
+    assert not rpc('getnetworkinfo')['networkactive'] and not rpc('getpeerinfo')
+    # 独立客户端直接调用 SDK，不经过社区的 submit / rc_sent。
+    record=dict(sale,type='list',price='1000000',level='processed',summary='外部挂单',tags=['经验'])
+    coin=w.fund(m.policy.fee,'publish')
+    c.sync()
+    body=canonical(dict(schema='community/1',record=record))
+    tx=IdentityClient(demo.client,c.index).publish(
+        did,c.index.identities[did].credential,coin,w.signer,Record.data(body),m.policy.fee)
+    demo.client.broadcast(tx)
+    with patch.object(demo.client,'broadcast',side_effect=AssertionError('导入不能广播')):
+        reject(m.import_record,did,tx.txid,record,{})
+        demo.mine()
+        head=rpc('getbestblockhash')
+        reject(m.import_record,did,tx.txid,dict(record,price='2000000'),{})
+        for _ in range(2):
+            assert m.import_record(did,tx.txid,record,{})==dict(status='confirmed',txId=tx.txid)
+        assert not rpc('getrawmempool')
+        rpc('invalidateblock',head)
+        assert not any(l['id']==tx.txid for l in m.snapshot(did)['listings'])
+        reject(m.import_record,did,tx.txid,record,{})
+        rpc('reconsiderblock',head)
+        assert m.snapshot(did)['listings'][0]['id']==tx.txid
+    print('external DATA import, replay protection and rollback OK',tx.txid)
+    return tx.txid
 
 
 def exercise(demo,m):
@@ -61,11 +92,12 @@ def exercise(demo,m):
     assert latest['id']==revised and latest['publishedAt']==posted and latest['replaces']==listing
     reject(m.submit,b,buy,{})
     reject(m.submit,s,dict(revision,price='1300000'),{})
-    buy['listingId']=revised
     print('DATA revision confirmed, stale offer blocked')
+    imported=external_listing(demo,m,sale)
     send=lambda did,op,**fields:m.transfer(did,dict(actor=did,tradeId=oid,action=op,**fields))
     state=lambda:m.snapshot(b)['trades'][0]
     for refund in [False,True]:
+        buy['listingId']=revised if refund else imported
         oid=m.submit(b,buy,{})['orderId']
         reject(m.submit,b,buy,{})
         secret=token_bytes(32)
@@ -170,8 +202,7 @@ if __name__=='__main__':
     if not __debug__:
         raise RuntimeError('请开启断言')
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix='ds-',dir='/tmp') as folder:
-        root=Path(folder)
+    with temporary_root() as root:
         with node(sys.argv[1],root) as client:
             demo=Sandbox(client,root)
             with demo.market() as market:

@@ -44,17 +44,20 @@ function publish(s, model, draft, edit) {
   const sample = sampleable && edit?.sample;
   const rights = rightsView(s, asset.fingerprint);
   const target = draft?.target && s.demands.find(d => d.id === draft.target);
-  return [edit ? '修改挂单' : '发布数据', `
+  return [edit ? '修改挂单' : draft?.importTxId ? '导入已上链挂单' : '发布数据', `
     ${edit ? reference('listing', edit, true) + '<p>只修改当前挂单，原资产和数据指纹保持不变。响应需求或有人发起交易后不能修改。</p>' +
       (s.chain ? '<div class="notice">保存将提交新版挂单并收取链上手续费。等待确认期间旧版不可交易。</div>' : '')
       : '<p>发布指纹、公开挂单信息和你自愿展示的样本。请勿在摘要或证据中填写原文、密钥或私密链接。</p>'}
-    ${s.canTransfer && draft?.file ? '<p class="note">确认后在本浏览器保存加密副本，请保留原件。直传挂单会显示设备近期在线状态，交付时双方需同时在线。</p>' : ''}
+    ${draft?.importTxId ? row('外部交易编号', draft.importTxId) + '<p>导入只关联原交易，不会签发新交易。挂单字段须与原交易一致。</p>' : ''}
+    ${draft?.handoff ? `<div class="notice">来自本机 MindPack · 请核对发布身份和脱敏内容。<br>${esc(s.did)}
+      <button type="button" class="link" data-action="backup-zip">下载本次原件 ZIP</button></div>` : ''}
+    ${s.canTransfer && draft?.file ? '<p class="note">确认后在本浏览器保存加密副本，请保留原件。直传挂单会显示设备近期在线状态，选择实时直传时双方需同时在线。</p>' : ''}
     ${target ? `<div class="notice">目标需求 · ${esc(target.title)}，预算 ${money(target.budget)}。挂单确认后再由你提交响应。</div>` : ''}
     ${draft || edit ? hidden('fingerprint', asset.fingerprint)
-      + (edit ? `<label>数据名称<input name="title" maxlength="80" required value="${esc(edit.title)}"></label>` : row('数据名称', asset.title))
       + row('数据指纹', asset.fingerprint)
       + row('类型', asset.level === 'raw' ? '原始数据' : '已整理')
       : select('fingerprint', '选择资产', Object.fromEntries(assets.map(a => [a.fingerprint, a.title]))) + action('assess-data', '', '选择新文件或评估数据')}
+    <label>挂单标题<input name="title" maxlength="80" required value="${esc(asset.title)}"></label>
     <div data-rights${rights.html ? '' : ' hidden'}>${rights.html}</div>
     ${draft || edit ? '' : `
     <details class="assistant"${asset.fingerprint.startsWith('link-v1:') ? ' hidden' : ''}><summary>生成摘要（可选）</summary>
@@ -74,10 +77,10 @@ function publish(s, model, draft, edit) {
       <small data-no-source${sampleable ? ' hidden' : ''}>仅支持从 32 MiB 以内的本机原件抽样。更大文件和开放链接可直接发布。</small></fieldset>
     <div class="sample-field"${sample ? '' : ' hidden'}>
       <label>抽样比例（%）<input type="number" name="sampleRate" min="0.01" max="99.99" step="0.01" placeholder="0.01 至 99.99" ${sample ? `value="${esc(sample.rate)}"` : 'disabled'} required></label>
-      <small>按比例向下取整。CSV、TSV 会额外显示表头。样本最多 2 MiB。</small>
+      <small>按比例向下取整。单个 CSV、TSV 另显表头。整包优先抽取正文非空行，无正文时取 JSON，纯二进制按字节。样本最多 2 MiB。</small>
       <div class="sample-preview">${sample ? '比例未变，保留原样本。' : ''}</div>
       <div class="notice">确认发布后，任何人都能查看这份样本。样本保留原文，请先核对是否包含隐私。</div>
-    </div>`, edit ? '保存修改' : '确认发布', rights.blocked];
+    </div>`, edit ? '保存修改' : draft?.importTxId ? '确认导入' : '确认发布', rights.blocked];
 }
 
 function createDemand(model, chain, edit) {
@@ -301,7 +304,7 @@ function content(s, type, id, demandId, model, draft) {
 
 function dialog(s, type, id, demandId, model, draft) {
   const [title, body, submit, blocked] = content(s, type, id, demandId, model, draft);
-  const fee = s.chain && submit && ['list', 'editListing', 'review', 'reply', 'statement'].includes(type);
+  const fee = s.chain && !draft?.importTxId && submit && ['list', 'editListing', 'review', 'reply', 'statement'].includes(type);
   return `<form data-type="${type === 'respond' ? 'offer' : type}">
     <div class="row"><h2 id="dialog-title">${title}</h2>${action('close', '', icon('close') + '<span class="sr">关闭</span>', 'close')}</div>
     ${body}${fee ? row('链上手续费', money(s.chain.lockFee)) : ''}<div class="error" role="alert"></div>

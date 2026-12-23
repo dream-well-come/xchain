@@ -1,12 +1,14 @@
-# DataSovereign 社区 V1.1.4 快速开始
+# DataSovereign 社区 V1.1.5 快速开始
 
-本包提供[轻量演示](#启动)和 [RC2 测试链接入](rc2/README.md)两种运行方式。主要变化见[版本报告](V1.1.4.md)。
+本包提供[轻量演示](#启动)和 [RC2 测试链接入](rc2/README.md)两种运行方式。主要变化见 [V1.1.5 修正项与测试报告](V1.1.5.md)。
 
 ## 启动
 
-安装 Node.js 24 或更新版本，在解压后包含 `community` 的目录执行 `node community/demo/server.js`，用现代浏览器打开 [本机演示](http://127.0.0.1:4173/)。无需安装 npm 依赖。若端口被占用，macOS 或 Linux 可用 `PORT=4176 node community/demo/server.js`，打开 [备用地址](http://127.0.0.1:4176/)。
+安装 Node.js 22.13.1 或更新版本，在解压后包含 `community` 的目录执行 `node community/demo/server.js`，用现代浏览器打开 [本机演示](http://127.0.0.1:4173/)。无需安装 npm 依赖。若端口被占用，macOS 或 Linux 可用 `PORT=4176 node community/demo/server.js`，打开 [备用地址](http://127.0.0.1:4176/)。
 
 演示使用样例身份与模拟链上回执。服务器重启后社区记录重置。请只用测试数据。
+
+使用 MindPack 时，见[交接与错时交付步骤](MINDPACK.md)。RC2 需要 Linux、macOS 或 WSL2，原生 Windows 可运行轻量演示。
 
 ## 修改挂单
 

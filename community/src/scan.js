@@ -56,7 +56,7 @@ function bounded(text) {
 }
 
 // 只找顶层对象边界，字符串转义和嵌套跨块保留；语法仍交给 JSON.parse 校验。
-function arrayRecords() {
+function jsonRecords() {
   let phase = 'start', tail = '', depth = 0, quoted = false, escaped = false;
   return function* (text, end) {
     let start = 0;
@@ -65,7 +65,7 @@ function arrayRecords() {
       if (!depth) {
         if (' \t\r\n'.includes(c)) continue;
         if (c === '[' && phase === 'start') phase = 'first';
-        else if (c === '{' && (phase === 'first' || phase === 'next')) { start = i; depth++; }
+        else if (c === '{' && (phase === 'start' || phase === 'first' || phase === 'next')) { start = i; depth++; }
         else if (c === ',' && phase === 'after') phase = 'next';
         else if (c === ']' && (phase === 'first' || phase === 'after')) phase = 'done';
         else invalid('JSON');
@@ -79,7 +79,7 @@ function arrayRecords() {
         if (--depth) continue;
         yield bounded(tail + text.slice(start, i + 1));
         tail = '';
-        phase = 'after';
+        phase = phase === 'start' ? 'done' : 'after';
       }
     }
     if (depth) tail = bounded(tail + text.slice(start));
@@ -127,7 +127,7 @@ export async function scanContent({ stream, extension, partial = false, signal, 
   if (!plain && !csv && !['JSON', 'JSONL', 'NDJSON'].includes(format)) {
     throw new Error('该格式暂不支持内容评估');
   }
-  const records = format === 'JSON' ? arrayRecords() : lines(csv, plain);
+  const records = format === 'JSON' ? jsonRecords() : lines(csv, plain);
   const seen = distinct(plain);
   let header = null, stats = csv || plain ? null : tableStats(format, null, measure, seen);
   let bytes = 0, risk = false, batch = '', previous = '', lineCount = 0, count = 0;

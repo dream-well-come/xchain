@@ -209,7 +209,9 @@ function statusOf(t) {
     if (!t.resultFingerprint) return '待卖家准备结果 · 尚未锁款';
   }
   if (t.network === 'xctest2') {
+    if (t.status === 'ordered' && t.cloudStatus === 'sent') return '云盘密文地址已发送 · 尚未锁款';
     if (t.status === 'ordered' && t.prepared) return '已发送，等待买家确认锁款';
+    if (t.status === 'ordered' && t.cloudStatus === 'requested') return '买家已登记接收公钥 · 等待卖家发送云盘密文';
     const funds = isConfirmed(t) ? '货款已结清' :
       Object.hasOwn(paymentStatus, t.status) ? paymentStatus[t.status] : paymentStatus.unknown;
     const target = t.delivery === 'link' ? '链接' : t.delivery === 'result' ? '结果' : '原件';

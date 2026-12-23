@@ -106,6 +106,26 @@ export async function wrapKey(privateKey, peer, context) {
   return (await sessionKeys(privateKey, peer, context)).wrapping;
 }
 
+// 在线直传和云盘错时交付使用相同的签单、领款托管与本地验包流程。
+export async function sealSale(order, sale, advance, cloud) {
+  const proof = await commitments(order.context, sale.packet, sale.details);
+  const { custodyKey } = await advance('custodyKey');
+  const envelope = await custodyEnvelope(custodyKey, order.trade.id, proof, sale.details.secret);
+  const { receiver, draw } = sale.details;
+  await advance('seal', { ...proof, envelope, ...(cloud && { receiver, draw, cloud }) });
+  return proof;
+}
+
+export async function savePurchase(context, packet, details, advance, signal) {
+  const fields = await commitments(context, packet, details);
+  await advance('verify', fields);
+  signal.throwIfAborted();
+  const id = buyerId(context);
+  await cacheFile(id, packet, details, true);
+  await partials.clear(id).catch(() => {});
+  return fields;
+}
+
 // 一个窗口最多 32 帧。每个密文块写入浏览器后才允许发送下一块。
 function pipe(channel, signal) {
   const queue = [];
@@ -189,11 +209,8 @@ async function sell({ order, peerKey, keys, advance, progress, signal }, { send,
   }
   if ((await receive('verified')).hash !== hash) invalid();
   if (sale) {
-    const { secret, factor, secretHash, ext } = sale.details;
-    const proof = await commitments(context, stored, sale.details);
-    const { custodyKey } = await advance('custodyKey');
-    const envelope = await custodyEnvelope(custodyKey, t.id, proof, secret);
-    await advance('seal', { ...proof, envelope });
+    const { factor, secretHash, ext } = sale.details;
+    const proof = await sealSale(order, sale, advance);
     const wrapped = await seal(wrapping, context + hash, utf8.encode(JSON.stringify({ factor, secretHash, ext })));
     send({ type: 'package', iv: wrapped.iv, cipher: hex(wrapped.cipher) });
     if ((await receive('prepared')).hash !== proof.packageHash) invalid();
@@ -271,11 +288,7 @@ async function buy({ order, peerKey, keys, advance, progress, signal }, { send, 
   const packet = { cipher: large ? blob : await blob.arrayBuffer(), iv, digest: hash };
   if (order.rc2 && !order.input) {
     const details = { factor, secretHash, sample: '', ext, receiver: keys.publicKey, draw: keys.draw };
-    const fields = await commitments(context, packet, details);
-    await advance('verify', fields);
-    signal.throwIfAborted();
-    await cacheFile(id, packet, details, true);
-    await partials.clear(id).catch(() => {});
+    const fields = await savePurchase(context, packet, details, advance, signal);
     // 包已落盘，即使最后一次确认丢失，买家仍可独立决定是否锁款。
     try { send({ type: 'prepared', hash: fields.packageHash }); await receive('done'); } catch {}
     return { fields };

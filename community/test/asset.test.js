@@ -59,14 +59,15 @@ test('未登记不可发布，登记后仍由卖家确认挂单摘要和条款�
   const demo = createDemo();
   t.after(demo.close);
   const sell = demo.forUser(actor), buy = demo.forUser(buyer);
-  const list = { type: 'list', actor, fingerprint, title: '伪造', tags: [], summary: '本次公开摘要',
+  const list = { type: 'list', actor, fingerprint, title: '本次展示标题', tags: [], summary: '本次公开摘要',
     mode: 'bundle', license: 'use', delivery: 'key', price: '340' };
   await assert.rejects(sell.execute(list), /可发布资产/);
   await sell.execute(input);
   await assert.rejects(buy.execute({ ...list, actor: buyer }), /可发布资产/);
   await sell.execute(list);
   const listing = (await buy.read()).listings[0];
-  assert.equal(listing.title, metadata.title);
+  assert.equal(listing.title, list.title);
+  assert.deepEqual((await sell.read()).assets.find(a => a.fingerprint === fingerprint), metadata);
   assert.deepEqual(listing.tags, metadata.tags);
   assert.equal(listing.summary, list.summary);
   assert.equal(listing.fingerprint, fingerprint);

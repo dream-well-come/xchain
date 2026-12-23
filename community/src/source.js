@@ -1,4 +1,5 @@
 import { fingerprintOf, MAX_FILE_BYTES } from './fingerprint.js';
+import { isDatasetZip } from './dataset-members.js';
 
 const MiB = 1024 * 1024;
 // 32 MiB 用于原件抽样与显式下载，2 MiB 用于预读和小文件文本缓存。
@@ -15,11 +16,12 @@ const textTypes = new Map([
 
 const extensionOf = name => name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase() ?? '';
 
-export async function readFile(file, kind = 'sha256', { signal, stream, part } = {}) {
+export async function readFile(file, kind = 'auto', { signal, stream, part } = {}) {
   if (!file?.size) throw new Error(empty);
   if (file.size > MAX_FILE_BYTES) throw new Error('单个文件不能超过 2 GiB');
   const { name, size } = file;
   const extension = extensionOf(name);
+  if (kind === 'auto') kind = extension === 'zip' && await isDatasetZip(file, signal) ? 'dataset-v1' : 'sha256';
   // 指纹基于原始字节，保留 BOM、换行方式等差别。
   const fingerprint = await fingerprintOf(part ?? file, kind, signal, stream);
   const data = { fingerprint, name, size, extension };

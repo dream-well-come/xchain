@@ -45,6 +45,10 @@ mountCommunity(document.querySelector('#community'), {
   execute: request,
   readSample: listingId => request({ listingId }, '/api/sample'),
 }, {
+  receiveDraft: location.hash.startsWith('#handoff=') ? async state => {
+    const { receiveMindPack } = await import('../src/handoff.js');
+    return receiveMindPack(state);
+  } : null,
   saveLocalFile, catalog,
   transfer: context => transferDialog(context, {
     iceServers: signal => request(null, '/api/ice', signal),

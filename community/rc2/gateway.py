@@ -5,8 +5,10 @@ import os
 from pathlib import Path
 import runpy
 import sys
-import tempfile
 from contextlib import ExitStack, nullcontext
+
+if os.name=='nt':
+    sys.exit('RC2 领款服务需要 Unix 套接字与文件锁，请在 Linux、macOS 或 WSL2 中运行')
 
 from xchain.crypto import SigningCancelled, SigningUnavailable, SignatureMismatch
 from xchain.protocol.guard import IdentityRefused
@@ -47,6 +49,8 @@ def gateway(market, database, session, sandbox=None):
                 state=market.snapshot(did)
                 state['chain']['isolated']=bool(sandbox)
                 return state
+            if op=='importRecord':
+                return market.import_record(did,args.get('txId'),args['record'],args.get('context') or {})
             if op=='submit':
                 result=market.submit(did,args['record'],args.get('context') or {})
             elif op=='transfer':
@@ -74,9 +78,9 @@ if __name__=='__main__':
     mode.add_argument('--provider',type=Path)
     args=parser.parse_args()
     if args.isolated:
-        from sandbox import Sandbox, node
+        from sandbox import Sandbox, node, temporary_root
         with ExitStack() as stack:
-            root=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='ds-',dir='/tmp')))
+            root=stack.enter_context(temporary_root())
             demo=Sandbox(stack.enter_context(node(args.isolated,root)),root)
             gateway(stack.enter_context(demo.market()),root/'chain.db',None,demo)
     else:

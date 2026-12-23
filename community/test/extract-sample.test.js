@@ -55,11 +55,31 @@ test('非空行等距取样，单行文本按 Unicode 码点截取连续片段�
 test('整包只在按路径排序后的文件内容中抽样，文件名、目录和 ZIP 字段不计入', async () => {
   const zip = await datasetFile([new File(['efgh'], '私人目录/b.txt'), new File(['abcd'], '私人目录/a.txt')]);
   assert.deepEqual(await sample('dataset.zip', zip, 50, 'dataset-v1'),
+    { rate: 50, unit: '行', total: 2, count: 1, text: 'efgh' });
+  const binary = await datasetFile([new File(['efgh'], '私人目录/b.bin'), new File(['abcd'], '私人目录/a.bin')]);
+  assert.deepEqual(await sample('dataset.zip', binary, 50, 'dataset-v1'),
     { rate: 50, unit: '字节', total: 8, count: 4, text: Buffer.from('bdfh').toString('hex') });
   await assert.rejects(sample('a.zip', 'bad', 50, 'dataset-v1'), /整包/);
   const bad = new Uint8Array(await zip.arrayBuffer());
   bad[8] = 8;
   await assert.rejects(sample('a.zip', bad, 50, 'dataset-v1'), /整包/);
+});
+
+test('经验包可读抽样优先正文，略过清单、二进制、乱码和空行，只有 JSON 时也能展示文本', async () => {
+  const manifest = new File(['{\n  "name": "私密元数据",\n  "count": 1\n}'], 'manifest.json');
+  const zip = await datasetFile([
+    manifest, new File(['标题\n\n案例一\r\n案例二'], 'PRIVATE/experience.MD'),
+    new File(['经验总结'], 'skill.md'), new File(['二进制'], 'a.bin'),
+    new File(['含空字节\0'], 'a.txt'), new File([new Uint8Array([254])], 'b.log'),
+  ]);
+  assert.deepEqual(await sample('dataset.zip', zip, 50, 'dataset-v1'),
+    { rate: 50, unit: '行', total: 4, count: 2, text: '案例一\n经验总结' });
+  const onlyJSON = await datasetFile([manifest]);
+  assert.deepEqual(await sample('dataset.zip', onlyJSON, 25, 'dataset-v1'),
+    { rate: 25, unit: '行', total: 4, count: 1, text: '  "count": 1' });
+  const single = await datasetFile([new File(['甲🍎🌾丁'], 'experience.md')]);
+  assert.deepEqual(await sample('dataset.zip', single, 50, 'dataset-v1'),
+    { rate: 50, unit: '字符', total: 4, count: 2, text: '🍎🌾' });
 });
 
 test('原件指纹、比例、最小数量与 UTF-8 容量边界，超限不自动改比例或泄露全部数据', async () => {

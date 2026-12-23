@@ -32,8 +32,8 @@ export function* jsonRows(text, lines) {
     for (const line of text.split(/\r\n?|\n/)) if (line.trim()) yield parseJSON(line);
   } else {
     const rows = parseJSON(text);
-    if (!Array.isArray(rows)) throw new Error('需要对象数组');
-    yield* rows;
+    if (Array.isArray(rows)) yield* rows;
+    else yield rows;
   }
 }
 
@@ -110,7 +110,7 @@ export function inspectQuality(text, extension, measure = true) {
       for (const row of rows) stats.add(row);
       return stats.finish();
     } catch {
-      const expected = json ? (format === 'JSON' ? '对象数组' : '每行一个对象') : '分隔符及引号';
+      const expected = json ? (format === 'JSON' ? '单对象或对象数组' : '每行一个对象') : '分隔符及引号';
       return { ...empty, note: format + ' 格式异常，请检查' + expected + '。' };
     }
   }

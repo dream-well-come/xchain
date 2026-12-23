@@ -4,6 +4,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -13,6 +14,18 @@ from chain import Chain, GENESIS
 from claimant import request
 from market import Market, Wallet, register
 from terms import Policy, require
+
+
+@contextmanager
+def temporary_root():
+    # 优先使用系统临时目录。macOS 的 Unix 套接字路径最多 103 字节。
+    base = tempfile.gettempdir()
+    if len(os.fsencode(base)) > 76 and Path('/tmp').is_dir():
+        base = '/tmp'
+    with tempfile.TemporaryDirectory(prefix='ds-', dir=base) as folder:
+        root = Path(folder)
+        require(len(os.fsencode(root/'claim.sock'))<=103, '请缩短系统临时目录路径后重试')
+        yield root
 
 
 @contextmanager

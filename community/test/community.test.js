@@ -15,7 +15,7 @@ test('只能发布自己的资产，公开字段来自白名单，金额和交�
   const asset = s.assets.at(-1);
   asset.secret = '私密内容';
   const { fingerprint, title, tags, level } = asset;
-  const input = { type: 'list', actor, fingerprint, title: '伪造', seller: lab, raw: '原文',
+  const input = { type: 'list', actor, fingerprint, seller: lab, raw: '原文',
     price: '9007199254740993', mode: 'perUse', delivery: 'result', license: 'train',
     summary: ' 标签包 ', evidence: ' 证据引用 ' };
   assert.deepEqual(prepare(s, input), { record: { type: 'list', seller: actor, fingerprint,
@@ -24,6 +24,7 @@ test('只能发布自己的资产，公开字段来自白名单，金额和交�
   for (const patch of [
     { fingerprint: s.assets[0].fingerprint }, { license: 'constructor' }, { mode: 'subscription' },
     { delivery: 'api' }, { summary: ' ' }, { summary: '字'.repeat(501) },
+    { title: ' ' }, { title: null }, { title: '字'.repeat(81) },
     ...[500, '0', '01', '-1', '1.5', '1e5', ' '].map(price => ({ price })),
   ]) assert.throws(() => prepare(s, { ...input, ...patch }));
 });

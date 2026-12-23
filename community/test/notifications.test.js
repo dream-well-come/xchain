@@ -1,7 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixtures } from '../demo/fixtures.js';
+import { createCommunity } from '../src/community.js';
 import { createNotifications } from '../src/notifications.js';
+
+test('错时交付在买家登记后提醒卖家，密文地址发送后提醒买家', () => {
+  const notice = createNotifications(), trade = { id:'c', seller:'s', buyer:'b', status:'ordered' };
+  const snapshot = did => ({did, trades:[trade], listings:[], offers:[], demands:[]});
+  for (const did of ['s','b']) notice(snapshot(did), {trades:true});
+  trade.cloudStatus = 'requested';
+  assert.equal(notice(snapshot('s')).trades,1);
+  assert.equal(notice(snapshot('b')).trades,0);
+  notice(snapshot('s'), {trades:true});
+  trade.cloudStatus = 'sent';
+  assert.equal(notice(snapshot('b')).trades,1);
+  assert.equal(notice(snapshot('s')).trades,0);
+});
+
+test('重发云盘密封包只提醒买家，升级前已读的原包和重复读取不重复提醒', async () => {
+  const notice = createNotifications();
+  const trade = { id:'cloud', seller:'s', buyer:'b', status:'ordered', cloudStatus:'sent' };
+  const snapshot = did => createCommunity({
+    snapshot: () => ({ did, trades:[trade], assets:[], listings:[], identities:[], statements:[], reviews:[] }),
+    board: { read: () => ({ offers:[], demands:[] }) },
+  }).read();
+  for (const did of ['s','b']) notice(await snapshot(did), { trades:true });
+  trade.cloudRevision = 0;
+  assert.equal(notice(await snapshot('b')).trades, 0);
+  for (const revision of [1,2]) {
+    trade.cloudRevision = revision;
+    const buyer = await snapshot('b'), seller = await snapshot('s');
+    assert.equal(buyer.trades[0].cloudRevision, revision);
+    assert.equal(seller.trades[0].cloudRevision, undefined);
+    assert.equal((await snapshot('other')).trades[0].cloudRevision, undefined);
+    assert.equal(notice(seller).trades, 0);
+    assert.equal(notice(buyer).trades, 1);
+    assert.equal(notice(buyer, { tradeId:trade.id }).trades, 0);
+    assert.equal(notice(await snapshot('b')).trades, 0);
+  }
+});
 
 test('仅对自己的未截止需求按有效挂单计数，已读独立于总数和其他需求', () => {
   const notices = createNotifications(), s = fixtures();

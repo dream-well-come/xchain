@@ -93,12 +93,12 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
   return n;
 });
 
-async function crc32(file, signal) {
+export async function crc32(file, signal) {
   let crc = -1;
   for await (const bytes of slices(file, signal)) {
     for (let i = 0; i < bytes.length; i++) crc = (crc >>> 8) ^ crcTable[(crc ^ bytes[i]) & 255];
   }
-  return crc ^ -1;
+  return (crc ^ -1) >>> 0;
 }
 
 function header(size, magic) {
