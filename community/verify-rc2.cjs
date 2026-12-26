@@ -13,6 +13,24 @@ const title = '零售交易测试';
 const raw = Buffer.from('门店,月份,金额\nRC2-PRIVATE-ROW,1,3\n' + '1,2,3\n'.repeat(4) +
   '公开门店,2,8\n' + '1,2,3\n'.repeat(88994));
 
+function communityResponse(page, type) {
+  return page.waitForResponse(res => res.url().endsWith('/api/community') &&
+    res.request().method() === 'POST' && res.request().postDataJSON().type === type);
+}
+
+// 成交摘要和携带该摘要的备款交易须能独立核对，且与挂单、锁款和领取编号区分。
+function checkTerms(t) {
+  const values = [t.listingId, t.termsHash, t.termsTxId, t.lockTxId, t.txId];
+  for (const value of values) assert.match(value, /^[0-9a-f]{64}$/);
+  assert.equal(new Set(values).size, values.length);
+}
+
+async function checkListingForm(page) {
+  const text = await dialog(page).innerText();
+  assert.match(text, /链下签名/);
+  assert.doesNotMatch(text, /链上手续费|等待确认/);
+}
+
 async function publish(s, showSample = false) {
   await click(s, '数据评估');
   const setup = s.locator('.workspace');
@@ -23,6 +41,7 @@ async function publish(s, showSample = false) {
   await input(setup, 'description').fill('公开的零售汇总');
   await input(setup, 'price').fill('78');
   await click(s, '去社区发布');
+  await checkListingForm(s);
   await click(dialog(s), '确认发布');
   await dialog(s).locator('.error').filter({ hasText: /至少/ }).waitFor();
   await input(dialog(s), 'price').fill('1000000');
@@ -37,11 +56,16 @@ async function publish(s, showSample = false) {
     assert.doesNotMatch(preview, /RC2-PRIVATE-ROW/);
     assert.equal(preview.trimEnd().split('\n').length, 8901);
   }
-  const listing = s.waitForRequest(r => r.url().endsWith('/api/community') &&
-    r.method() === 'POST' && r.postDataJSON().type === 'list');
+  const listing = communityResponse(s, 'list');
   await click(dialog(s), '确认发布');
   await s.locator('.grid').getByText(title).waitFor();
-  const sent = (await listing).postDataJSON();
+  const response = await listing;
+  const sent = response.request().postDataJSON();
+  const receipt = await response.json();
+  assert.equal(receipt.status, 'saved');
+  assert.match(receipt.listingId, /^[0-9a-f]{64}$/);
+  assert.ok(!('txId' in receipt));
+  await s.locator('.grid [data-action=editListing][data-id="' + receipt.listingId + '"]').waitFor();
   assert.ok(!('sampleUrl' in sent));
   if (showSample) {
     assert.equal(sent.sample.rate, 10);
@@ -109,6 +133,7 @@ async function run(test, port, demo = false) {
 
 async function verify({ page, service }) {
   const s = await page(), b = await page('测试买家', true);
+  const startHeight = (await service.read()).chain.height;
   const custody = [];
   s.on('request', req => {
     if (req.method() !== 'POST' || !req.url().endsWith('/api/transfer')) return;
@@ -133,6 +158,7 @@ async function verify({ page, service }) {
   const preview = await publish(s, true);
   const before = (await service.read()).listings[0];
   await click(s, '修改挂单');
+  await checkListingForm(s);
   assert.equal(await input(dialog(s),'sampleRate').inputValue(),'10');
   await input(dialog(s),'summary').fill('修订后的零售汇总');
   await click(dialog(s),'保存修改');
@@ -155,14 +181,36 @@ async function verify({ page, service }) {
   await s.locator('.page:not([inert]) .grid [data-action=sample]').waitFor();
   const updated = (await service.read()).listings;
   assert.equal(updated.length,1);
-  assert.notEqual(updated[0].id,before.id);
+  assert.equal(new Set([before.id, revised.id, removed.id, updated[0].id]).size, 4);
+  assert.ok(updated[0].offchain);
   assert.equal(updated[0].publishedAt,before.publishedAt);
   assert.equal(updated[0].fingerprint,before.fingerprint);
   assert.equal((await service.readSample(updated[0].id)).text,preview);
   await assert.rejects(service.readSample(before.id));
-  console.log('需求更新和链上挂单换版通过，保留原时间、指纹，公开样本保留、取消和重新抽取通过，旧版已不可用');
+  // 独立撤销同一资产的另一份挂单，不影响原件及已发布的样本。
+  await s.locator('.bar [data-action=list]').click();
+  await input(dialog(s), 'title').fill('临时出售');
+  await input(dialog(s), 'price').fill('1100000');
+  await click(dialog(s), '确认发布');
+  const extra = s.locator('.grid .card').filter({ hasText:'临时出售' });
+  await click(extra, '撤销挂单');
+  const id = await input(dialog(s), 'listingId').inputValue();
+  await click(dialog(s), '取消');
+  await click(extra, '撤销挂单');
+  const withdrawal = communityResponse(s, 'withdraw');
+  await click(dialog(s), '确认撤销');
+  assert.deepEqual(await (await withdrawal).json(), { status:'withdrawn', listingId:id });
+  await extra.waitFor({ state:'hidden' });
+  const after = await service.read();
+  assert.equal(after.chain.height, startHeight);
+  assert.deepEqual(after.pendingRecords, []);
+  assert.deepEqual(after.listings.filter(l => l.active).map(l => l.id), [updated[0].id]);
+  assert.equal((await service.readSample(updated[0].id)).text,preview);
+  console.log('需求修改、链下挂单发布换版和撤销均未推进链高，旧版失效，保留原时间、指纹及样本');
   await click(b, '数据广场');
   const card = b.locator('.grid .card').filter({ hasText: title });
+  await card.waitFor();
+  assert.equal(await card.getByRole('button', { name:'撤销挂单' }).count(), 0);
   for (const source of [card, dialog(b)]) {
     if (source !== card) await click(card, title);
     await source.locator('button[data-action=sample]').click();
@@ -176,6 +224,7 @@ async function verify({ page, service }) {
   await click(s, '响应需求');
   await click(dialog(s), '提交响应');
   await s.locator('.grid').getByText('已响应').waitFor();
+  await assert.rejects(service.execute({ type:'withdraw', actor:after.did, listingId:updated[0].id }), /响应/);
   await b.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await b.locator('[data-action=owner][data-id=mine] .notice-count').filter({ hasText: /^1$/ }).waitFor();
   assert.equal(await b.locator('nav [data-id=demands] .notice-count').innerText(), '1');
@@ -204,10 +253,12 @@ async function verify({ page, service }) {
   assert.equal(await dialog(b).locator('pre.sample-content').textContent(), preview);
   await b.keyboard.press('Escape');
   await next(b, '确认锁款');
-  const intent = (await service.read()).trades[0];
+  const ready = await service.read();
+  assert.equal(ready.chain.height, startHeight);
+  const intent = ready.trades[0];
   assert.deepEqual(custody, ['key', 'encrypted']);
   assert.equal(intent.listingId,updated[0].id);
-  assert.ok(intent.status === 'ordered' && !intent.txId && !intent.lockTxId && !intent.delivered);
+  assert.ok(intent.status === 'ordered' && !intent.txId && !intent.lockTxId && !intent.termsTxId && !intent.delivered);
   assert.ok(await dialog(b).evaluate(el => el.scrollWidth <= el.clientWidth));
   await dialog(s).getByText(/可下线/).waitFor();
   await s.close();
@@ -220,12 +271,15 @@ async function verify({ page, service }) {
   await b.getByText(/货款已结清/).waitFor();
   const settled = (await service.read()).trades[0];
   assert.ok(settled.id === intent.id && settled.status === 'confirmed' && !settled.delivered);
+  checkTerms(settled);
   await click(b, '交易详情');
-  await dialog(b).getByText(settled.txId, { exact: true }).waitFor();
+  for (const field of ['termsHash', 'termsTxId', 'txId']) {
+    await dialog(b).getByText(settled[field], { exact: true }).waitFor();
+  }
   const saved = b.waitForEvent('download');
   await dialog(b).getByText('下载对账记录').click();
   const record = JSON.parse(await readFile(await (await saved).path(), 'utf8'));
-  assert.equal(record.txId, settled.txId);
+  for (const field of ['termsHash', 'termsTxId', 'txId']) assert.equal(record[field], settled[field]);
   assert.equal(record.delivered, false);
   assert.equal(record.claimHistory[0].txId, settled.txId);
   assert.equal(record.claimHistory[0].blockHash, settled.blockHash);
@@ -250,8 +304,8 @@ async function verify({ page, service }) {
   assert.ok(!/secret|factorHash|sellerKey|signature|privateKey|cookie/i.test(JSON.stringify(state)));
   assert.equal(state.reviews[0].tradeId, t.id);
   return { size: raw.length, lock: t.lockHeight, claim: t.height,
-    lockTxId: t.lockTxId, claimTxId: t.txId, review: state.reviews[0].id };
+    termsTxId: t.termsTxId, lockTxId: t.lockTxId, claimTxId: t.txId, review: state.reviews[0].id };
 }
 
-module.exports = { run, click, dialog, input, next, raw, publish, download };
+module.exports = { run, click, dialog, input, next, raw, publish, download, checkTerms };
 if (require.main === module) run(verify, '4198').catch(e => { console.error(e); process.exitCode = 1; });

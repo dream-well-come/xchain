@@ -87,6 +87,7 @@ async function verify() {
     const b = await session('did:demo:lin');
     await b.card(title).waitFor();
     assert.equal(await b.action(title,'editListing').count(),0);
+    assert.equal(await b.action(title,'withdraw').count(),0);
     await b.action(title,'buy').click();
     await s.action(title,'editListing').click();
     assert.equal(await s.field('summary').inputValue(),'按月度、消费频次分组');
@@ -143,6 +144,7 @@ async function verify() {
     await s.tab('plaza');
     await s.card(title).waitFor();
     assert.equal(await s.action(title,'editListing').count(),0);
+    assert.equal(await s.action(title,'withdraw').count(),0);
     await b.tab('demands');
     await b.card(updated).waitFor();
     assert.equal(await b.action(updated,'editDemand').count(),0);
@@ -171,10 +173,29 @@ async function verify() {
     await s.tab('plaza');
     await s.card(original).waitFor();
     assert.equal(await s.action(original,'editListing').count(),0);
+    assert.equal(await s.action(original,'withdraw').count(),0);
     assert.equal((await read()).listings.find(l => l.title === original).price,'940');
     assert.deepEqual(refused,['buy','offer','editListing']);
-    assert.deepEqual(errors,[]);
     console.log('编辑中被直接下单时保存被拒，保留原交易价格');
+
+    // 买家已打开下单表单，但卖家先撤销，旧表单不能成交。
+    const extra = '可撤销的月度标签';
+    await s.page.locator('.bar [data-action=list]').click();
+    await s.field('fingerprint').selectOption('demo:1fd488c0');
+    await s.field('title').fill(extra);
+    await s.field('price').fill('960');
+    await s.submit();
+    const withdrawn = (await read()).listings.find(l => l.title === extra);
+    await b.tab('plaza');
+    await b.action(extra,'buy').click();
+    await s.action(extra,'withdraw').click();
+    await s.submit();
+    await s.card(extra).waitFor({ state:'hidden' });
+    await b.submit(true);
+    assert.deepEqual(refused,['buy','offer','editListing','buy']);
+    assert.ok(!(await read()).trades.some(t => t.listingId === withdrawn.id));
+    assert.deepEqual(errors,[]);
+    console.log('挂单撤销后旧表单下单被拒，响应或交易后撤销入口已关闭');
   } finally {
     await browser.close();
     demo.close();

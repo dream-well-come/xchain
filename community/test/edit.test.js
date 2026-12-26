@@ -16,7 +16,7 @@ async function setup(t) {
   await s.execute({ type:'asset', actor:seller, fingerprint, title:'原件', level:'raw', summary:'商品原件' });
   const listing = { type:'list', actor:seller, fingerprint, price:'300', delivery:'key', mode:'bundle',
     summary:'商品价格', license:'use', evidence:'原始凭据', sample };
-  await s.execute(listing);
+  const receipt = await s.execute(listing);
   const demand = { type:'demand', actor:buyer, title:'采购', summary:'采购价格', deliveries:['key'], budget:'600',
     maxTotal:'700', license:'use', expiresAt:Date.now()+3600000 };
   await b.execute(demand);
@@ -26,8 +26,29 @@ async function setup(t) {
   const revise = { ...demand, type:'editDemand', demandId, demandRevision:0, title:'采购明细' };
   const offer = { type:'offer', actor:seller, listingId, demandId, price:'300' };
   const buy = { type:'buy', actor:buyer, listingId, price:'300' };
-  return { s,b,demo,state,edit,revise,offer,buy,listingId,demandId };
+  const withdraw = { type:'withdraw', actor:seller, listingId, listingRevision:0 };
+  return { s,b,demo,state,edit,revise,offer,buy,listingId,demandId,withdraw,listing,receipt };
 }
+
+test('链下挂单立即可见，仅本人可按当前版本撤销，撤销后旧样本、旧报价和旧购买请求均失效', async t=>{
+  const { s,b,state,edit,withdraw,listing,listingId,offer,buy,receipt } = await setup(t);
+  assert.deepEqual(receipt,{status:'saved',listingId});
+  assert.match(listingId,/^[a-f0-9]{64}$/);
+  assert.ok((await b.read()).listings[0].offchain);
+  assert.deepEqual(prepare(state,{...withdraw,seller:buyer,private:'无关字段'}).record,{type:'withdraw',seller,listingId});
+  await assert.rejects(b.execute({...withdraw,actor:buyer}),/自己/);
+  await s.execute(edit);
+  await assert.rejects(s.execute(withdraw),/修改/);
+  const results = await Promise.allSettled([s.execute({...withdraw,listingRevision:1}),
+    b.execute({...buy,listingRevision:1}),s.execute({...offer,listingRevision:1})]);
+  assert.deepEqual(results.map(r=>r.status),['fulfilled','rejected','rejected']);
+  assert.deepEqual(results[0].value,{status:'withdrawn',listingId});
+  assert.ok(!(await b.read()).listings.some(l=>l.id===listingId));
+  await assert.rejects(b.readSample(listingId),/不存在/);
+  await assert.rejects(s.execute(withdraw),/不存在/);
+  assert.deepEqual((await s.read()).assets,state.assets);
+  assert.notEqual((await s.execute(listing)).listingId,listingId);
+});
 
 test('本人可修改数据公开信息、报价、授权和样本，保留指纹、排序、推广和资产信息', async t=>{
   const { s,b,state,edit,listingId } = await setup(t);
@@ -87,9 +108,9 @@ test('需求编辑复用发布校验，清除可选条件，保留原时间，�
 });
 
 test('并发报价和修改互斥，响应后买卖双方都不可再编辑，过期失效的响应仍保留约定', async t=>{
-  const { s,b,state,offer,revise,edit,buy } = await setup(t);
-  const results = await Promise.allSettled([s.execute(offer),b.execute(revise),s.execute(edit)]);
-  assert.deepEqual(results.map(r=>r.status),['fulfilled','rejected','rejected']);
+  const { s,b,state,offer,revise,edit,buy,withdraw } = await setup(t);
+  const results = await Promise.allSettled([s.execute(offer),b.execute(revise),s.execute(edit),s.execute(withdraw)]);
+  assert.deepEqual(results.map(r=>r.status),['fulfilled','rejected','rejected','rejected']);
   const after = await b.read();
   assert.equal(after.demands[0].title,state.demands[0].title);
   assert.ok(!canEditDemand(after,after.demands[0]));
@@ -101,7 +122,7 @@ test('并发报价和修改互斥，响应后买卖双方都不可再编辑，�
 });
 
 test('同版本同时修改和旧价下单仅允许一个请求成功，创建订单后取消仍不能追改', async t=>{
-  const { demo,s,b,buy,edit } = await setup(t);
+  const { demo,s,b,buy,edit,withdraw } = await setup(t);
   const second = demo.forUser(seller);
   const calls = await Promise.allSettled([s.execute(edit),second.execute({...edit,title:'丢失的更新'}),b.execute(buy)]);
   assert.deepEqual(calls.map(r=>r.status),['fulfilled','rejected','rejected']);
@@ -112,6 +133,7 @@ test('同版本同时修改和旧价下单仅允许一个请求成功，创建�
   await assert.rejects(s.execute(update),/交易/);
   demo.transfer(buyer,{action:'cancel',tradeId:order.id,txId:order.txId,fingerprint});
   await assert.rejects(s.execute(update),/交易/);
+  await assert.rejects(s.execute({...withdraw,listingRevision:1}),/交易/);
 });
 
 test('SQLite 写入时复核需求版本及首条报价，旧版本写入不覆盖现有响应', ()=>{

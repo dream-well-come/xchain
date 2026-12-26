@@ -6,14 +6,14 @@ import time
 from secrets import token_bytes
 from unittest.mock import patch
 
-from xchain import Key, p2pqh, sha256
+from xchain import Key, TxOutput, p2pqh, sha256, verify
 from xchain.protocol import Record
 from xchain.protocol.guard import IdentityClient
 from custody import seal
 from chain import Chain
 from market import Market
 from sandbox import Sandbox, node, temporary_root
-from terms import Policy, canonical
+from terms import Policy, canonical, commitment
 
 
 def reject(fn,*args,**kwargs):
@@ -50,9 +50,59 @@ def external_listing(demo,m,sale):
         assert not any(l['id']==tx.txid for l in m.snapshot(did)['listings'])
         reject(m.import_record,did,tx.txid,record,{})
         rpc('reconsiderblock',head)
-        assert m.snapshot(did)['listings'][0]['id']==tx.txid
+        assert any(l['id']==tx.txid and l['active'] for l in m.snapshot(did)['listings'])
     print('external DATA import, replay protection and rollback OK',tx.txid)
     return tx.txid
+
+
+def signed_listing(demo,m,s,b,sale):
+    rpc=demo.client.call
+    before=rpc('getbestblockhash')
+    record=dict(sale,type='list',price='1000000',level='processed',summary='原始说明',tags=['经验'])
+    def post(**changes):
+        receipt=m.submit(s,dict(record,**changes),{})
+        assert receipt['status']=='saved' and 'txId' not in receipt
+        return receipt['listingId']
+    with patch.object(demo.client,'broadcast',side_effect=AssertionError('链下挂单不能广播')), \
+         patch.object(m.wallets[s],'fund',side_effect=AssertionError('链下挂单不能备款')):
+        reject(m.submit,s,dict(record,price='78'),{})
+        temporary=post(fingerprint='dataset-v1:'+sha256(b'withdraw').hex())
+        withdrawal=dict(type='withdraw',seller=s,listingId=temporary)
+        reject(m.submit,b,withdrawal,{})
+        assert m.submit(s,withdrawal,{})['status']=='withdrawn'
+        assert not any(l['id']==temporary and l['active'] for l in m.snapshot(b)['listings'])
+        listing=post()
+        posted=next(l for l in m.snapshot(b)['listings'] if l['id']==listing)
+        assert posted['active'] and posted['offchain']
+        revised=post(replaces=listing,summary='修订说明')
+        latest,=[l for l in m.snapshot(b)['listings'] if l['active']]
+        assert revised!=listing and latest['id']==revised and latest['replaces']==listing
+        assert latest['publishedAt']==posted['publishedAt'] and latest['summary']=='修订说明'
+        reject(m.submit,b,dict(sale,type='buy',listingId=listing,buyer=b,amount=record['price']),{})
+        reject(m.submit,s,dict(record,replaces=listing,price='1300000'),{})
+        assert not m.snapshot(s)['pendingRecords']
+        assert rpc('getbestblockhash')==before and not rpc('getrawmempool')
+    print('off-chain publication, withdrawal, revision and stale offer rejection OK')
+    return revised
+
+
+def check_anchor(c,t):
+    # 两单都是原件交付，订单正文就是卖家签字内容。沿真实锁款输入回查存证。
+    row=c.db.execute('SELECT body,signature FROM orders WHERE id=?',(t['id'],)).fetchone()
+    order=json.loads(row['body'])
+    assert order['delivery']=='key' and order['listingId']==t['listingId']
+    digest=commitment('order',order)
+    assert verify(bytes.fromhex(order['sellerKey']),digest,bytes.fromhex(row['signature']))
+    assert t['termsHash']==digest.hex()
+    source,=c.tx(t['lockTxId']).inputs
+    assert t['termsTxId']==source.txid
+    funding=c.tx(source.txid)
+    assert funding.outputs[source.vout]==TxOutput(1100000,bytes.fromhex(order['payerLock']))
+    assert funding.outputs[-1]==TxOutput(0,Record.data_hash(digest).script)
+    if order['separateFunding']:
+        prev,=funding.inputs
+        value=c.tx(prev.txid).outputs[prev.vout].amount
+        assert value==1150000 and value-sum(o.amount for o in funding.outputs)==50000
 
 
 def exercise(demo,m):
@@ -61,45 +111,23 @@ def exercise(demo,m):
     rpc=demo.client.call
     sale=dict(seller=s,fingerprint='dataset-v1:'+sha256(b'test').hex(),title='test',
               mode='bundle',license='use',delivery='key')
-    reject(m.submit,s,dict(sale,type='list',price='78'),{})
-    original=demo.client.broadcast
-    def interrupted(tx):
-        if len(tx.inputs)==2:
-            raise TimeoutError('模拟发布未送达')
-        return original(tx)
-    with patch.object(demo.client,'broadcast',interrupted):
-        try:
-            m.submit(s,dict(sale,type='list',price='1000000'),{})
-        except TimeoutError as error:
-            assert '模拟发布未送达' in str(error)
-        else:
-            raise AssertionError('未注入发布故障')
-    pending,=m.snapshot(s)['pendingRecords']
-    assert pending['status']=='unknown' and not rpc('getrawmempool')
-    retry=dict(type='retryRecord',txId=pending['txId'])
-    reject(m.submit,b,retry,{})
-    listing=m.submit(s,retry,{})['txId']
-    assert listing==pending['txId'] and rpc('getrawmempool')==[listing]
-    demo.mine()
     m.policy=Policy(commission=100000,recipient=p2pqh(Key.generate().pubkey))
-    buy=dict(sale,type='buy',listingId=listing,buyer=b,amount='1000000')
-    posted=m.snapshot(s)['listings'][0]['publishedAt']
-    revision=dict(sale,type='list',price=buy['amount'],replaces=listing,summary='修订说明')
-    revised=m.submit(s,revision,{})['txId']
-    reject(m.submit,b,buy,{})
-    demo.mine()
-    latest,=m.snapshot(b)['listings']
-    assert latest['id']==revised and latest['publishedAt']==posted and latest['replaces']==listing
-    reject(m.submit,b,buy,{})
-    reject(m.submit,s,dict(revision,price='1300000'),{})
-    print('DATA revision confirmed, stale offer blocked')
+    revised=signed_listing(demo,m,s,b,sale)
     imported=external_listing(demo,m,sale)
     send=lambda did,op,**fields:m.transfer(did,dict(actor=did,tradeId=oid,action=op,**fields))
     state=lambda:m.snapshot(b)['trades'][0]
     for refund in [False,True]:
-        buy['listingId']=revised if refund else imported
-        oid=m.submit(b,buy,{})['orderId']
+        buy=dict(sale,type='buy',listingId=imported if refund else revised,buyer=b,amount='1000000')
+        # 退款单使用原两参数钱包，买家另付一笔自转存证费。
+        wallet=m.wallets[b]
+        wallet.supports_data=not refund
+        total=1150000 if refund else 1100000
+        assert m.snapshot(b)['chain']['fundingFee']==str(total-1100000)
+        reject(m.submit,b,buy,dict(maxTotal=str(total-1)))
+        oid=m.submit(b,buy,dict(maxTotal=str(total)))['orderId']
+        assert state()['fundingFee']==str(total-1100000)
         reject(m.submit,b,buy,{})
+        reject(m.submit,s,dict(type='withdraw',seller=s,listingId=buy['listingId']),{})
         secret=token_bytes(32)
         fields=dict(secretHash=sha256(secret).hex(),digest=token_bytes(32).hex(),
                     factorHash=token_bytes(32).hex(),packageHash=token_bytes(32).hex())
@@ -111,11 +139,22 @@ def exercise(demo,m):
         if refund:
             demo.worker.terminate()
             demo.worker.wait(timeout=10)
-        send(b,'lock',**fields)
+            with patch.object(wallet,'fund',wraps=wallet.fund) as fund:
+                pending=send(b,'lock',**fields)
+                assert pending['status']=='fundingPending' and rpc('getrawmempool')==[pending['txId']]
+                waiting=state()
+                assert waiting['status']=='ordered' and waiting['termsTxId']==pending['txId']
+                assert 'lockTxId' not in waiting and send(b,'lock',**fields)==pending
+                demo.mine()
+                assert send(b,'lock',**fields)['status']=='pending'
+                fund.assert_called_once_with(1150000,'lock')
+        else:
+            assert send(b,'lock',**fields)['status']=='pending'
         reject(send,b,'lock',**fields)
         demo.mine()
         t=state()
         assert t['status']=='locked' and 'txId' not in t
+        check_anchor(c,t)
         if not refund:
             # 仅在禁用联网的临时节点，模拟原锁撤块并离池。重签仍用原资金。
             assert not rpc('getnetworkinfo')['networkactive'] and not rpc('getpeerinfo')
@@ -130,7 +169,8 @@ def exercise(demo,m):
             retry=state()
             assert retry['status']=='locked' and retry['lockTxId']!=t['lockTxId'] and c.funding(oid)==source
             t=retry
-            print('DATA replay and detached lock recovery OK, reused original funding')
+            check_anchor(c,t)
+            print('detached lock recovery OK, reused original funding and terms commitment')
         reject(send,b,'open')
         reject(send,b,'refund')
         h=t['lockHeight']
@@ -193,7 +233,9 @@ def exercise(demo,m):
             reject(m.submit,b,review,{})
             rpc('reconsiderblock',t['blockHash'])
             assert m.snapshot(b)['reviews'][0]['reply']=='已确认'
-        print(json.dumps(dict(lock=h,settled=t['height'],status=t['status'],lockTxId=lock,txId=t['txId'])))
+        check_anchor(c,t)
+        print(json.dumps(dict(lock=h,settled=t['height'],status=t['status'],lockTxId=lock,txId=t['txId'],
+                              termsTxId=t['termsTxId'],termsHash=t['termsHash'])))
     assert rpc('verifychain',4,0) and not rpc('getrawmempool') and not rpc('getnetworkinfo')['connections']
     print('verifychain OK',c.height,'blocks, isolated')
 

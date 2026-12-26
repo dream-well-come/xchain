@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assess } from '../src/assessment.js';
-import { buyerTotal, createCommunity, fits, fitsAsset, prepare, responsesFor } from '../src/community.js';
+import { buyerTotal, createCommunity, fits, fitsAsset, matchIssues, prepare, responsesFor } from '../src/community.js';
 import { dialog, updateDelivery } from '../src/dialogs.js';
 import { reputation } from '../src/reputation.js';
 import { resale } from '../src/rights.js';
@@ -23,6 +23,68 @@ function fixture() {
     listings: [listing], assets: [{ ...listing, owner: 'S' }], demands: [demand], trades: [], offers: [],
     statements: [], reviews: [], chain: { minimum: '100', maximum: '400', lockFee: '10', settleFee: '20', commission: '5' } };
 }
+
+test('创建、编辑需求和处理旧响应时都拒绝超过 RC2 含费上限的预算', () => {
+  const s = fixture(), [d] = s.demands, buyer = { ...s, did: 'B' };
+  const cap = '2100000000000000', above = '2100000000000001';
+  for (const type of ['demand', 'editDemand']) {
+    const command = { ...d, type, actor: 'B', demandId: d.id, maxTotal: cap };
+    assert.equal(prepare(buyer, command).post.maxTotal, cap);
+    assert.throws(() => prepare(buyer, { ...command, maxTotal: above }), /含费上限不能超过/);
+    assert.equal(prepare({ ...buyer, chain: undefined }, { ...command, maxTotal: above }).post.maxTotal, above);
+  }
+  d.maxTotal = above;
+  assert.match(render(buyer, { tab: 'demands' }), /请修改需求/);
+  assert.match(render(s, { tab: 'demands' }), /暂不能响应这条需求/);
+  assert.doesNotMatch(render(s, { tab: 'demands' }), /data-action="respond"/);
+  assert.match(dialog(s, 'respond', 'D'), /暂不能响应这条需求/);
+  assert.match(matchIssues(d, { ...s.listings[0], price: undefined }, s.chain, s.did).join(), /含费上限不能超过/);
+  assert.throws(() => prepare(s, offer), /含费上限不能超过/);
+  s.offers.push({ seller: 'S', listingId: 'L', demandId: 'D' });
+  assert.match(render(buyer, { tab: 'demands' }), /重新发布/);
+  assert.equal(d.maxTotal, above);
+  assert.deepEqual(responsesFor(buyer, d), []);
+  assert.throws(() => prepare(buyer, buy), /含费上限不能超过/);
+  assert.doesNotMatch(dialog(buyer, 'buy', 'L', 'D'), /创建订单/);
+});
+
+test('买家未设预算上限时仍按实际备款费拦截超过全链上限的报价', () => {
+  const s = fixture(), [d] = s.demands, [l] = s.listings, buyer = { ...s, did: 'B' };
+  delete d.maxTotal;
+  s.chain.lockFee = s.chain.settleFee = '50000';
+  const price = s.chain.maximum = d.budget = l.price = '2099999999900000';
+  s.chain.fundingFee = '1';
+  s.offers.push(prepare(s, { ...offer, price }).post);
+  const direct = { ...buy, price, demandId: undefined };
+  assert.deepEqual(responsesFor(buyer, d), []);
+  assert.throws(() => prepare(buyer, direct), /含费总额超出/);
+  assert.throws(() => prepare(buyer, { ...buy, price }), /含费总额超出/);
+  assert.doesNotMatch(dialog(buyer, 'buy', 'L'), /创建订单/);
+  s.chain.fundingFee = '0';
+  assert.equal(prepare(buyer, direct).record.amount, price);
+  assert.deepEqual(responsesFor(buyer, d), [l]);
+  assert.match(dialog(buyer, 'buy', 'L'), /创建订单/);
+  s.chain.fundingFee = null;
+  assert.deepEqual(responsesFor(s, d), [l]);
+  assert.deepEqual(responsesFor(buyer, d), []);
+  assert.match(dialog(buyer, 'respond', 'D'), /费用待核实/);
+  assert.throws(() => prepare(buyer, { ...buy, price }), /费用待核实/);
+});
+
+test('同名同价挂单在双方响应中显示计费方式，长标题不会推走前缀', () => {
+  const s = fixture(), [l] = s.listings;
+  delete s.chain;
+  l.title = '长标题'.repeat(24);
+  s.listings.push({ ...l, id: 'L2', mode: 'perUse' });
+  const seller = dialog(s, 'respond', 'D');
+  for (const [index, mode] of ['整包买断', '按次付费'].entries()) {
+    const item = s.listings[index];
+    assert.ok(seller.includes('>' + mode + ' · ' + l.title));
+    s.offers.push(prepare(s, { ...offer, listingId: item.id }).post);
+  }
+  const buyer = dialog({ ...s, did: 'B' }, 'respond', 'D');
+  for (const mode of ['整包买断', '按次付费']) assert.equal(buyer.split(mode).length, 2);
+});
 
 test('需求可选许可与含费上限，报价和接单按最新条件核对，不重复扣除卖家佣金', async () => {
   const s = fixture(), [d] = s.demands, [l] = s.listings;
@@ -82,7 +144,7 @@ test('身份待核暂停依赖身份的写入，不影响浏览和个人资产�
   const s = fixture();
   for (const identityStatus of ['conflict', 'pending', 'recovering']) {
     Object.assign(s.chain, { identityStatus, identityNotice: '需核实身份' });
-    for (const type of ['offer','list','editListing','demand','editDemand','promote','review','reply','statement','retryRecord','buy']) {
+    for (const type of ['offer','list','editListing','withdraw','demand','editDemand','promote','review','reply','statement','retryRecord','buy']) {
       assert.throws(() => prepare(s, { ...offer, type }), /需核实身份/);
     }
     const html = render(s, { tab: 'demands' }) + render(s, { tab: 'plaza' });

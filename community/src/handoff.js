@@ -47,10 +47,11 @@ export async function receiveMindPack(state) {
   if (!source || !/^[a-f0-9]{32}$/.test(nonce)) fail();
   const { port1, port2 } = new MessageChannel();
   let done = false;
-  function finish({ status, txId }) {
+  function finish({ status, txId, listingId }) {
     if (done) return;
     done = true;
-    port1.postMessage({ status, txId });
+    // 旧版 MindPack 用 confirmed 表示发布成功，链下挂单仅返回挂单编号。
+    port1.postMessage(status === 'saved' && listingId ? { status:'confirmed', listingId } : { status, txId });
     port1.close();
   }
   let timeout;

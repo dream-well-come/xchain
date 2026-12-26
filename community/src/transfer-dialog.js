@@ -7,9 +7,19 @@ import { commitments, openOrder, orderContext } from './rc2-package.js';
 import { hasInput, inputContext, linkFile, localFile, resultId, stageInput } from './delivery.js';
 import { datasetFile, fingerprintOf } from './fingerprint.js';
 import { permissionsView, sampleButton, tradeNotices } from './views.js';
-import { buyerTotal } from './community.js';
+import { buyerTotal, settlementRangeIssue } from './community.js';
 import { disclosed, isConfirmed, nonblank } from './trade.js';
 import { batchDialog } from './batch-dialog.js';
+
+export function paymentNotice({ status, txId }, refund, payload) {
+  const messages = refund ? { refundPending:'退款已提交，等待入块。', refunded:'本金已退回。' } : {
+    fundingPending:'正在等待备款确认，尚未锁款。确认后请在原订单继续锁款，无需重新备款。取消订单不退已付备款费。',
+    pending:'已提交锁款，等待入块。', locked:'已锁款，等待运营方领取。',
+    confirmed:`领取交易已确认，货款已结清。请返回交易核验${payload}。`,
+  };
+  if (!nonblank(txId) || typeof status !== 'string' || !Object.hasOwn(messages, status)) throw new Error('提交状态未知，请刷新核对');
+  return messages[status];
+}
 
 // 单发和批量使用同一套身份、订单复核、签单和传输流程。每个连接独立生成临时密钥。
 function session(service, host, order, signal) {
@@ -32,7 +42,7 @@ function session(service, host, order, signal) {
   async function recheck() {
     signal.throwIfAborted();
     const current = orderOf(await service.read(), tradeId);
-    if (current.context !== context || current.role !== role || current.trade.delivered ||
+    if (current.context !== context || current.role !== role || current.trade.delivered || current.trade.fundingPending ||
         ((rc2 || order.input) && current.trade.status !== 'ordered')) throw new Error('订单状态已变化，请刷新核对');
     signal.throwIfAborted();
   }
@@ -81,7 +91,8 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
   const refund = rc2 && buyer && trade.status === 'refundable' && !trade.refundNotice;
   const link = listing.delivery === 'link', result = listing.delivery === 'result';
   const payload = link ? '链接' : result ? '结果' : '原件';
-  const title = refund ? '申请退款' : input ? (buyer ? '发送' : '接收') + '输入文件'
+  const title = refund ? '申请退款' : trade.fundingPending ? (buyer ? '继续锁款' : '拒绝订单')
+    : input ? (buyer ? '发送' : '接收') + '输入文件'
     : waiting ? (buyer ? '等待结果' : '准备结果') : saved ? link ? '查看链接' : result ? '下载结果' : '下载数据'
     : rc2 && trade.status === 'confirmed' ? '核验' + payload : (buyer ? '接收' : '发送') + (link || result ? payload : '数据');
   const handle = new AbortController(), { signal } = handle;
@@ -186,6 +197,8 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     } else {
       const total = buyerTotal(trade.amount, trade);
       if (total == null) throw new Error('费用待核实，已停止锁款。');
+      const range = settlementRangeIssue(total, trade.maxTotal);
+      if (range) throw new Error(range + '，已停止锁款。');
       if (trade.maxTotal && total > BigInt(trade.maxTotal)) throw new Error('超出需求含费上限，已停止锁款。');
       steps.innerHTML = `<p>密文、专属钥匙包、卖家签单和秘密保管凭证已核对。卖家可下线。</p>
         ${!link && !result ? sampleButton(listing, true) : ''}
@@ -195,25 +208,28 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
         <p>卖家实收 ${money(trade.sellerNet)} · 佣金 ${money(trade.commission)}<br>
           备款费 ${money(trade.fundingFee ?? 0)} · 锁款费 ${money(trade.lockFee)} · 结算费 ${money(trade.settleFee)}<br>
           ${trade.maxTotal ? '含费上限 ' + money(trade.maxTotal) + '<br>' : ''}
-          <strong>合计扣款 ${money(total)}</strong></p>
+          <strong>本单含费总支出 ${money(total)}</strong></p>
         <small>以锁款块为起点，第 6 至 36 块可领取。第 37 块起如仍未领取，原退款方可签字退款。</small>
         ${expired ? '<p>上次锁款已错过指定区块。继续将重新核验并签字。</p>' : ''}`;
     }
     steps.insertAdjacentHTML('beforeend', permissionsView(trade) + tradeNotices(trade, state.chain?.height));
     footer.innerHTML = cancelOrder + `<button type="button" class="primary" data-pay>${refund ? '确认申请退款' : expired ? '确认重新锁款' : '确认锁款'}</button>`;
     cancelButton();
-    find('[data-pay]').onclick = async () => {
+    const pay = find('[data-pay]');
+    pay.onclick = async () => {
       footer.replaceChildren();
       status.textContent = '正在提交，请勿重复操作…';
       try {
         const result = await chain(refund ? 'refund' : 'lock', fields);
-        const expected = refund ? ['refundPending', 'refunded'] : ['pending', 'locked', 'confirmed'];
-        if (!expected.includes(result.status) || !result.txId) throw new Error('提交状态未知，请刷新核对');
+        status.textContent = paymentNotice(result, refund, payload);
+        if (result.status === 'fundingPending') {
+          footer.innerHTML = cancelOrder + back;
+          footer.append(pay);
+          cancelButton();
+          return;
+        }
         if (!['confirmed','refunded'].includes(result.status)) form.dataset.waitFor = trade.id;
         steps.replaceChildren();
-        status.textContent = { pending: '已提交锁款，等待入块。', locked: '已锁款，等待运营方领取。',
-          confirmed: `领取交易已确认，货款已结清。请返回交易核验${payload}。`,
-          refundPending: '退款已提交，等待入块。', refunded: '本金已退回。' }[result.status];
         footer.innerHTML = action('close', '', '返回交易', 'primary');
       } catch (e) { failed(e); }
     };
@@ -427,6 +443,11 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
 
   try {
     if (refund) return checkout();
+    if (!buyer && trade.fundingPending) {
+      steps.innerHTML = '<p>买家已提交备款，尚未锁款。拒绝订单后买家无法继续锁款，已付备款费不退。</p>';
+      footer.innerHTML = cancelOrder + back;
+      return cancelButton();
+    }
     if (waiting) return await prepareResult();
     if (input) {
       steps.innerHTML = `<p>分析请求 · ${esc(trade.analysis)}</p>
@@ -441,7 +462,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     }
     local = await readLocal(buyer ? buyerId(context) : sourceId);
     if (signal.aborted) return;
-    if (rc2 && buyer && (local || trade.status !== 'ordered')) {
+    if (rc2 && buyer && (local || trade.fundingPending || trade.status !== 'ordered')) {
       if (!local) throw new Error('本机缺少本单资料，请使用原接收设备。');
       return await resume(local);
     }

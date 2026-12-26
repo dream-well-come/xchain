@@ -1,7 +1,7 @@
 // 使用独立设备上下文验证两种新交付。传 --demo 可另测本地演示宿主。
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
-const { run, click, dialog, input, next } = require('./verify-rc2.cjs');
+const { run, click, dialog, input, next, checkTerms } = require('./verify-rc2.cjs');
 const demo = process.argv[2] === '--demo';
 const file = text => ({ name: 'data.csv', mimeType: 'text/csv', buffer: Buffer.from(text) });
 const source = file('region,amount\nPRIVATE-SOURCE,9000');
@@ -90,6 +90,7 @@ async function verify({ page, service }) {
       await trade(b, type).getByText(/签收后双方可评价/).waitFor();
       const t = await snapshot(type);
       assert.ok(!t.delivered && t.status === 'confirmed' && t.settlement === 'claimed');
+      checkTerms(t);
       assert.equal(await trade(b, type).locator('[data-action=review]').count(), 0);
       await assert.rejects(service.execute({ type:'review', actor:t.seller, tradeId:t.id, score:5, text:'过早评价' }), /签收/);
       await click(trade(b, type), '核验' + what);

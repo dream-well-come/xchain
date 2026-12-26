@@ -329,6 +329,11 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     try { sessionStorage.setItem('ds:targets:' + state.did, JSON.stringify([...targets])); } catch {}
   }
 
+  // 保留原生选择器的键盘和读屏行为，用可换行文字展示当前选项。
+  function showOffer(select) {
+    select.previousElementSibling.textContent = select.selectedOptions[0]?.textContent ?? '';
+  }
+
   function continueOffer(target, listing) {
     const demand = state.demands.find(d => d.id === target);
     if (!demand || !demandOpen(state, demand) || !listing || listing.seller !== state.did || !fits(demand, listing, state.chain, state.did)) {
@@ -341,6 +346,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       return message('挂单已发布，请在需求广场核对响应。');
     }
     select.value = listing.id;
+    showOffer(select);
   }
 
   function resumeOffer() {
@@ -597,9 +603,10 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         delete input.sampleRate;
         checkQuote(state.chain, input.price);
       }
-      const known = draft?.target && new Set(state.listings.map(l => l.id));
-      if (draft?.target) {
-        const demand = state.demands.find(d => d.id === draft.target);
+      const target = draft?.target || form.dataset.demand;
+      const known = target && new Set(state.listings.map(l => l.id));
+      if (target) {
+        const demand = state.demands.find(d => d.id === target);
         if (!demand || !demandOpen(state, demand) || !fits(demand, { seller: state.did, ...input }, state.chain, state.did)) {
           throw new Error('当前条件无法响应目标需求，请核对期限、预算、费用、授权和交付方式，或返回单独发布。');
         }
@@ -618,7 +625,8 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       const notices = {
         ordered: '订单已创建，请双方在「我的交易」连接并传输文件。',
         delivered: demo ? '已模拟交付，未传输真实数据' : '交付已确认',
-        saved: editing ? '修改已保存' : input.type === 'offer' ? '已提交响应，等待买家确认' : '需求已发布',
+        saved: editing ? '修改已保存' : listing ? '挂单已发布' : input.type === 'offer' ? '已提交响应，等待买家确认' : '需求已发布',
+        withdrawn: '挂单已撤销',
         pending: input.type === 'promote' ? '推广付款待确认，请稍后刷新核对' : '已提交，等待链上确认',
         promoted: '推广已生效，符合条件的挂单在综合排序中优先展示',
         approvalRequired: '等待主人在手机上再签',
@@ -629,25 +637,27 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         try { await saveInput(receipt.orderId); }
         catch { notices.ordered = '订单已创建，附件未能保存。发送时请重新选择同一文件。'; }
       }
+      parents.length = 0;
       modal.close();
       message(notices[receipt.status] || '请刷新核对交易状态');
-      if (editing) Object.assign(filters, { ranking: null, scores: null, explanations: null });
+      if (editing || input.type === 'withdraw') Object.assign(filters, { ranking: null, scores: null, explanations: null });
       if (receipt.status === 'promoted' && (!filters.sort || filters.sort === 'default')) filters.page = 0;
       if (input.type === 'buy') navigate('trades');
       if (input.type === 'list') {
         navigate('plaza');
-        if (draft?.target && receipt.status === 'pending' && receipt.txId) {
-          targets.set(receipt.txId, draft.target);
+        if (target && receipt.status === 'pending' && receipt.txId) {
+          targets.set(receipt.txId, target);
           saveTargets();
         }
       }
       if (input.type === 'demand') navigate('demands');
       await load();
-      if (draft?.target && receipt.status === 'confirmed' && !modal.open) {
-        const added = state.listings.filter(l => !known.has(l.id) && l.seller === input.actor && l.fingerprint === input.fingerprint &&
+      if (target && ['saved','confirmed'].includes(receipt.status) && !modal.open) {
+        const added = state.listings.filter(l => (receipt.listingId ? l.id === receipt.listingId : l.id === receipt.txId || !known.has(l.id)) &&
+          l.seller === input.actor && l.fingerprint === input.fingerprint &&
           l.summary === input.summary.trim() && l.active !== false && l.sample?.rate === input.sample?.rate &&
           ['price', 'delivery', 'mode', 'license'].every(k => l[k] === input[k]));
-        continueOffer(draft.target, added.length === 1 && added[0]);
+        continueOffer(target, added.length === 1 && added[0]);
       }
     } catch (e) {
       error.textContent = e.message;
@@ -662,6 +672,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (modal.open) parents.push({ form: modal.firstElementChild, top: modal.scrollTop, button });
     const markup = dialog(state, type, id, demand, filters.model);
     modal.innerHTML = markup;
+    if (type === 'list' && demand) modal.firstElementChild.dataset.demand = demand;
     if (['details', 'trade', 'reputation'].includes(type) ||
         (type === 'respond' && state.demands.some(d => d.id === id && d.buyer === state.did))) {
       modal.firstElementChild.live = { type, key: id, markup };
@@ -820,6 +831,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   };
 
   root.onchange = e => {
+    if (e.target.matches('.offer-picker select')) return showOffer(e.target);
     if (e.target.name === 'sort') {
       filters.sort = e.target.value;
       filters.page = 0;

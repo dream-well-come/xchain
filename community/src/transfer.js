@@ -18,7 +18,7 @@ function fileOrder(state, t) {
     throw new Error('订单不可用，请核对身份、成交状态和挂单');
   }
   const rc2 = t.network === 'xctest2';
-  if (rc2 && t.seller === state.did && t.prepared) throw new Error('本单已发送，请刷新核对');
+  if (rc2 && t.seller === state.did && t.prepared && !t.fundingPending) throw new Error('本单已发送，请刷新核对');
   const role = t.buyer === state.did ? 'buyer' : 'seller';
   const result = l.delivery === 'result';
   const input = Boolean(result && t.inputFingerprint && !t.inputReceived);
@@ -42,7 +42,7 @@ export function orderOf(state, id) {
 export function pendingSales(state) {
   const orders = [];
   for (const t of state.trades) {
-    if (t.network !== 'xctest2' || t.seller !== state.did || t.status !== 'ordered' || t.delivered || t.prepared) continue;
+    if (t.network !== 'xctest2' || t.seller !== state.did || t.status !== 'ordered' || t.delivered || t.prepared || t.fundingPending) continue;
     try {
       const order = fileOrder(state, t);
       if (order.listing.delivery !== 'result') orders.push(order);

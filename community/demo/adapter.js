@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { fileFingerprint, isTransferable } from '../src/trade.js';
 import { createCommunity, hasAsset } from '../src/community.js';
 import { createBoard } from '../src/board.js';
@@ -26,17 +26,26 @@ export function createDemo(seed = fixtures()) {
     if (!hasAsset(assets, metadata)) assets.push(metadata);
   }
   function submit({ type, ...data }, context) {
-    if (type === 'list' && data.replaces) {
+    if (type === 'withdraw') {
+      const i = listings.findIndex(l => l.id === data.listingId);
+      if (i < 0) throw new Error('挂单已失效');
+      listings.splice(i, 1);
+      return { status:'withdrawn', listingId:data.listingId };
+    }
+    if (type === 'list') {
       const { replaces, ...fields } = data;
-      const i = listings.findIndex(l => l.id === replaces);
-      const old = listings[i];
-      listings[i] = { ...fields, id:old.id, publishedAt:old.publishedAt, revision:(old.revision ?? 0) + 1, sample:context?.sample };
-      return { status:'saved' };
+      const id = replaces ?? randomBytes(32).toString('hex');
+      const listing = { ...fields, id, offchain:true, sample:context?.sample };
+      if (replaces) {
+        const i = listings.findIndex(l => l.id === replaces);
+        const old = listings[i];
+        listings[i] = { ...listing, publishedAt:old.publishedAt, revision:(old.revision ?? 0) + 1 };
+      } else listings.unshift({ ...listing, publishedAt: Date.now() });
+      return { status:'saved', listingId:id };
     }
     const id = 'demo-' + ++height;
     const txId = 'demo-tx-' + height;
     switch (type) {
-      case 'list': listings.unshift({ id, ...data, publishedAt: Date.now(), sample: context?.sample }); break;
       case 'buy': {
         const local = fileFingerprint(data.fingerprint);
         if (local && trades.some(t => t.buyer === data.buyer && t.listingId === data.listingId &&
@@ -101,12 +110,12 @@ export function createDemo(seed = fixtures()) {
     transfer,
     forUser(did = identities[0].did) {
       if (!identities.some(i => i.did === did)) throw new Error('未知演示身份');
-      const snapshot = () => ({ did, identities, listings, trades, reviews, statements,
+      const snapshot = () => ({ did, identities, listings, trades, reviews, statements, offchainListings:true,
         assets: assets.filter(a => a.owner === did) });
       const service = createCommunity({ snapshot, board, submit, deliver, saveAsset, promotions, canEditListing:true });
       // 跨身份串行复核与写入，避免修改与另一个浏览器的响应或下单同时成功。
       return { ...service, execute(input) {
-        if (!['editListing','editDemand','offer','buy'].includes(input.type)) return service.execute(input);
+        if (!['list','editListing','withdraw','editDemand','offer','buy','promote'].includes(input.type)) return service.execute(input);
         const result = writes.then(() => service.execute(input));
         writes = result.catch(() => {});
         return result;

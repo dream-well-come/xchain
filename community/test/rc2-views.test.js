@@ -4,6 +4,7 @@ import { render } from '../src/views.js';
 import { dialog } from '../src/dialogs.js';
 import { setup } from '../src/assessment-view.js';
 import { orderOf, pendingSales } from '../src/transfer.js';
+import { paymentNotice } from '../src/transfer-dialog.js';
 
 function fixture() {
   const listing = { id: 'L', title: '销售明细', summary: '测试记录', price: '1000000', seller: 's',
@@ -32,6 +33,72 @@ test('RC2 隔离链才可切换身份，发布、评估和需求展示支持的�
   for (const body of [dialog(s, 'list'), dialog(s, 'statement', 'L')]) {
     assert.match(body, /链上手续费.*50,000 聪/);
   }
+});
+
+test('链下发布、编辑和撤销免挂单手续费，历史交易和已响应挂单不开放撤销', () => {
+  const s = fixture();
+  s.did = 's';
+  s.assets[0].owner = 's';
+  s.chain.offchainListings = true;
+  s.listings[0].offchain = true;
+  const page = () => render(s, { tab:'plaza' });
+  assert.doesNotMatch(page(), /data-action="withdraw"/);
+  assert.doesNotMatch(dialog(s, 'withdraw', 'L'), /确认撤销/);
+  s.trades = [];
+  s.offers = [{listingId:'L'}];
+  assert.doesNotMatch(dialog(s, 'withdraw', 'L'), /确认撤销/);
+  s.offers = [];
+  assert.match(page(), /data-action="withdraw"/);
+  assert.match(dialog(s, 'withdraw', 'L'), /确认撤销/);
+  for (const html of [setup(s, null), dialog(s, 'list'), dialog(s, 'editListing', 'L')]) {
+    assert.match(html, /立即生效/);
+    assert.doesNotMatch(html, /链上手续费|等待确认/);
+  }
+  assert.match(dialog(s, 'details', 'L'), /链下签名/);
+  assert.match(dialog(s, 'statement', 'L'), /链上手续费.*50,000 聪/);
+  s.did = 'b';
+  assert.doesNotMatch(page(), /data-action="withdraw"/);
+  assert.match(dialog(s, 'buy', 'L'), /成交条款摘要随备款交易上链/);
+});
+
+test('交易详情和对账仅在存在成交存证时展示摘要和交易号，备款等待确认不视为已锁款', () => {
+  const s = fixture(), t = s.trades[0];
+  const detail = () => dialog(s, 'trade', 'T');
+  assert.doesNotMatch(detail(), /成交条款摘要|成交存证备款交易/);
+  t.termsHash = 'a'.repeat(64);
+  t.fundingPending = true;
+  assert.match(detail(), /已提交普通备款 · 尚未存证或锁款/);
+  assert.doesNotMatch(detail(), /成交存证备款交易/);
+  t.termsTxId = 'b'.repeat(64);
+  t.listing = { signature:'PRIVATE' };
+  const card = render(s, { tab:'trades' });
+  assert.match(card, /已提交成交存证备款 · 尚未锁款/);
+  assert.match(card, /继续锁款/);
+  const html = detail();
+  assert.match(html, /成交条款摘要/);
+  assert.match(html, /成交存证备款交易/);
+  const record = JSON.parse(decodeURIComponent(html.match(/data:application\/json;charset=utf-8,([^"]+)/)[1]));
+  assert.equal(record.termsHash, t.termsHash);
+  assert.equal(record.termsTxId, t.termsTxId);
+  assert.doesNotMatch(html, /PRIVATE/);
+  s.did = t.seller;
+  t.prepared = true;
+  assert.match(render(s, {tab:'trades'}), /拒绝订单/);
+  assert.equal(orderOf(s, t.id).role, 'seller');
+  assert.deepEqual(pendingSales(s), []);
+});
+
+test('备款待确认仅提示在原单继续，不能冒充退款、锁款或成交', () => {
+  const txId = 'a'.repeat(64);
+  const receipt = {status:'fundingPending',txId};
+  const notice = paymentNotice(receipt, false);
+  assert.match(notice,/原订单继续锁款/);
+  assert.doesNotMatch(notice,/已提交锁款|已锁款|货款已结清/);
+  assert.throws(()=>paymentNotice(receipt,true),/状态未知/);
+  assert.throws(()=>paymentNotice({...receipt,txId:' '},false),/状态未知/);
+  assert.throws(()=>paymentNotice({...receipt,status:['locked']},false),/状态未知/);
+  assert.match(paymentNotice({status:'pending',txId}, false), /已提交锁款/);
+  assert.match(paymentNotice({status:'refunded',txId}, true), /本金已退回/);
 });
 
 test('只有卖家有多笔可发送订单时展示批量入口，收到回执后本单不再重复发送', () => {

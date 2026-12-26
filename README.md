@@ -1,10 +1,12 @@
-# DataSovereign 社区 V1.1.5
+# DataSovereign 社区 V1.1.6
 
 卖家可评估并发布数据，买家可按用途、交付方式和预算筛选，双方可交易原件、加密链接或分析结果。AI 可选。
 
-[V1.1.4 → V1.1.5 修正项与测试报告](community/V1.1.5.md) · [快速开始](community/QUICKSTART.md) · [功能与接口](community/README.md) · [RC2 接入与复验](community/rc2/README.md)
+[V1.1.5 → V1.1.6 修正项与测试报告](community/V1.1.6.md) · [快速开始](community/QUICKSTART.md) · [功能与接口](community/README.md) · [RC2 接入与复验](community/rc2/README.md)
 
-V1.1.5 支持 [MindPack 经验包交接与错时交付](community/MINDPACK.md)和[导入外部签发的链上挂单](community/rc2/RECORD.md)。社区源码包附带 MindPack 适配补丁，使用时单独安装 MindPack。上版变化见 [V1.1.4 版本报告](community/V1.1.4.md)。
+V1.1.6 支持卖家在社区签名发布、修改和撤销普通挂单，立即生效，免挂单费。买家确认锁款时，成交条款摘要随备款交易上链。新版本还加强了含费预算校验，在需求响应中明确展示计费方式。
+
+继续支持 [MindPack 经验包交接与错时交付](community/MINDPACK.md)和[导入外部签发的链上挂单](community/rc2/RECORD.md)。社区源码包附带 MindPack 适配补丁，使用时单独安装 MindPack。上版变化见 [V1.1.5 版本报告](community/V1.1.5.md)。
 
 ## 本机演示
 

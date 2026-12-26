@@ -1,7 +1,7 @@
 import { esc, icon, action, dataTitle, nameOf, money, stars, when, options, modelSelect } from './ui.js';
-import { licenses, modes, deliveries, deliveryOptions, demandOpen, fits, responsesFor, checkQuote, buyerTotal, canSample, canEditListing, canEditDemand, identityIssue } from './community.js';
+import { licenses, modes, deliveries, deliveryOptions, demandOpen, fits, responsesFor, checkQuote, buyerTotal, settlementRangeIssue, canSample, canEditListing, canEditDemand, identityIssue, offchainListings } from './community.js';
 import { peerOf, reputation, isConfirmed, canReview } from './reputation.js';
-import { permissionsView, profileLink, sampleButton, statusOf, tradeNotices } from './views.js';
+import { demandBudgetNotice, permissionsView, profileLink, sampleButton, statusOf, tradeNotices } from './views.js';
 import { models } from './match.js';
 import { disclosed, fileFingerprint } from './trade.js';
 import { resaleLookup } from './rights.js';
@@ -36,27 +36,28 @@ export function updateDelivery(form) {
   if (helper) helper.hidden = delivery.value === 'link';
 }
 
-function publish(s, model, draft, edit) {
+function publish(s, model, draft, edit, demandId) {
   const assets = s.assets.filter(a => a.owner === s.did);
   const asset = edit ?? draft?.asset ?? assets[0];
-  if (!asset) return ['发布数据', action('assess-data', '', '选择数据后发布', 'soft')];
+  if (!asset) return ['发布数据', action('assess-data', '', '选择数据后发布', 'soft', demandId)];
   const sampleable = canSample(asset.fingerprint) && !(draft?.file?.size > MAX_READ_BYTES);
   const sample = sampleable && edit?.sample;
   const rights = rightsView(s, asset.fingerprint);
-  const target = draft?.target && s.demands.find(d => d.id === draft.target);
+  const target = demandId && s.demands.find(d => d.id === demandId);
   return [edit ? '修改挂单' : draft?.importTxId ? '导入已上链挂单' : '发布数据', `
     ${edit ? reference('listing', edit, true) + '<p>只修改当前挂单，原资产和数据指纹保持不变。响应需求或有人发起交易后不能修改。</p>' +
-      (s.chain ? '<div class="notice">保存将提交新版挂单并收取链上手续费。等待确认期间旧版不可交易。</div>' : '')
+      (s.chain && !offchainListings(s) ? '<div class="notice">保存将提交新版挂单并收取链上手续费。等待确认期间旧版不可交易。</div>' : '')
       : '<p>发布指纹、公开挂单信息和你自愿展示的样本。请勿在摘要或证据中填写原文、密钥或私密链接。</p>'}
+    ${s.chain && offchainListings(s) && !draft?.importTxId ? '<div class="notice">使用当前身份在链下签名，立即生效，不收取挂单费用。买家确认锁款时再将成交条款摘要上链。</div>' : ''}
     ${draft?.importTxId ? row('外部交易编号', draft.importTxId) + '<p>导入只关联原交易，不会签发新交易。挂单字段须与原交易一致。</p>' : ''}
     ${draft?.handoff ? `<div class="notice">来自本机 MindPack · 请核对发布身份和脱敏内容。<br>${esc(s.did)}
       <button type="button" class="link" data-action="backup-zip">下载本次原件 ZIP</button></div>` : ''}
     ${s.canTransfer && draft?.file ? '<p class="note">确认后在本浏览器保存加密副本，请保留原件。直传挂单会显示设备近期在线状态，选择实时直传时双方需同时在线。</p>' : ''}
-    ${target ? `<div class="notice">目标需求 · ${esc(target.title)}，预算 ${money(target.budget)}。挂单确认后再由你提交响应。</div>` : ''}
+    ${target ? `<div class="notice">目标需求 · ${esc(target.title)}，预算 ${money(target.budget)}。挂单发布后再由你提交响应。</div>` : ''}
     ${draft || edit ? hidden('fingerprint', asset.fingerprint)
       + row('数据指纹', asset.fingerprint)
       + row('类型', asset.level === 'raw' ? '原始数据' : '已整理')
-      : select('fingerprint', '选择资产', Object.fromEntries(assets.map(a => [a.fingerprint, a.title]))) + action('assess-data', '', '选择新文件或评估数据')}
+      : select('fingerprint', '选择资产', Object.fromEntries(assets.map(a => [a.fingerprint, a.title]))) + action('assess-data', '', '选择新文件或评估数据', 'link', demandId)}
     <label>挂单标题<input name="title" maxlength="80" required value="${esc(asset.title)}"></label>
     <div data-rights${rights.html ? '' : ' hidden'}>${rights.html}</div>
     ${draft || edit ? '' : `
@@ -101,15 +102,21 @@ function createDemand(model, chain, edit) {
 
 function respond(s, d, listingId) {
   if (!d || !demandOpen(s, d)) return ['需求已失效', '<p>需求已截止或已接单，请刷新广场。</p>'];
+  const warning = demandBudgetNotice(s, d);
+  if (warning) return ['含费上限超出范围', warning];
   const brief = `<h3>${esc(d.title)}</h3><p>${esc(d.summary)}</p>${row('预算', money(d.budget))}
     ${d.maxTotal ? row('含费上限', money(d.maxTotal)) : ''}${row('授权用途', licenses[d.license] ?? '不限')}
     ${row('接受交付', d.deliveries.map(key => deliveries[key]).join(' / '))}${row('截止', when(d.expiresAt))}`;
   const listings = new Map(s.listings.map(l => [l.id, l]));
   const rights = resaleLookup(s, listings);
   const responses = responsesFor(s, d, listings, rights);
+  const terms = (l, withTitle = false) => [modes[l.mode], withTitle && l.title, money(l.price), licenses[l.license], deliveries[l.delivery]].filter(Boolean).join(' · ');
   if (d.buyer === s.did) {
+    if (s.chain && buyerTotal(0, s.chain) == null) {
+      return ['查看响应', brief + '<p>费用待核实，请确认钱包费用后刷新，重新查看有效响应。</p>'];
+    }
     return ['查看响应', brief + (responses.map(l => `<div class="note"><h3>${dataTitle(l)}</h3>
-      <p>${nameOf(s, l.seller)} · ${money(l.price)} · ${licenses[l.license]} · ${deliveries[l.delivery]}</p>
+      <p>${nameOf(s, l.seller)} · ${esc(terms(l))}</p>
       <div class="card-actions">${action('assess-listing', l.id, '数据评估', 'outline', d.id)}
         ${identityIssue(s) ? '' : action('buy', l.id, '查看并交易', 'soft', d.id)}</div></div>`).join('') || '<p>暂无有效响应。</p>')];
   }
@@ -117,10 +124,14 @@ function respond(s, d, listingId) {
     fits(d, l, s.chain, s.did) && !responses.includes(l) && !rights(l.fingerprint)?.blocked);
   const sent = responses.some(l => l.seller === s.did && (!listingId || l.id === listingId));
   if (!mine.length) return ['响应需求', brief + (sent ? '<p>已提交响应，等待需求方确认。</p>'
-    : `<p>暂无符合预算、含费上限、授权和交付要求的挂单。</p>${action('list', '', '发布数据', 'soft')}`)];
-  return ['响应需求', brief + reference('demand', d) + `<label>选择我的挂单<select name="listingId">${mine.map(l =>
-    `<option value="${esc(l.id)}" data-price="${esc(l.price)}" data-revision="${esc(l.revision ?? 0)}">${esc(l.title)} · ${money(l.price)} · ${licenses[l.license]} · ${deliveries[l.delivery]}</option>`
-  ).join('')}</select></label><p>提交后挂单和需求均不可修改。买方确认后才会发起交易。</p>
+    : `<p>暂无符合预算、含费上限、授权和交付要求的挂单。</p>${action('list', '', '发布数据', 'soft', d.id)}`)];
+  // 计费方式放在标题之前，长标题和窄屏下也能区分同名挂单。
+  return ['响应需求', brief + reference('demand', d) + `<label>选择我的挂单
+    <span class="offer-picker"><span aria-hidden="true">${esc(terms(mine[0], true))}</span>
+      <select name="listingId">${mine.map(l =>
+        `<option value="${esc(l.id)}" data-price="${esc(l.price)}" data-revision="${esc(l.revision ?? 0)}">${esc(terms(l, true))}</option>`
+      ).join('')}</select>
+    </span></label><p>提交后挂单和需求均不可修改。买方确认后才会发起交易。</p>
     ${s.chain && d.maxTotal ? '<small>初筛已计锁款费和结算费，买家的额外备款费由其钱包另行核对。</small>' : ''}`, '提交响应'];
 }
 
@@ -136,7 +147,7 @@ function fees(amount, terms, settled = false) {
 
 function chainDetail(t, { chain, did, canTransfer }) {
   // 仅导出核对资金和签收需要的字段，避免带出分析请求、文件指纹和身份材料。
-  const keys = ['network','id','listingId','delivery','amount','fundingFee','lockFee','settleFee','commission','sellerNet',
+  const keys = ['network','id','listingId','termsHash','termsTxId','delivery','amount','fundingFee','lockFee','settleFee','commission','sellerNet',
     'status','delivered','lockTxId','lockHeight','lockBlockHash','pendingTxId','txId','height','blockHash','settlement','disclosureRisk'];
   const record = Object.fromEntries(keys.map(k => [k,t[k]]));
   if (t.claimHistory?.length) record.claimHistory = t.claimHistory.map(({ txId, lockTxId, height, blockHash }) =>
@@ -146,6 +157,8 @@ function chainDetail(t, { chain, did, canTransfer }) {
     !['confirmed', 'refunded', 'failed'].includes(t.status);
   const inspect = canTransfer && did === t.buyer && (disclosed(t) || isConfirmed(t));
   return row('订单编号', t.id) + row('网络', 'xctest2 · 当前高度 ' + chain.height) +
+    (t.termsHash ? row('成交条款摘要', t.termsHash) : '') +
+    (t.termsTxId ? row('成交存证备款交易', t.termsTxId) : '') +
     row('买家签收', t.delivered ? '已确认' : '未确认') +
     (inspect ? action('inspectCopy', t.id, '核验本机副本', 'outline') + '<small role="status">只读本机缓存，不会发起签收。</small>' : '') +
     fees(t.amount, t, isConfirmed(t)) + (t.maxTotal ? row('含费上限', money(t.maxTotal)) : '') + permissionsView(t) +
@@ -184,7 +197,7 @@ function listing(s, l, buying, demandId) {
     ${row('价格', money(l.price))}${row('数据指纹', l.fingerprint)}${l.evidence ? row('来源证据', l.evidence) : ''}
     <div class="row"><b>来源声明 (${sources.length})</b>${!buying && !identityIssue(s) ? action('statement', l.id, '发布声明') : ''}</div>
     ${sources.map(x => `<div class="note"><b>${nameOf(s, x.author)}</b><p>${esc(x.text)}</p></div>`).join('')}
-    <p>链上登记仅证明登记先后。平台不核验来源和质量，纠纷由双方处理。</p>`;
+    <p>${s.chain ? l.offchain ? '挂单由卖家在链下签名，签名不证明数据权属。' : '链上登记仅证明登记先后。' : ''}平台不核验来源和质量，纠纷由双方处理。</p>`;
   if (!buying) return ['数据详情', body];
   if (demandId && (!demand || demand.buyer !== s.did || !demandOpen(s, demand) || !responsesFor(s, demand).includes(l))) {
     return ['响应已失效', '<p>请返回需求广场，重新查看有效响应。</p>'];
@@ -196,12 +209,16 @@ function listing(s, l, buying, demandId) {
       <small>下单后请在「我的交易」主动发送输入文件。发送后卖家可在付款前收到明文，无法撤回。请确认有权分享并先脱敏。</small>` : '');
   if (s.chain) {
     if (!local || l.mode !== 'bundle') return ['暂不可购买', '<p>当前测试链仅支持整包加密直传。</p>'];
-    if (buyerTotal(l.price, s.chain) == null) return ['暂不可购买', '<p>费用待核实，请先确认买家钱包的备款费。</p>'];
+    const total = buyerTotal(l.price, s.chain);
+    if (total == null) return ['暂不可购买', '<p>费用待核实，请先确认买家钱包的备款费。</p>'];
+    const range = settlementRangeIssue(total, demand?.maxTotal);
+    if (range) return ['暂不可购买', `<p>${esc(range)}</p>`];
     if (s.identities.find(i => i.did === s.did)?.ownerDid) return ['需要本人签字', '<p>请使用本人的独立账户发起交易。</p>'];
     try { checkQuote(s.chain, l.price); }
     catch (e) { return ['暂不可购买', `<p>${esc(e.message)}</p>`]; }
     return ['确认交易', order + fees(l.price, s.chain) + (demand?.maxTotal ? row('含费上限', money(demand.maxTotal)) : '') +
       '<p>创建订单时不扣款。双方在「我的交易」选择同一笔订单，系统自动配对并直传密文，买家核验专属钥匙包后再确认锁款。</p>' +
+      (offchainListings(s) ? '<p>确认锁款时，成交条款摘要随备款交易上链。若需等待备款确认，请回到原订单继续锁款。</p>' : '') +
       '<div class="notice">从锁款块起，第 6 至 36 块可领取。未领取时，原退款方可从第 37 块起签字退回本金，手续费不退。有效领取后即结清，开包失败或质量问题由双方协商。</div>',
       '创建订单', rights.blocked];
   }
@@ -237,7 +254,7 @@ function promotion(item, plan) {
 
 function content(s, type, id, demandId, model, draft) {
   const issue = identityIssue(s);
-  if (issue && (['list','editListing','demand','editDemand','buy','offer','statement','review','reply','promote'].includes(type)
+  if (issue && (['list','editListing','withdraw','demand','editDemand','buy','offer','statement','review','reply','promote'].includes(type)
     || (type === 'respond' && !s.demands.some(d => d.id === id && d.buyer === s.did)))) {
     return ['当前操作已暂停', `<div class="notice">${esc(issue)}</div>`];
   }
@@ -246,9 +263,14 @@ function content(s, type, id, demandId, model, draft) {
   if (['trade', 'deliver', 'review'].includes(type) && !peerOf(trade, s.did)) return ['交易不可用', '<p>请刷新后重试。</p>'];
   switch (type) {
     case 'reputation': return reputationView(s, id);
-    case 'list': return publish(s, model, draft);
+    case 'list': return publish(s, model, draft, null, demandId || draft?.target);
     case 'editListing': return item && canEditListing(s, item) ? publish(s, model, null, item)
       : ['无法修改挂单', '<p>挂单已失效、已用于响应或已有交易，请刷新核对。</p>'];
+    case 'withdraw': return offchainListings(s) && canEditListing(s, item)
+      ? ['撤销挂单', reference('listing', item, true) + row('挂单标题', item.title) + row('价格', money(item.price)) +
+        '<p>撤销后挂单和公开样本立即下架，原资产和已有链上记录不变。</p>' +
+        (item.promotedUntil > Date.now() ? '<p>该挂单仍在推广期内，撤销后将停止展示。</p>' : ''), '确认撤销']
+      : ['无法撤销挂单', '<p>挂单已失效、已用于响应或已有交易，请刷新核对。</p>'];
     case 'editDemand': {
       const demand = s.demands.find(d => d.id === id);
       return demand && canEditDemand(s, demand) ? createDemand(model, s.chain, demand)
@@ -304,7 +326,8 @@ function content(s, type, id, demandId, model, draft) {
 
 function dialog(s, type, id, demandId, model, draft) {
   const [title, body, submit, blocked] = content(s, type, id, demandId, model, draft);
-  const fee = s.chain && !draft?.importTxId && submit && ['list', 'editListing', 'review', 'reply', 'statement'].includes(type);
+  const fee = s.chain && !draft?.importTxId && submit && (['review', 'reply', 'statement'].includes(type) ||
+    (!offchainListings(s) && ['list', 'editListing'].includes(type)));
   return `<form data-type="${type === 'respond' ? 'offer' : type}">
     <div class="row"><h2 id="dialog-title">${title}</h2>${action('close', '', icon('close') + '<span class="sr">关闭</span>', 'close')}</div>
     ${body}${fee ? row('链上手续费', money(s.chain.lockFee)) : ''}<div class="error" role="alert"></div>

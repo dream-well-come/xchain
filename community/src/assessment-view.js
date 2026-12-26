@@ -29,7 +29,8 @@ function setup(state, model, focus) {
         <div class="fields">${field('授权用途', 'license', licenses)}${field('交易方式', 'mode', state.chain ? { bundle: modes.bundle } : modes)}
           ${field('交付方式', 'delivery', deliveries)}
           <label>意向价格（聪）<input name="price" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="80" placeholder="发布时可填"></label></div>
-        ${state.chain ? `<small>最低成交额 ${money(state.chain.minimum)}。评估无需上链，发布挂单需支付链上手续费 ${money(state.chain.lockFee)}。</small>` : ''}
+        ${state.chain ? `<small>最低成交额 ${money(state.chain.minimum)}。${state.chain.offchainListings ?
+          '评估和发布挂单均无需上链，挂单签名后立即生效。' : '评估无需上链，发布挂单需支付链上手续费 ' + money(state.chain.lockFee) + '。'}</small>` : ''}
         <div class="publish"></div>
       </section>
       <div class="workbench">

@@ -59,6 +59,8 @@ test('广场、详情、购买页只给样本入口，按挂单读取固定正�
   assert.deepEqual(await api.readSample('new'), sample);
   await assert.rejects(api.readSample(s.listings[0].sample.hash));
   await assert.rejects(api.readSample('l1'));
+  db.prepare('UPDATE samples SET content=? WHERE hash=?').run('被替换的样本', s.listings[0].sample.hash);
+  await assert.rejects(api.readSample('new'), /与挂单摘要不符/);
   s.listings[0].active = false;
   await assert.rejects(api.readSample('new'));
   assert.ok(!('sample' in (await api.read()).listings[0]));

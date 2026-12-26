@@ -89,7 +89,7 @@ class Sandbox:
     def wallet(self,name):
         keys=[Key.generate() for _ in range(3)]
         account=Account.public(*(k.pubkey for k in keys))
-        def prepare(value, purpose):
+        def prepare(value, purpose, note=None):
             self.source+=1
             rpc=self.client.call
             prev=rpc('getblock',rpc('getblockhash',self.source),1)['tx'][0]
@@ -97,11 +97,13 @@ class Sandbox:
             reward=Coin(prev,0,TxOutput(50*COIN,change))
             script=p2pqh(keys[0].pubkey) if purpose=='registration' else account.lock
             outputs=[TxOutput(value,script),TxOutput(reward.value-value-self.policy.fee,change)]
+            if note:
+                outputs.append(TxOutput(0,note.script))
             tx=fund(reward,self.key,outputs,self.policy.fee)
             self.client.broadcast(tx)
             self.mine()
             return Coin.at(tx)
-        return Wallet(name,account,keys[0],prepare)
+        return Wallet(name,account,keys[0],prepare,supports_data=True)
 
     @contextmanager
     def market(self):

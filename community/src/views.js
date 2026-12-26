@@ -1,5 +1,5 @@
 import { esc, icon, action, dataTitle, nameOf, money, stars, when, modelSelect } from './ui.js';
-import { licenses, modes, deliveries, responsesFor, fitsAsset, canSample, canEditListing, canEditDemand, identityIssue } from './community.js';
+import { licenses, modes, deliveries, responsesFor, fitsAsset, canSample, canEditListing, canEditDemand, identityIssue, offchainListings, settlementRangeIssue } from './community.js';
 import { available, paginate, tagStats } from './tags.js';
 import { peerOf, isConfirmed, reputation, canReview } from './reputation.js';
 import { match } from './match.js';
@@ -81,6 +81,16 @@ export function sampleButton(item, details = false) {
 
 const pictures = new Map([['零售', 'retail'], ['文本', 'text'], ['客流', 'flow'], ['报告', 'report'], ['流式', 'stream'], ['图像', 'photo']]);
 
+// 历史需求保留原金额和响应记录，给双方说明还能做什么。
+export function demandBudgetNotice(s, demand) {
+  if (!s.chain || !demand.maxTotal) return '';
+  const issue = settlementRangeIssue(null, demand.maxTotal);
+  if (!issue) return '';
+  const next = demand.buyer !== s.did ? '暂不能响应这条需求。'
+    : canEditDemand(s, demand) ? '请修改需求，调低或清空含费上限。' : '原需求无法修改，请调整含费上限后重新发布。';
+  return `<div class="notice">${esc(issue)}。${next}</div>`;
+}
+
 function card(s, item, demand, score, responses, analysis, now, canPromote) {
   const { id, title, summary, seller, buyer, price, budget } = item;
   const tags = item.tags ?? [];
@@ -101,10 +111,13 @@ function card(s, item, demand, score, responses, analysis, now, canPromote) {
   const writable = !identityIssue(s);
   if (writable && own && (demand ? s.canEditDemand : s.canEditListing) !== false) {
     if (demand) edit = canEditDemand(s, item) ? action('editDemand', id, '修改需求') : '已有响应或交易，不能修改';
-    else edit = canEditListing(s, item) ? action('editListing', id, '修改挂单') : '已响应需求或发起交易，不能修改';
+    else edit = canEditListing(s, item) ? action('editListing', id, '修改挂单') +
+      (offchainListings(s) ? action('withdraw', id, '撤销挂单') : '')
+      : '已响应需求或发起交易，不能修改' + (offchainListings(s) ? '或撤销' : '');
   }
   let actions = demand ? action('assess-demand', id, '数据评估', 'outline') : action('assess-listing', id, '评估和匹配', 'outline');
-  if (demand && (writable || own)) actions += action('respond', id,
+  const warning = demand ? demandBudgetNotice(s, item) : '';
+  if (demand && !warning && (writable || own)) actions += action('respond', id,
     own ? `查看响应 (${responses.length})` : responses.some(l => l.seller === s.did) ? '已响应' : '响应需求', 'soft');
   if (!demand && writable) actions += own ? sellerAction : action('buy', id, '发起交易', 'soft');
   return `<article class="card">
@@ -115,6 +128,7 @@ function card(s, item, demand, score, responses, analysis, now, canPromote) {
     <p class="summary">${esc(summary)}</p>
     ${analysis ? `<div class="model-reason"><b>大模型 · ${esc(analysis.fit)}</b><p>${esc(analysis.reason)}</p>${analysis.gap ? `<small>需核对 · ${esc(analysis.gap)}</small>` : ''}</div>` : ''}
     <div class="terms">${terms}${demand ? '' : sampleButton(item)}${score != null ? `<small class="similarity" title="模型向量的余弦相似度，不代表概率">相似度 ${score.toFixed(3)}</small>` : ''}</div>
+    ${warning}
     <small class="posted">${published}${edit}${own && ad ? `<span>推广至 ${when(item.promotedUntil)}</span>` : ''}
       ${own && !demand ? `<button type="button" hidden class="link" data-action="tab" data-id="trades" data-sale="${esc(id)}">查看交易</button>` : ''}</small>
     ${demand ? `<div class="buyer">${action('reputation', buyer, nameOf(s, buyer))}<small>${when(item.expiresAt)} 截止</small></div>` : profileLink(s, seller)}
@@ -209,6 +223,7 @@ function statusOf(t) {
     if (!t.resultFingerprint) return '待卖家准备结果 · 尚未锁款';
   }
   if (t.network === 'xctest2') {
+    if (t.fundingPending) return t.termsTxId ? '已提交成交存证备款 · 尚未锁款' : '已提交普通备款 · 尚未存证或锁款';
     if (t.status === 'ordered' && t.cloudStatus === 'sent') return '云盘密文地址已发送 · 尚未锁款';
     if (t.status === 'ordered' && t.prepared) return '已发送，等待买家确认锁款';
     if (t.status === 'ordered' && t.cloudStatus === 'requested') return '买家已登记接收公钥 · 等待卖家发送云盘密文';
@@ -227,6 +242,7 @@ function statusOf(t) {
 
 export function tradeNotices(t, height) {
   const messages = [t.accountNotice, t.refundNotice];
+  if (t.fundingPending) messages.push('备款确认后请买家在原订单继续锁款，不要重复备款。取消订单不退已付备款费。');
   if (t.issueReported) messages.push('买家曾反馈无法打开交付内容。请双方核实处理，反馈不影响评分或资金状态。');
   if (disclosed(t) && !isConfirmed(t)) messages.push('开包材料可能已公开，撤块和退款无法收回已取得的明文。');
   if (['locked', 'claimPending', 'detached', 'unknown'].includes(t.status) &&
@@ -245,6 +261,7 @@ export function permissionsView(t) {
 }
 
 function transferLabel(t, seller) {
+  if (t.fundingPending) return seller ? '拒绝订单' : '继续锁款';
   if (!seller && t.status === 'refundable' && !t.refundNotice) return '申请退款';
   const result = t.delivery === 'result', link = t.delivery === 'link';
   if (t.delivered) return seller ? '' : link ? '查看链接' : result ? '下载结果' : '下载数据';

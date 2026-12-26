@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+const sampleHash = text => createHash('sha256').update(text).digest('hex');
+
 // 链下需求与报价。仅向经过社区业务校验的服务层提供写入接口。
 export function createBoard(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS demands (id TEXT PRIMARY KEY, body TEXT NOT NULL);
@@ -19,12 +21,14 @@ export function createBoard(db) {
   return {
     // 正文留在社区库，只有有效挂单可按其摘要读取。
     saveSample(text) {
-      const hash = createHash('sha256').update(text).digest('hex');
+      const hash = sampleHash(text);
       db.prepare('INSERT OR IGNORE INTO samples VALUES (?, ?)').run(hash, text);
       return hash;
     },
     sample(hash) {
-      return db.prepare('SELECT content FROM samples WHERE hash=?').get(hash)?.content;
+      const text = db.prepare('SELECT content FROM samples WHERE hash=?').get(hash)?.content;
+      if (text == null || sampleHash(text) !== hash) throw new Error('样本缺失或与挂单摘要不符');
+      return text;
     },
     read() {
       return {

@@ -25,6 +25,7 @@ export function createNotifications() {
       if (!nonblank(t.id) || !peerOf(t, s.did) || orders.has(t.id)) continue;
       const id = 'order:' + t.id;
       const version = t.status + (t.delivered ? ':delivered' : '') +
+        (t.fundingPending ? (t.termsTxId ? ':anchor' : ':funding') : '') +
         (t.cloudStatus === 'sent' || (t.cloudStatus === 'requested' && t.seller === s.did) ? ':cloud' : '') +
         (t.cloudStatus === 'sent' && t.buyer === s.did && t.cloudRevision > 0 ? ':' + t.cloudRevision : '') +
         (t.resultFingerprint ? ':result' : t.inputReceived ? ':input' : '') +

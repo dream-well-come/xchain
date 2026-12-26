@@ -190,3 +190,46 @@ test('只返回当前用户资产与公开字段，异步提交期间拒绝重�
   pending.resolve({ status: 'pending', txId: 'tx', extra: 'PRIVATE' });
   assert.deepEqual(await first, { status: 'pending', txId: 'tx' });
 });
+
+test('链下挂单回执只返回挂单编号，撤销必须匹配目标编号，交易不得接受挂单回执', async () => {
+  const s = state(), listingId = 'a'.repeat(64);
+  s.chain = { offchainListings:true, lockFee:'1', settleFee:'1' };
+  const list = { type:'list', actor, fingerprint:s.assets.at(-1).fingerprint, price:'500', license:'train',
+    mode:'bundle', delivery:'key', summary:'摘要' };
+  const withdraw = { type:'withdraw', actor, listingId };
+  s.listings.push({ id:listingId, ...prepare(s,list).record, offchain:true, signature:'PRIVATE' });
+  const receipt = { status:'saved', listingId, txId:'不应返回', signature:'PRIVATE' };
+  const service = createCommunity({ snapshot:()=>s, board:{read:()=>s}, submit:()=>receipt, canEditListing:true });
+  assert.deepEqual(await service.execute(list),{ status:'saved',listingId });
+  await assert.rejects(service.execute(withdraw),/撤销结果/);
+  await assert.rejects(service.execute({...buy,listingId:'l1',price:'1240'}),/状态未知/);
+  receipt.listingId = 'bad';
+  await assert.rejects(service.execute(list),/编号/);
+  receipt.status = 'withdrawn';
+  await assert.rejects(service.execute(withdraw),/撤销结果/);
+  receipt.listingId = listingId;
+  assert.deepEqual(await service.execute(withdraw),{ status:'withdrawn',listingId });
+  s.chain.offchainListings = false;
+  await assert.rejects(service.execute(withdraw),/未接入/);
+});
+
+test('成交存证仅向交易双方投影摘要和交易号，排除签名快照和无效字段', async () => {
+  const s = state(), t = s.trades[0];
+  Object.assign(t,{status:'ordered',fundingPending:true,termsHash:'a'.repeat(64),termsTxId:'b'.repeat(64),listing:{signature:'PRIVATE'}});
+  Object.assign(s.listings[0],{offchain:true,signature:'PRIVATE'});
+  const service = createCommunity({ snapshot:()=>s, board:{read:()=>s} });
+  for (const did of [t.seller,t.buyer,'other']) {
+    s.did = did;
+    const view = await service.read();
+    assert.equal(view.listings[0].offchain,true);
+    assert.doesNotMatch(JSON.stringify(view),/PRIVATE/);
+    assert.equal(view.trades[0].termsHash, did === 'other' ? undefined : t.termsHash);
+    assert.equal(view.trades[0].termsTxId, did === 'other' ? undefined : t.termsTxId);
+    assert.equal(view.trades[0].fundingPending, did === 'other' ? undefined : true);
+  }
+  s.did = t.buyer;
+  t.termsHash = [t.termsHash];
+  t.termsTxId = 'PRIVATE';
+  assert.equal((await service.read()).trades[0].termsHash,undefined);
+  assert.equal((await service.read()).trades[0].termsTxId,undefined);
+});

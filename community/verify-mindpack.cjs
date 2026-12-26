@@ -1,5 +1,5 @@
 // 用分支自带的示例，不访问日常经验库。先编译已应用补丁的 MindPack。
-const { run, click, dialog, input, next } = require('./verify-rc2.cjs');
+const { run, click, dialog, input, next, checkTerms } = require('./verify-rc2.cjs');
 const { join, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { tmpdir } = require('node:os');
@@ -63,7 +63,8 @@ async function checkMarket({ page, service }) {
   await click(dialog(cancel), '取消');
   await mp.getByText('已取消', {exact:true}).waitFor();
   await cancel.close();
-  assert.equal((await service.read()).assets.length, 0);
+  const initial = await service.read();
+  assert.equal(initial.assets.length, 0);
   const [s, bytes] = await send();
   assert.deepEqual(bytes, previous);
   const fingerprint = await checkZip(bytes);
@@ -94,6 +95,8 @@ async function checkMarket({ page, service }) {
   const repeated = await service.read();
   assert.deepEqual(repeated.assets,original.assets);
   assert.equal(repeated.listings.filter(l => l.fingerprint === fingerprint).length,2);
+  assert.ok(repeated.listings.every(l => l.offchain));
+  assert.equal(repeated.chain.height,initial.chain.height);
   console.log('已核对重复打包、取消、六成员评估、样本、指纹和在线状态', fingerprint);
   const b = await page('测试买家', true);
   const card = b.locator('.grid .card').filter({ hasText:title });
@@ -175,6 +178,7 @@ async function checkMarket({ page, service }) {
   const { trades:[trade], reviews:[review] } = await service.read();
   assert.equal(review.tradeId, trade.id);
   assert.ok(trade.delivered && trade.settlement === 'claimed');
+  checkTerms(trade);
   assert.deepEqual(errors,[]);
   return { cloud, size:bytes.length, fingerprint, list:listing.id, lock:trade.lockTxId, claim:trade.txId, review:review.id };
 }

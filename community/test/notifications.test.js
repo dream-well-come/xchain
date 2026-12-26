@@ -85,7 +85,14 @@ test('同一挂单按订单去重，按身份记录已读，交易进度改变�
   t.accountNotice = '需核对原收款账户';
   assert.equal(notices(s).trades, 1);
   assert.equal(notices(s, { tradeId: t.id }).trades, 0);
+  t.fundingPending = true;
+  assert.equal(notices(s).trades, 1);
+  assert.equal(notices(s, { tradeId: t.id }).trades, 0);
+  t.termsTxId = 'a'.repeat(64);
+  assert.equal(notices(s).trades, 1);
+  assert.equal(notices(s, { tradeId: t.id }).trades, 0);
   t.status = 'locked';
+  delete t.fundingPending;
   assert.equal(notices(s).trades, 1);
   t.status = 'confirmed';
   assert.equal(notices(s).trades, 1);

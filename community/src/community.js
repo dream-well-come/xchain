@@ -66,6 +66,8 @@ export function canEditListing(s, l) {
     !s.offers.some(o => o.listingId === l.id) && !s.trades.some(t => t.listingId === l.id);
 }
 
+export const offchainListings = s => (s.chain?.offchainListings ?? s.offchainListings) === true;
+
 export function canEditDemand(s, d, now = Date.now()) {
   return s.canEditDemand !== false && !!d && d.buyer === s.did && d.expiresAt > now &&
     !s.offers.some(o => o.demandId === d.id) && !s.trades.some(t => t.demandId === d.id);
@@ -93,6 +95,13 @@ export function buyerTotal(price, chain) {
   return BigInt(price) + BigInt(lockFee) + BigInt(settleFee) + BigInt(fundingFee);
 }
 
+// 与 xChain SDK 的 MAX_MONEY 和 RC2 _budget 一致。chain.maximum 仅约束标价。
+const MAX_MONEY = 21_000_000n * 100_000_000n;
+export function settlementRangeIssue(total, maxTotal) {
+  if (total != null && total > MAX_MONEY) return '含费总额超出可结算范围';
+  if (maxTotal && BigInt(amount(maxTotal)) > MAX_MONEY) return '含费上限不能超过 ' + MAX_MONEY + ' 聪';
+}
+
 // 仅限制依赖当前身份的新操作，旧单的付款和退款由各自原始权限判断。
 export function identityIssue({ chain, did, identities }) {
   if (!chain) return;
@@ -112,12 +121,18 @@ export function matchIssues(demand, listing, chain, viewer = demand.buyer) {
     const issue = quoteIssue(chain, price);
     if (issue) issues.push(issue);
     if (price > BigInt(amount(demand.budget))) issues.push('超出预算');
-    if (demand.maxTotal) {
+    if (chain || demand.maxTotal) {
       // 备款费来自当前钱包。卖家初筛只计固定费用，买家查看或接单时按自己的钱包复核。
       const total = buyerTotal(price, chain && viewer !== demand.buyer ? { ...chain, fundingFee: '0' } : chain);
-      if (total == null) issues.push('费用待核实');
-      else if (total > BigInt(amount(demand.maxTotal))) issues.push('超出含费上限');
+      const range = chain && settlementRangeIssue(total, demand.maxTotal);
+      if (range) issues.push(range);
+      else if (total == null) issues.push('费用待核实');
+      else if (demand.maxTotal && total > BigInt(amount(demand.maxTotal))) issues.push('超出含费上限');
     }
+  } else if (chain && demand.maxTotal) {
+    // 数据评估允许先不填标价。旧需求自身的含费上限仍须有效。
+    const range = settlementRangeIssue(null, demand.maxTotal);
+    if (range) issues.push(range);
   }
   if (listing.seller === demand.buyer) issues.push('买卖身份相同');
   return issues;
@@ -164,6 +179,14 @@ export function prepare(state, input, now = Date.now()) {
       const asset = { owner: did, fingerprint, level, title: text(input.title, '数据名称', 80),
         tags: publicTags(input.tags), summary: text(input.summary, '公开摘要') };
       return hasAsset(assets, asset) ? { existing: true } : { asset };
+    }
+    case 'withdraw': {
+      const listing = find(listings, input.listingId);
+      check(offchainListings(state), '宿主未接入挂单撤销');
+      check(listing.seller === did, '只能撤销自己的挂单');
+      check(canEditListing(state, listing), '挂单已失效、已响应需求或已有交易，不能撤销');
+      checkRevision(listing, input.listingRevision);
+      return { record: { type, listingId: listing.id, seller: did } };
     }
     case 'editListing':
     case 'list': {
@@ -227,6 +250,8 @@ export function prepare(state, input, now = Date.now()) {
         post.maxTotal = amount(input.maxTotal);
         const minimum = buyerTotal(state.chain?.minimum ?? '1', state.chain);
         check(minimum != null, '费用待核实，暂无法设置含费上限');
+        const range = state.chain && settlementRangeIssue(minimum, post.maxTotal);
+        check(!range, range);
         check(BigInt(post.maxTotal) >= minimum, '含费上限须至少为 ' + minimum + ' 聪');
       }
       if (old) return { post: { ...post, demandId:old.id, demandRevision:old.revision ?? 0 } };
@@ -277,7 +302,10 @@ export function prepare(state, input, now = Date.now()) {
         if (demand.maxTotal) context.maxTotal = demand.maxTotal;
       }
       check(did !== seller, '不能购买自己的挂单');
-      check(buyerTotal(price, state.chain) != null, '费用待核实，暂不能下单');
+      const total = buyerTotal(price, state.chain);
+      check(total != null, '费用待核实，暂不能下单');
+      const range = state.chain && settlementRangeIssue(total, context.maxTotal);
+      check(!range, range);
       if (state.chain) check(!state.identities.find(i => i.did === did)?.ownerDid,
         '代理授权不能直接用于条件付款，请由主人切换至本人账户核对并签字');
       if (delivery === 'result') context.analysis = text(input.analysis, '分析请求');
@@ -364,7 +392,7 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
     const [s, posts, ads] = await Promise.all([snapshot(), board.read(), includePromotions && readPromotions(promotions)]);
     const metadata = 'fingerprint title summary tags level';
     const terms = 'license mode delivery';
-    const listings = project(s.listings, 'id seller price active evidence publishedAt revision ' + metadata + ' ' + terms);
+    const listings = project(s.listings, 'id seller price active offchain evidence publishedAt revision ' + metadata + ' ' + terms);
     s.listings.forEach((l, i) => {
       if (l.active === false) return;
       if (l.sample && canSample(l.fingerprint, l.delivery) && typeof board.sample === 'function' && /^[a-f0-9]{64}$/.test(l.sample.hash)) {
@@ -381,6 +409,10 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
       'lockFee settleFee commission sellerNet pendingTxId ' + terms);
     s.trades.forEach((trade, i) => {
       if (!peerOf(trade, s.did)) return;
+      for (const k of ['termsHash', 'termsTxId']) {
+        if (typeof trade[k] === 'string' && /^[a-f0-9]{64}$/.test(trade[k])) trades[i][k] = trade[k];
+      }
+      if (trade.status === 'ordered' && trade.fundingPending === true) trades[i].fundingPending = true;
       Object.assign(trades[i], project([trade], 'accountNotice refundNotice fundingFee maxTotal issueReported cloudStatus')[0]);
       if (trade.buyer === s.did && trade.cloudStatus === 'sent' && Number.isSafeInteger(trade.cloudRevision)) {
         trades[i].cloudRevision = trade.cloudRevision;
@@ -396,7 +428,8 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
     return {
       canEditListing, canEditDemand: typeof board.editDemand === 'function',
       did: s.did, canDeliver: typeof deliver === 'function', canSaveAsset: typeof saveAsset === 'function',
-      ...(s.chain && { chain: project([s.chain], 'height minimum maximum lockFee settleFee fundingFee commission isolated identityStatus identityNotice')[0] }),
+      ...(s.chain ? { chain: project([s.chain], 'height minimum maximum lockFee settleFee fundingFee commission isolated identityStatus identityNotice offchainListings')[0] }
+        : { offchainListings: offchainListings(s) }),
       ...(s.pendingRecords && { pendingRecords: project(s.pendingRecords, 'txId type status') }),
       identities: project(s.identities, 'did name ownerDid status'),
       assets: project(s.assets.filter(a => a.owner === s.did), 'owner ' + metadata),
@@ -421,7 +454,8 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
         typeof input.importTxId === 'string' && /^[0-9a-f]{64}$/.test(input.importTxId), '外部交易编号仅用于导入新挂单');
       check(typeof importRecord === 'function', '宿主未接入外部挂单导入');
     }
-    const { post, record, context, sample, delivery, asset, existing, promotion } = prepare(await readState(input.type === 'promote', true), input);
+    const state = await readState(input.type === 'promote', true);
+    const { post, record, context, sample, delivery, asset, existing, promotion } = prepare(state, input);
     if (existing) return { status: 'saved' };
     if (post) {
       if (post.type === 'editDemand') await board.editDemand(post);
@@ -462,7 +496,17 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
       }
       const receipt = importing ? await importRecord(record, extra, input.importTxId) : await submit(record, extra);
       if (importing) check(receipt?.status === 'confirmed' && receipt.txId === input.importTxId, '导入凭证与已确认交易不符');
-      if (record.replaces && receipt?.status === 'saved') return { status:'saved' };
+      if (record.type === 'withdraw') {
+        check(receipt?.status === 'withdrawn' && receipt.listingId === record.listingId, '撤销结果不符，请刷新核对');
+        return { status:'withdrawn', listingId:record.listingId };
+      }
+      if (!importing && record.type === 'list' && receipt?.status === 'saved') {
+        if (record.replaces && !offchainListings(state)) return { status:'saved' };
+        const { listingId } = receipt;
+        check(typeof listingId === 'string' && (/^[a-f0-9]{64}$/.test(listingId) ||
+          (!state.chain && listingId === record.replaces)), '挂单编号无效，请刷新核对');
+        return { status:'saved', listingId };
+      }
       check(['pending', 'confirmed', 'approvalRequired'].includes(receipt?.status) ||
         (input.type === 'buy' && receipt?.status === 'ordered'), '提交状态未知，请刷新核对');
       check(receipt.status !== 'confirmed' || (typeof receipt.txId === 'string' && receipt.txId.trim()), '缺少确认凭证，请刷新核对');

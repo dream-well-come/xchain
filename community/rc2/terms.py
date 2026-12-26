@@ -2,8 +2,8 @@
 import json
 import re
 from dataclasses import dataclass
-from xchain import sha256, verify
-from xchain.protocol import Payment, split
+from xchain import TxOutput, sha256, verify
+from xchain.protocol import Coin, Payment, Record, split
 from xchain.transaction import MAX_MONEY
 
 HASHES = ('secretHash', 'digest', 'factorHash', 'packageHash')
@@ -109,6 +109,25 @@ def _party(chain, order, role, lock_height):
                     for e in chain.index.identity_history.get(did,())), '无法核验原单身份授权')
 
 
+def check_listing(body, listing_id, pubkey, signature):
+    digest = commitment('listing', body)
+    require(body['schema']=='community/listing/2' and digest.hex()==listing_id
+            and verify(pubkey,digest,signature), '挂单编号或卖家签名不符')
+
+
+def check_funding(chain, order, txid, vout):
+    """LOCK 只有两个固定输出，成交凭据在其实际花费的前序交易末尾。"""
+    tx = chain.tx(txid)
+    amount = sum(int(order[k]) for k in ('amount','lockFee','settleFee'))
+    note = Record.data_hash(commitment('order',order))
+    require(tx and 0 <= vout < len(tx.outputs)-1
+            and tx.outputs[vout]==TxOutput(amount,bytes.fromhex(order['payerLock']))
+            and tx.outputs[-1]==TxOutput(0,note.script)
+            and all(not o.script.startswith(b'\x6a') for o in tx.outputs[:-1]),
+            '备款来源或成交条款摘要不符，已停止交易')
+    return Coin.at(tx,vout)
+
+
 def check_terms(chain, order, signature, claimant, *, historical=False):
     height = None
     if historical:
@@ -126,10 +145,22 @@ def check_terms(chain, order, signature, claimant, *, historical=False):
     require(order['network'] == 'xctest2' and order['seller'] != order['buyer']
             and (order['wait'],order['margin']) == (6,36)
             and verify(pub, commitment('order', order), bytes.fromhex(signature)), '签单、身份或收款权限不符')
-    listing = chain.accepted_record(order['listingId'])
-    require(listing and listing[0] == order['seller'] and listing[1].matches(canonical(order['listing'])),
-            '挂单已撤回或内容不一致')
+    if order['listing']['schema']=='community/listing/2':
+        require(order.get('anchor')=='funding/1' and order.get('listingSignature'), '缺少挂单签名或成交存证约定')
+        check_listing(order['listing'],order['listingId'],pub,bytes.fromhex(order['listingSignature']))
+    else:
+        listing = chain.accepted_record(order['listingId'])
+        require(listing and listing[0] == order['seller'] and listing[1].matches(canonical(order['listing'])),
+                '挂单已撤回或内容不一致')
     fields = order['listing']['record']
-    require(fields['price'] == order['amount'] and all(order[k] == fields[k] for k in
+    require(fields['type']=='list' and fields['price'] == order['amount'] and all(order[k] == fields[k] for k in
             ('fingerprint','seller','mode','license','delivery')), '挂单条款已变化')
     hashes(order)
+    if 'anchor' in order:
+        require(order['anchor']=='funding/1', '未知的成交存证约定')
+        if historical:
+            tx = chain.tx(lock['txId'])
+            require(tx and len(tx.inputs)==1, '原锁款输入不符')
+            source = tx.inputs[0]
+            require(check_funding(chain,order,source.txid,source.vout)==chain.funding(order['id']),
+                    '原锁款与成交存证不符')

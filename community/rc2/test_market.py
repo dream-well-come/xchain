@@ -37,13 +37,16 @@ class MarketTests(unittest.TestCase):
         def wallet():
             keys=[Key.generate() for _ in range(3)]
             account=Account.public(*(k.pubkey for k in keys))
-            def fund(n,kind):
+            def fund(n,kind,note=None):
                 script=p2pqh(keys[0].pubkey) if kind=='registration' else account.lock
-                src=Transaction([TxInput('01'*32,len(self.node.blocks))],[TxOutput(n,script)])
+                outputs=[TxOutput(n,script)]
+                if note:
+                    outputs.append(TxOutput(0,note.script))
+                src=Transaction([TxInput('01'*32,len(self.node.blocks))],outputs)
                 self.node.broadcast(src)
                 self.node.mine()
                 return Coin.at(src)
-            return Wallet('test',account,keys[0],fund)
+            return Wallet('test',account,keys[0],fund,supports_data=True)
         wallets=[wallet(),wallet()]
         self.c=Chain(self.node,path/'index',[w.account for w in wallets])
         self.addCleanup(self.c.close)
@@ -57,9 +60,9 @@ class MarketTests(unittest.TestCase):
         self.market=Market(self.c,users,self.worker.signer.pubkey,self.worker.hold)
         sale=dict(seller=self.s,fingerprint='stream-v1:'+'02'*32,mode='bundle',delivery='key',license='use')
         self.sample=dict(rate=10,unit='条',count=1,total=10,hash='11'*32)
-        listing=self.market.submit(self.s,dict(sale,type='list',price='1000000'),dict(sample=self.sample))
+        listing=self.market.submit(self.s,self.listing(**sale,price='1000000'),dict(sample=self.sample))
         self.node.mine()
-        self.buy=dict(sale,type='buy',listingId=listing['txId'],buyer=self.b,amount='1000000')
+        self.buy=dict(sale,type='buy',listingId=listing['listingId'],buyer=self.b,amount='1000000')
         self.id=self.market.submit(self.b,self.buy,dict(demandId='offchain'))['orderId']
         self.secret=bytes(range(32))
         self.fields=dict(digest='03'*32,secretHash=sha256(self.secret).hex(),factorHash='04'*32,packageHash='05'*32)
@@ -203,7 +206,7 @@ class MarketTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'数据集'):
             self.send(self.b,'cloudRequest',**receiver)
         sale=self.listing()
-        txid=self.market.submit(self.s,sale,{})['txId']
+        txid=self.market.submit(self.s,sale,{})['listingId']
         self.node.mine()
         order=dict(self.buy,listingId=txid,fingerprint=sale['fingerprint'],amount=sale['price'])
         self.id=self.market.submit(self.b,order,{})['orderId']
@@ -388,7 +391,12 @@ class MarketTests(unittest.TestCase):
         # 模拟旧数据库，旧签名不包含另列的付款人、权限和凭证号。
         db=self.c.db
         body=json.loads(db.execute('SELECT body FROM orders').fetchone()[0])
-        for k in ('buyerCredential','sellerCredential','payerLock','payerKey','refundController','fundingFee','maxTotal'):
+        record=self.listing(title='旧版链上挂单',price=body['amount'],fingerprint=body['fingerprint'])
+        txid=self.external(record)
+        self.node.mine()
+        self.market.import_record(self.s,txid,record,{})
+        body.update(listingId=txid,listing=dict(schema='community/1',record=record))
+        for k in ('anchor','listingSignature','separateFunding','buyerCredential','sellerCredential','payerLock','payerKey','refundController','fundingFee','maxTotal'):
             del body[k]
         with db:
             db.execute('UPDATE orders SET body=?',(canonical(body),))
@@ -400,6 +408,7 @@ class MarketTests(unittest.TestCase):
         # 替换当前运营方后，原交易仍可核对。
         self.market.operator=Key.generate().pubkey
         self.assertEqual(self.state()['status'],'confirmed')
+        self.assertNotIn('termsTxId',self.state())
         self.assertEqual(self.send(self.b,'open')['secret'],self.secret.hex())
 
     def test_legacy_wallet_or_missing_signer_keeps_read_only_access(self):
@@ -447,8 +456,11 @@ class MarketTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.send(self.b,'open')
         self.assertNotIn(self.secret.hex(),json.dumps(self.state()))
-        note=self.c.index.records[self.buy['listingId']][1]
-        self.assertFalse(note.matches(b'https://example.com'))
+        t=self.state()
+        self.assertNotIn(t['listingId'],self.c.index.records)
+        source,=self.c.tx(t['lockTxId']).inputs
+        self.assertEqual(source.txid,t['termsTxId'])
+        self.assertEqual(self.c.tx(source.txid).outputs[-1],TxOutput(0,Record.data_hash(bytes.fromhex(t['termsHash'])).script))
 
     def test_minimum_and_commission(self):
         policy=Policy()
@@ -472,12 +484,90 @@ class MarketTests(unittest.TestCase):
         self.node.mine()
         self.assertEqual(self.state()['status'],'locked')
 
+    def test_mismatched_funding_never_signed_or_funded_twice(self):
+        self.prepare()
+        wallet=self.market.wallets[self.b]
+        original=wallet.fund
+        def other(amount,kind,note):
+            return original(amount,kind,Record.data(b'other order'))
+        with patch.object(wallet,'fund',side_effect=other) as fund, patch.object(wallet.signer,'sign') as sign:
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError,'成交条款摘要'):
+                    self.send(self.b,'lock',**self.fields)
+            self.assertEqual(fund.call_count,1)
+            sign.assert_not_called()
+        self.assertIsNone(self.c.status(self.id))
+
+    def test_original_lock_evidence_overrides_changed_terms(self):
+        from terms import check_terms, commitment
+        self.prepare()
+        self.send(self.b,'lock',**self.fields)
+        self.node.mine()
+        self.c.sync()
+        order=json.loads(self.c.db.execute('SELECT body FROM orders').fetchone()[0])
+        seller=self.market.wallets[self.s]
+        for change,reason in ((dict(packageHash='33'*32),'成交条款摘要'),(dict(listingSignature='00'),'卖家签名'),
+                              (dict(anchor=None),'存证约定')):
+            altered=dict(order,**change)
+            sig=seller.signer.sign(commitment('order',altered),network='xctest2').hex()
+            with self.assertRaisesRegex(ValueError,reason):
+                check_terms(self.c,altered,sig,self.worker.signer.pubkey,historical=True)
+
+    def test_wait_for_wallet_then_anchor_and_lock_once(self):
+        self.send(self.b,'cancel')
+        wallet=self.market.wallets[self.b]
+        wallet.supports_data=False
+        wallet.funding_fee=100
+        with self.assertRaisesRegex(ValueError,'含费'):
+            self.market.submit(self.b,self.buy,dict(maxTotal='1150099'))
+        self.id=self.market.submit(self.b,self.buy,dict(maxTotal='1150100'))['orderId']
+        self.prepare()
+        with patch.object(wallet,'fund',wraps=wallet.fund) as fund:
+            with patch.object(self.node,'mine'):
+                first=self.send(self.b,'lock',**self.fields)
+            self.assertEqual(first['status'],'fundingPending')
+            self.assertEqual(first,self.send(self.b,'lock',**self.fields))
+            self.assertTrue(self.state()['fundingPending'])
+            self.assertNotIn('termsTxId',self.state())
+            self.node.mine()
+            second=self.send(self.b,'lock',**self.fields)
+            self.assertEqual(second,self.send(self.b,'lock',**self.fields))
+            self.assertNotEqual(first['txId'],second['txId'])
+            self.assertEqual(self.state()['termsTxId'],second['txId'])
+            self.assertNotIn('lockTxId',self.state())
+            self.node.mine()
+            self.assertEqual(self.send(self.b,'lock',**self.fields)['status'],'pending')
+            fund.assert_called_once_with(1150000,'lock')
+        self.node.mine(6)
+        self.worker.tick()
+        self.node.mine()
+        self.assertEqual(self.state()['status'],'confirmed')
+        self.assertEqual(self.c.funding(self.id).txid,second['txId'])
+
+    def test_anchor_timeout_leaves_order_unlocked_without_repeated_payment(self):
+        self.send(self.b,'cancel')
+        wallet=self.market.wallets[self.b]
+        wallet.supports_data=False
+        self.id=self.market.submit(self.b,self.buy,{})['orderId']
+        self.prepare()
+        broadcast=self.node.broadcast
+        def drop(tx):
+            if len(tx.outputs)>1:
+                raise TimeoutError
+            return broadcast(tx)
+        with patch.object(self.node,'broadcast',side_effect=drop), self.assertRaises(TimeoutError):
+            self.send(self.b,'lock',**self.fields)
+        with patch.object(wallet,'fund',side_effect=AssertionError), self.assertRaisesRegex(ValueError,'存证待核实'):
+            self.send(self.b,'lock',**self.fields)
+        self.assertNotIn('lockTxId',self.state())
+        self.assertEqual(self.send(self.b,'cancel')['status'],'failed')
+
     def test_fee_change_during_funding_rechecks_before_lock(self):
         self.prepare()
         wallet=self.market.wallets[self.b]
         fund=wallet.fund
-        def prepare(amount,kind):
-            coin=fund(amount,kind)
+        def prepare(amount,kind,note):
+            coin=fund(amount,kind,note)
             self.node.fee_rate=0.001
             return coin
         with patch.object(wallet,'fund',side_effect=prepare) as calls:
@@ -532,61 +622,41 @@ class MarketTests(unittest.TestCase):
         self.node.mine()
         self.assertEqual(self.state()['status'],'refunded')
 
-    def test_only_publish_current_sample(self):
+    def test_offchain_sample_and_signed_revision(self):
         self.assertEqual(self.market.snapshot(self.b)['listings'][0]['sample'], self.sample)
         self.assertNotIn('sample', self.state()['listing']['record'])
-        sale=dict(self.buy,type='list',price='1000001')
-        self.node.allowed=False
-        with self.assertRaises(ValueError):
-            self.market.submit(self.s,sale,dict(sample=self.sample))
-        self.node.allowed=True
-        self.market.submit(self.s,sale,{})
-        self.node.mine()
-        self.assertIsNone(self.market.snapshot(self.s)['listings'][0]['sample'])
-
-    def test_revision_freezes_earlier_versions_and_keeps_publication_time(self):
-        original=dict(type='list',seller=self.s,mode='bundle',license='use',delivery='key',
-                      fingerprint=self.buy['fingerprint'],price='1200000',summary='初版')
-        submit=lambda record:self.market.submit(self.s,record,{})['txId']
+        original=self.listing()
+        submit=lambda record,**context:self.market.submit(self.s,record,context)['listingId']
         visible=lambda:{l['id']:l for l in self.market.snapshot(self.b)['listings'] if l['active']}
-        first=submit(original)
-        self.node.mine()
+        before=self.node.sent
+        first=submit(original,sample=self.sample)
+        self.assertEqual(submit(original,sample=self.sample),first)
+        with self.assertRaisesRegex(ValueError,'不同内容'):
+            submit(original)
+        with self.assertRaisesRegex(ValueError,'样本'):
+            submit(self.listing(price='1200000'),sample=dict(self.sample,text='不可写入正文'))
         published=visible()[first]['publishedAt']
-        old_buy=dict(self.buy,listingId=first,amount=original['price'])
+        old_buy=dict(self.buy,listingId=first,amount=original['price'],fingerprint=original['fingerprint'])
         edit=dict(original,replaces=first,summary='修订')
         with self.assertRaises(ValueError):
             self.market.submit(self.b,dict(edit,seller=self.b),{})
         with self.assertRaises(ValueError):
             submit(dict(edit,fingerprint='sha256:'+'12'*32))
-        self.node.allowed=False
-        with self.assertRaises(ValueError):
+        seller=self.market.wallets[self.s]
+        with patch.object(seller.signer,'sign',side_effect=SigningCancelled('test')), self.assertRaises(SigningCancelled):
             submit(edit)
-        self.node.allowed=True
         self.assertIn(first,visible())
         second=submit(edit)
         self.assertNotIn(first,visible())
-        self.assertNotIn(second,visible())
-        with self.assertRaises(ValueError):
-            self.market.submit(self.b,old_buy,{})
+        self.assertIsNone(visible()[second]['sample'])
         self.assertEqual(submit(edit),second)
-        self.node.mine()
         self.assertEqual(visible()[second]['publishedAt'],published)
         for record in (original,dict(edit,price='1200001')):
             with self.assertRaises(ValueError):
                 submit(record)
-        # 允许改回最初的条款，但只能通过当前版本发起，旧交易号永远不能下单。
         third=submit(dict(original,replaces=second))
-        self.node.mine()
         self.assertEqual(visible()[third]['publishedAt'],published)
-        self.assertNotIn(second,visible())
-        self.node.blocks.popitem()
-        self.assertFalse(set(visible()) & {first,second,third})
-        self.assertEqual(self.market.snapshot(self.s)['pendingRecords'],
-                         [dict(type='list',txId=third,status='detached')])
-        self.assertEqual(submit(dict(type='retryRecord',txId=third)),third)
-        self.node.mine()
         other=submit(dict(original,summary='同资产独立挂单'))
-        self.node.mine()
         self.assertEqual(set(visible()),{third,other,self.buy['listingId']})
         for stale in (first,second):
             with self.assertRaises(ValueError):
@@ -594,72 +664,105 @@ class MarketTests(unittest.TestCase):
         self.id=self.market.submit(self.b,dict(old_buy,listingId=third),{})['orderId']
         self.assertEqual(self.state()['listing']['record']['replaces'],second)
         self.prepare()
+        self.assertEqual(self.node.sent,before)
+
+    def test_withdrawal_is_signed_and_relisting_has_new_id(self):
+        sale=self.listing()
+        first=self.market.submit(self.s,sale,{})['listingId']
+        record=dict(type='withdraw',seller=self.s,listingId=first)
+        with self.assertRaises(ValueError):
+            self.market.submit(self.b,dict(record,seller=self.b),{})
+        seller=self.market.wallets[self.s]
+        with patch.object(seller.signer,'sign',side_effect=SigningCancelled('test')), self.assertRaises(SigningCancelled):
+            self.market.submit(self.s,record,{})
+        self.assertIn(first,{l['id'] for l in self.market.snapshot(self.b)['listings']})
+        for _ in range(2):
+            self.assertEqual(self.market.submit(self.s,record,{}),dict(status='withdrawn',listingId=first))
+        with self.assertRaises(ValueError):
+            self.market.submit(self.s,dict(sale,replaces=first),{})
+        second=self.market.submit(self.s,sale,{})['listingId']
+        self.assertNotEqual(first,second)
+        self.assertNotIn(first,{l['id'] for l in self.market.snapshot(self.b)['listings']})
+
+    def test_invalid_signature_or_signed_sample_disables_listing(self):
+        db=self.c.db
+        tid=self.buy['listingId']
+        self.prepare()
+        row=db.execute('SELECT * FROM signed_listings WHERE id=?',(tid,)).fetchone()
+        changed=json.loads(row['body'])
+        changed['sample']['hash']='00'*32
+        for content,sig in [(canonical(changed),row['signature']),(row['body'],b'bad')]:
+            with db:
+                db.execute('UPDATE signed_listings SET body=?,signature=? WHERE id=?',(content,sig,tid))
+            self.assertNotIn(tid,{l['id'] for l in self.market.snapshot(self.b)['listings']})
+            with self.assertRaises(ValueError):
+                self.send(self.b,'lock',**self.fields)
+        self.assertFalse(self.c.status(self.id))
 
     def test_revision_rejects_any_order_including_cancellation(self):
-        edit=dict(type='list',seller=self.s,mode='bundle',license='use',delivery='key',price='1200000',
-                  fingerprint=self.buy['fingerprint'],replaces=self.buy['listingId'])
+        edit=self.listing(price='1200000',fingerprint=self.buy['fingerprint'],replaces=self.buy['listingId'])
+        withdraw=dict(type='withdraw',seller=self.s,listingId=self.buy['listingId'])
         before=self.node.sent
         for cancelled in (False,True):
             if cancelled:
                 self.send(self.b,'cancel')
-            with self.assertRaisesRegex(ValueError,'已有交易'):
-                self.market.submit(self.s,edit,{})
+            for record in (edit,withdraw):
+                with self.assertRaisesRegex(ValueError,'已有交易'):
+                    self.market.submit(self.s,record,{})
         self.assertEqual(self.node.sent,before)
 
-    def test_unknown_revision_freezes_old_listing_until_exact_replay(self):
-        sale=dict(type='list',seller=self.s,mode='bundle',license='use',delivery='key',price='1300000',
-                  fingerprint=self.buy['fingerprint'])
-        sample=dict(sample=self.sample)
-        old=self.market.submit(self.s,sale,sample)['txId']
+    def test_locked_listing_recovers_read_only_from_order_snapshot(self):
+        self.prepare()
+        self.send(self.b,'lock',**self.fields)
+        self.node.mine(6)
+        with self.c.db:
+            self.c.db.execute("UPDATE signed_listings SET signature=x'00'")
+        self.worker.tick()
         self.node.mine()
-        broadcast=self.node.broadcast
-        def drop(tx):
-            if len(tx.inputs)==2:
-                raise TimeoutError
-            return broadcast(tx)
-        with patch.object(self.node,'broadcast',drop), self.assertRaises(TimeoutError):
-            self.market.submit(self.s,dict(sale,replaces=old,price='1400000'),sample)
-        pending,=self.market.snapshot(self.s)['pendingRecords']
-        self.assertEqual(pending['status'],'unknown')
-        self.assertNotIn(old,{l['id'] for l in self.market.snapshot(self.b)['listings']})
-        self.market.submit(self.s,dict(type='retryRecord',txId=pending['txId']),{})
-        self.node.mine()
-        latest=self.market.snapshot(self.b)['listings'][0]
-        self.assertEqual(latest['id'],pending['txId'])
-        self.assertEqual(latest['sample'],self.sample)
+        self.assertEqual(self.state()['status'],'confirmed')
+        old,=self.market.snapshot(self.b)['listings']
+        self.assertEqual(old['id'],self.buy['listingId'])
+        self.assertFalse(old['active'])
+        self.assertIsNone(old['sample'])
+        self.assertEqual(self.send(self.b,'open')['secret'],self.secret.hex())
+        with self.assertRaisesRegex(ValueError,'不匹配'):
+            self.market.submit(self.b,self.buy,{})
 
-    def test_publication_replay_is_exact_private_and_idempotent(self):
-        sale=dict(self.buy,type='list',price='1200000')
-        broadcast=self.node.broadcast
-        lost=[]
-        def drop_data(tx):
-            if len(tx.inputs)==2:
-                lost.append(tx)
-                raise TimeoutError
-            return broadcast(tx)
-        with patch.object(self.node,'broadcast',drop_data), self.assertRaises(TimeoutError):
-            self.market.submit(self.s,sale,dict(sample=self.sample))
+    def test_legacy_publication_replay_is_exact_private_and_idempotent(self):
+        # 用旧版本同样的凭证和登记格式构造一笔已签、广播超时的 DATA。
+        sale=self.listing()
+        w=self.market.wallets[self.s]
+        body=canonical(dict(schema='community/1',record=sale))
+        ref='data/'+sha256(body).hex()
+        coin=w.fund(50000,'publish')
+        self.c.sync()
+        tx=IdentityClient(self.node,self.c.index).publish(
+            self.s,self.c.index.identities[self.s].credential,coin,w.signer,Record.data(body),50000)
+        with self.c.db:
+            self.c.db.execute('INSERT INTO records VALUES (?,?,?,?,?)',(ref,self.s,body,canonical(self.sample).decode(),1))
+        with patch.object(self.node,'broadcast',side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.c.submit(ref,tx,publication=True)
         self.node.mine(40)
-        tid=lost[0].txid
-        pending=self.market.snapshot(self.s)['pendingRecords']
-        self.assertEqual(pending,[dict(type='list',txId=tid,status='unknown')])
+        tid=tx.txid
+        self.assertEqual(self.market.snapshot(self.s)['pendingRecords'],[dict(type='list',txId=tid,status='unknown')])
         self.assertEqual(self.market.snapshot(self.b)['pendingRecords'],[])
         retry=dict(type='retryRecord',txId=tid)
         with self.assertRaises(ValueError):
             self.market.submit(self.b,retry,{})
         with patch.object(self.node,'get_output',return_value=None), self.assertRaises(ValueError):
             self.market.submit(self.s,retry,{})
-        with self.assertRaises(ValueError):
-            self.market.submit(self.s,sale,{})
-        with self.assertRaises(ValueError):
-            self.market.submit(self.s,dict(sale,price='1300000'),{})
         sent=self.node.sent
+        with self.assertRaises(ValueError):
+            self.market.submit(self.s,sale,dict(sample=self.sample))
+        # 旧发布阻塞身份凭证时，其他普通挂单仍可签名发布。
+        self.assertEqual(self.market.submit(self.s,dict(sale,price='1300000'),{})['status'],'saved')
+        self.assertEqual(self.node.sent,sent)
         self.assertEqual(self.market.submit(self.s,retry,{}),dict(status='pending',txId=tid))
-        self.assertEqual(self.node.pool[tid].serialize(),lost[0].serialize())
-        self.assertEqual(self.market.submit(self.s,sale,dict(sample=self.sample))['txId'],tid)
+        self.assertEqual(self.node.pool[tid].serialize(),tx.serialize())
         self.node.mine()
         self.assertEqual(self.market.submit(self.s,retry,{})['status'],'confirmed')
-        self.assertEqual(self.market.snapshot(self.b)['listings'][0]['sample'],self.sample)
+        original=next(l for l in self.market.snapshot(self.b)['listings'] if l['id']==tid)
+        self.assertEqual(original['sample'],self.sample)
         self.assertFalse(self.market.snapshot(self.s)['pendingRecords'])
         self.assertEqual(self.node.sent,sent+1)
 
@@ -723,7 +826,7 @@ class MarketTests(unittest.TestCase):
             self.prepare()
 
     def test_link_and_result_terms(self):
-        link=dict(self.buy,type='list',price=self.buy['amount'],delivery='link')
+        link=self.listing(price=self.buy['amount'],delivery='link')
         with self.assertRaises(ValueError):
             self.market.submit(self.s,link,{})
         link['fingerprint']='link-v1:'+'12'*32
@@ -734,7 +837,8 @@ class MarketTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.send(self.s,'prepareResult',resultFingerprint='sha256:'+'01'*32)
         buy=dict(self.buy,delivery='result',fingerprint='sha256:'+'af'*32)
-        buy['listingId']=self.market.submit(self.s,dict(buy,type='list',price=buy['amount']),{})['txId']
+        buy['listingId']=self.market.submit(self.s,self.listing(delivery='result',fingerprint=buy['fingerprint'],
+                                                                   price=buy['amount']),{})['listingId']
         self.node.mine()
         for args in [{},{'analysis':' '},{'analysis':'test','inputFingerprint':'bad'}]:
             with self.assertRaises(ValueError):

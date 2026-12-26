@@ -213,6 +213,16 @@ body:has(> .ds) { margin: 0; background: #f6f8fc; }
   fieldset { padding: 0; border: 0; }
   fieldset label { margin: 6px 14px 0 0; display: inline-flex; align-items: center; }
   textarea { resize: vertical; min-height: 90px; }
+  .offer-picker {
+    position: relative; min-width: 0; padding: 10px 32px 10px 12px; background: white;
+    border: 1px solid #d4ddeb; border-radius: 8px; line-height: 1.6; font-weight: 400;
+  }
+  .offer-picker::after {
+    content: ""; position: absolute; right: 14px; top: calc(50% - 5px); width: 6px; height: 6px;
+    border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none;
+  }
+  .offer-picker:focus-within { outline: 2px solid #3d7cf4; outline-offset: 2px; }
+  .offer-picker select { position: absolute; inset: 0; height: 100%; opacity: 0; }
   dialog footer { justify-content: flex-end; }
   .transfer .steps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; overflow-wrap: anywhere; }
   .transfer .steps a { color: var(--brand); }

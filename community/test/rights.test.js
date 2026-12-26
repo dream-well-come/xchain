@@ -123,10 +123,10 @@ test('不调用 AI 也允许保存个人资产，阻止未获授权的新挂单�
   await assert.rejects(api.execute(bid), /未获转售许可/);
   await assert.rejects(demo.forUser(seller).execute({ actor: seller, type: 'buy', listingId: relist.id, price: relist.price }), /未获转售许可/);
   receipt.status = 'pending';
-  assert.equal((await api.execute(list)).status, 'confirmed');
+  assert.equal((await api.execute(list)).status, 'saved');
   receipt.status = 'confirmed';
   receipt.license = 'resell';
-  assert.equal((await api.execute(list)).status, 'confirmed');
+  assert.equal((await api.execute(list)).status, 'saved');
 });
 
 test('既有资产、评估草稿及切换资产时使用同一上游授权提示，普通文件可直接发布', () => {

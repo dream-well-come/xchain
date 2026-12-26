@@ -1,19 +1,19 @@
-# DataSovereign 社区 V1.1.5
+# DataSovereign 社区
 
 社区包含数据广场、需求广场、数据评估和我的交易。以设计文档 v1 为基础，信誉按最新要求逐笔以成交金额加权，仅供展示。AI 是可选增强。基础流程使用 Node.js 22.13.1 或更新版本和现代浏览器。
 
-V1.1.5 支持 [MindPack 交接、评估和错时交付](MINDPACK.md)，以及按 [community/1 规范导入外部挂单](rc2/RECORD.md)。
+RC2 普通数据挂单由卖家在链下签名。发布、修改、撤销在社区保存后立即生效，无需出块或支付挂单手续费。买家确认锁款时才将成交条款摘要随备款交易上链。支持 [MindPack 交接、评估和错时交付](MINDPACK.md)，以及按 [community/1 规范导入外部挂单](rc2/RECORD.md)。
 
 V1.1 在现有指标上增加可自选服务的生成式解读、公开来源比对和上游转售许可核对。大模型适合解释字段、提出应用场景和发现供需缺口。实际空值、价格、交易条款和公开文件指纹都有可直接检查的依据，独立于模型计算。
 
 ## 运行与测试
 
-本版变化和验证范围请见 [V1.1.5 修正项与测试报告](V1.1.5.md)。[V1.1.4 版本报告](V1.1.4.md)记录了首次接入 RC2 的变化。要核对测试币交易、签单、领取和退款，请按 [RC2 接入与复验](rc2/README.md)运行。下文的轻量演示使用模拟回执。
+本版见 [V1.1.6 修正项与测试报告](V1.1.6.md)。历史版本见 [V1.1.5 修正项与测试报告](V1.1.5.md)和 [V1.1.4 版本报告](V1.1.4.md)。要核对测试币交易、签单、领取和退款，请按 [RC2 接入与复验](rc2/README.md)运行。下文的轻量演示使用模拟回执。
 
 在项目根目录执行 `node community/demo/server.js`，打开 [本机演示](http://127.0.0.1:4173/)。首次启动采用自动匹配和基础摘录，无需下载模型。未安装向量资源时自动使用关键词。接入自定义大模型也不需要下载权重。端口被占用时可用 `PORT=4174 node community/demo/server.js` 并在浏览器里换用对应端口。
 
 - 单元和集成测试运行 `cd community && node --test`。以下验收脚本随源代码提供。
-- 在含发布标签的仓库根目录执行 `git archive --format=zip -o DataSovereign-community-V1.1.5.zip V1.1.5 README.md community` 可导出社区源码包，包含[轻量演示](QUICKSTART.md)。启动演示后，在项目根目录另开终端执行 `PORT=4173 node community/verify-connection.cjs`，按实际端口调整。完整源码包含本机模型测试脚本，菜单有测试预设，包内不含模型权重。仅在另行裁剪掉 `start-llm.sh` 和模型资源的轻量包上使用 `LITE=1`。
+- 在含发布标签的仓库根目录执行 `git archive --format=zip -o DataSovereign-community-V1.1.6.zip V1.1.6 README.md community` 可导出本版源码包。体验链下挂单请用当前工作目录的[轻量演示](QUICKSTART.md)或 RC2 入口。启动演示后，在项目根目录另开终端执行 `PORT=4173 node community/verify-connection.cjs`，按实际端口调整。完整源码包含本机模型测试脚本，菜单有测试预设，包内不含模型权重。仅在另行裁剪掉 `start-llm.sh` 和模型资源的轻量包上使用 `LITE=1`。
 - `node community/verify-connection.cjs` 模拟 HTTPS 服务检查自定义接口、密钥隔离和错误回退。`node community/verify-auto.cjs` 使用真实向量权重检查自动路由、预算与关键词保留。
 - `node community/verify-owner.cjs` 验证两个广场的归属筛选、排序、评估返回、身份切换和移动端布局。
 - `PORT=4173 node community/verify-notifications.cjs` 用独立模拟数据验证未读数、定时更新、已读记录、身份切换和窄屏布局。
@@ -39,7 +39,7 @@ V1.1 在现有指标上增加可自选服务的生成式解读、公开来源比
 - 「我的交易」按订单计数。同一笔订单多次变化只计 1 笔。卖家在「数据广场」「我的挂单」和对应的在售挂单上也能看到交易更新。进入或刷新「我的交易」时，当前列表标为已读。停留期间有新变化时，打开相应的「交易详情」可单独清除。
 - 数字不受搜索和分页影响，超过 99 显示 99+。已读记录按当前站点和身份保存在本机浏览器，禁用存储时仅在本页有效。首次使用不提醒已交付、已取消或已退款的历史订单。
 - 演示和 RC2 页面在前台自动同步。「我的交易」和「需求广场」每 5 秒检查一次，其他页面每 10 秒，有待确认记录或正在等待收款等进度时每 2.5 秒检查。隐藏、离线、编辑弹窗或提交期间暂停，切回页面和恢复联网时立即检查。请求失败保留上次记录并逐步延长间隔，最长 60 秒。
-- 挂单、需求和交易列表、只读详情及等待付款确认的窗口随快照更新。不会刷新搜索框、打断评估或自动调用模型。通过评估发布挂单并等待入块时，本页签只记挂单交易号和目标需求编号。确认后在数据广场恢复响应草稿，需本人提交。自定义宿主可提供 `service.poll()` 返回与 `read()` 相同结构的快照。未提供时随普通页面加载或手动刷新更新。
+- 挂单、需求和交易列表、只读详情及等待付款确认的窗口随快照更新。不会刷新搜索框、打断评估或自动调用模型。从需求进入评估并发布普通挂单后，可直接核对响应草稿，仍需本人提交。自定义宿主可提供 `service.poll()` 返回与 `read()` 相同结构的快照。未提供时随普通页面加载或手动刷新更新。
 
 ## 发布样例与交付
 
@@ -53,13 +53,13 @@ V1.1 在现有指标上增加可自选服务的生成式解读、公开来源比
 
 买家文件在下单时只保存于本机，下单请求携带指纹。买家主动发送后，卖家在锁款前即可读取明文，取消订单也无法撤回。社区不会自动执行文件。请求文字与输入、结果指纹会交给链下宿主，社区只向订单双方展示。卖家若选择公开原件样本，所有人均可查看，请注意与结果交付的保密要求是否相符。
 
-### 修改已发布的挂单
+### 修改或撤销挂单
 
-在数据广场或需求广场筛选自己的记录，点击发布时间旁的「修改挂单」或「修改需求」。仅发布者可以修改仍有效的记录。直接下单、提交响应后，关联数据挂单即锁定。需求收到首条响应后也锁定。只查看、评估或打开确认框不会锁定。订单取消、失败或退款不解除编辑限制。
+在数据广场或需求广场筛选自己的记录，点击「修改挂单」「撤销挂单」或「修改需求」。仅发布者可以操作仍有效的记录。数据挂单一旦用于响应或产生订单，就不能修改或撤销。需求收到首条响应后也锁定。只查看、评估或打开确认框不会锁定。订单取消、失败或退款不解除编辑限制。
 
 数据挂单可修改公开标题、摘要、标签、价格、计价方式、授权、交付方式、来源证据和公开抽样。指纹、数据类型、原资产及首次发布时间保持不变。保留样本不需要本机原件，改变比例需从本机原件重新抽取。需求可修改标题、说明、标签、预算、含费上限、授权要求、接受的交付方式和截止时间。
 
-编辑、响应或下单时发现记录已变更，请重新打开卡片核对。即使价格相同，旧版确认表单也不能继续成交。演示版保留挂单编号与已付推广期限。RC2 上传新版登记，产生一笔登记手续费，旧版从提交后冻结，确认前不接受交易。详见 [RC2 说明](rc2/README.md)。
+编辑、响应或下单时发现记录已变更，请重新打开卡片核对。即使价格相同，旧版确认表单也不能继续成交。演示版保留挂单编号与已付推广期限。RC2 用新的签名挂单编号替换旧版。撤销后挂单和样本下架，原资产及已有链上记录保留。详见 [RC2 说明](rc2/README.md)。
 
 ### 原件直传试用步骤
 
@@ -69,7 +69,7 @@ V1.1 在现有指标上增加可自选服务的生成式解读、公开来源比
 4. 买家创建订单，在「我的交易」点「接收数据」和「开始接收」。卖家刷新「我的交易」，核对同一笔订单，点「发送数据」和「连接并发送」。系统按订单自动配对。两端保持页面打开，等待解密、验指纹和签收。买家点「保存到本机」，之后可在原接收浏览器用「下载数据」再下载。
 5. 未锁款时买家可取消，卖家可通过传输窗口拒绝订单。中断后双方在同一订单重新连接，密文未变化时从已保存的完整块续传。卖家副本缺失可重新关联相同原件、整包 ZIP 或原文件组及文件夹。重新加密会更换密文，需要从头传输。已验证文件的签收请求失败时，原买家设备可重新尝试签收。已拿到的明文无法收回。
 
-RC2 在买家验包并主动确认后才锁款。锁款高度加 6 至加 36 块可领取，超时未领取时从加 37 块起可申请退回本金，手续费不退。有效领取后货款已结清，买家仍需核验并签收。若密文打不开、链接失效或内容不符，结清后无法自动退款。交易撤块、状态不明或出现换钥提醒时先核对交易详情及原账户权限，避免重复操作。
+RC2 在买家验包并主动确认后备款和锁款。若提示备款待确认，等确认后在原订单点「继续锁款」。备款本身不代表锁款，取消订单不退已付备款费。锁款高度加 6 至加 36 块可领取，超时未领取时从加 37 块起可申请退回本金，手续费不退。有效领取后货款已结清，买家仍需核验并签收。若密文打不开、链接失效或内容不符，结清后无法自动退款。交易撤块、状态不明或出现换钥提醒时先核对交易详情及原账户权限，避免重复操作。
 
 ### 从原件抽样展示
 
@@ -124,7 +124,7 @@ RC2 在买家验包并主动确认后才锁款。锁款高度加 6 至加 36 块
 - 「更多标签」支持中文字面、全拼、简拼、英文和 A–Z / # 首字母筛选。例「华东」可输入 `huadong` 或 `hd`。本机按需加载 [拼音字典](src/pinyin-data.js)，部分多音字和生僻字需用原文查找。确认筛选后，最近 8 个标签按身份存入本机浏览器。清除网站数据即可清除记录。禁用本地存储时仍可筛选。
 - 发布数据和需求时可手动创建标签，或点「推荐标签」从两广场的有效标签中选取。每条最多 8 个，每个限 20 字。用逗号或顿号分隔，按 Unicode NFKC、空白、大小写和[少量已知别名](src/tag-names.js)去重，保留首次填写的名称。编辑挂单标签不覆盖原资产。
 - 选择广场的本地模型后可使用「语义搜索」「语义关联」和发布时的「查找近义标签」。近义建议针对输入框的最后一个标签，点击候选才替换。模型只补充建议。全量文字与拼音筛选不依赖模型。单次标签推理最多选 64 个候选，优先直接命中、相关文字和高频标签，最多推荐 5 个，可能遗漏低频近义词。
-- 标签面板每页 36 个，广场卡片每页 24 条。分页控制浏览器渲染量，当前宿主仍提供完整快照，索引在本机计算。搜索、热度、最近使用和推荐不写链。需求标签随需求留在社区，公开挂单标签随经用户确认的 `record.tags` 交给协议适配器。
+- 标签面板每页 36 个，广场卡片每页 24 条。分页控制浏览器渲染量，当前宿主仍提供完整快照，索引在本机计算。搜索、热度、最近使用和推荐不写链。需求与普通挂单标签留在社区，RC2 卖家签名覆盖挂单的 `record.tags`。
 
 ## 数据评估
 
@@ -202,7 +202,7 @@ bash community/start-llm.sh
 ### 大模型处理范围
 
 1. 卖家选择质量、市场价值、需求匹配或摘要时，本机程序读取支持的文件。表格逐行统计记录数、所有通过隐私规则的列名、类型与空值数。明确标为月份的列如采用 `YYYY-MM` 或 `YYYY/MM` 格式，还会按年统计不同月份数。默认不发送单元格。勾选「另将表格内容逐行发送给模型」后，按序发送非敏感列的脱敏标量，跳过嵌套对象。切换模型或文件后须重新选择。纯文本经规则遮盖后分段处理全文。资料超过 1,800 个 UTF-16 码元时，让模型逐段独立提取要点，按原序每六段归并一组，分层汇总后按所选维度生成最终解读。长文归纳可能遗漏细节。模型根据上述材料和说明提出质量检查方法、业务用途或生成摘要，按勾选项输出。实测统计独立展示。
-2. 可展开「查看可附入的卖家自评」，核对后点「附入数据说明」，编辑并确认发布。买家只能看到确认公开的内容。自评可被编辑，未签名，无法证明原件与描述一致。规则遮盖可能遗漏隐私，请人工复核。文件、路径、读取链接、私下填写的匹配需求和完整报告不自动提交社区。交付时密文经 WebRTC 单独传递。
+2. 可展开「查看可附入的卖家自评」，核对后点「附入数据说明」，编辑并确认发布。买家只能看到确认公开的内容。自评可被编辑，模型没有提供独立证明。卖家签名也无法证明原件与描述一致。规则遮盖可能遗漏隐私，请人工复核。文件、路径、读取链接、私下填写的匹配需求和完整报告不自动提交社区。交付时密文经 WebRTC 单独传递。
 3. 买家可在「评估和匹配」指定需求或手写条件。自动匹配优先对照本人的开放需求，关闭模型时也生效。需求与卖家自评分开推理，模型复核最多 3 条候选，给出匹配等级、理由和需要核实的问题。双广场也可选择大模型，先执行金额条件，再按关键词选出最多 5 条复核，保留其他关键词结果。零命中时只补入模型判为符合或部分符合的候选。候选数量有限，可能漏掉相关数据。
 4. 模型可能误解字段、编造结论或受资料中的指令影响。页面只展示通过格式校验的文字，超时或失败保留常规结果。模型不能改变实测值、金额条件、许可和交易操作。关闭大模型可继续用向量检索，也可全部关闭。
 
@@ -268,13 +268,13 @@ await mountCommunity(document.querySelector('#community'), service, { ai: false 
 
 | 接口 | 宿主提供的能力 |
 | --- | --- |
-| `snapshot()` | 登录模块给出当前稳定 DID，数据模块给出可发布的公开元数据，链与协议适配器给出已验证、同一网络的公开记录及当前交易状态。字段见下表。 |
+| `snapshot()` | 登录模块给出当前稳定 DID，数据模块给出可发布的公开元数据，宿主提供已核验的挂单、同一网络的公开记录及当前交易状态。字段见下表。 |
 | 可选 `saveAsset(metadata)` | 数据模块按 owner 和 fingerprint 原子保存白名单元数据，下一次快照须可见。接口存在时 `read().canSaveAsset` 为真。未接入时仍可评估新文件、交易已有资产。 |
 | 可选挂载参数 `transfer(context)` | 直传与下载入口，参考 [transferDialog(context, host)](src/transfer-dialog.js)。宿主提供 `iceServers(signal)`、`exchange({actor,tradeId,message},signal)` 和 `advance({actor,tradeId,action,...fields},signal)`。输入签收用 `inputReceived` 和 `inputFingerprint`，结果确认用 `prepareResult` 和 `resultFingerprint`，均由卖家操作。后续演示走 `lock/release/accept`，RC2 走 `custodyKey/seal/verify/lock/open/accept`，另有取消、退款、`refundTicket` 和 `reportIssue`。 |
 | 可选挂载参数 `saveLocalFile(file, fingerprint, did)` | 用户确认发布新文件后，在元数据登记之前调用。宿主在本机按身份和指纹幂等保存原件并核对字节，失败抛错中止。File 不经过社区 HTTP 或协议接口。 |
 | `board.read()`、`board.post(post)` | 链下需求与报价。服务端可用 `createBoard(new DatabaseSync('community.db'))`，分别从 `src/board.js` 与 `node:sqlite` 导入。远程接入时在可信端重验需求、报价和身份。 |
-| 可选 `canEditListing: true`、`board.editDemand(post)` | 宿主支持替换旧挂单后才启用数据编辑。需求编辑通过独立的社区写入接口启用。宿主须对编辑、响应及下单的重新核验和写入实行串行或原子保护。 |
-| `submit(record, context)` | 接受经过校验的业务意图。由宿主按实际开放协议构造交易、展示最终收款人和费用，交钱包签名及广播。私钥、文件、存储地址、分析请求均不得写入链上记录。 |
+| 可选 `canEditListing: true`、`board.editDemand(post)` | 宿主支持替换旧挂单后才启用数据编辑。支持链下发布和撤销时，快照设置 `chain.offchainListings: true`，无链时用顶层 `offchainListings`。需求编辑使用独立的社区接口。修改、撤销、响应和下单须串行或原子核验并写入。 |
+| `submit(record, context)` | 接受经过校验的业务意图。RC2 普通挂单由宿主请求卖家签名并在社区保存。涉及付款时，宿主按协议构造交易、展示最终收款人和费用，交钱包签名及广播。私钥、文件、存储地址、分析请求均不得写入链上记录。 |
 | `deliver({ tradeId, txId, listingId, seller, buyer, delivery })` | 宿主核验已确认成交并按交易编号幂等执行私密交付。支持钥匙或分析结果，分析可由卖家自行完成。实际成功后返回 `{ status: 'delivered' }` 并在快照更新 `delivered`。未接入时不展示交付按钮。 |
 | 可选 `readSummarySource(fingerprint)` | 从当前用户的本机数据模块获取可摘录的文本或 Promise。仅当用户对非链接资产点击生成且素材框为空时调用。不提供时可直接粘贴文本。 |
 | 可选 `matcher(items, query)` | 提供后可选「宿主匹配」，返回排序后的 ID 数组或 Promise。候选仅含预算范围内的公开标题、摘要、标签、金额和编号。 |
@@ -288,12 +288,12 @@ await mountCommunity(document.querySelector('#community'), service, { ai: false 
 | --- | --- |
 | `did`、`identities[]` | 当前 DID 与公开身份 `{ did, name, ownerDid? }`。换钥匙保持身份，AI 子身份单独计分。 |
 | `assets[]` | `{ owner, fingerprint, title, summary?, tags?: string[], level? }`。仅提供可公开字段，`level` 为 `raw` 或 `processed`。缺少预制摘要时直接手写。 |
-| `listings[]` | 资产公开元数据去掉 owner，加 `id, seller, price, license, mode, delivery, evidence?, sample?, active?, publishedAt?, revision?`。RC2 以交易号标识不可变版本。演示版使用同一编号，修改时递增 revision。未提供版本视为 0。 |
+| `listings[]` | 资产公开元数据去掉 owner，加 `id, seller, price, license, mode, delivery, evidence?, sample?, active?, publishedAt?, revision?`。RC2 链下挂单带 `offchain: true`，每版用签名正文摘要标识。外部导入及历史链上挂单沿用原交易号。演示版使用同一编号，修改时递增 revision。未提供版本视为 0。 |
 | `demands[]` | 需求编号、买方、首次发布时间、当前版本 `revision?` 及发布需求的公开字段。 |
 | `trades[]` | `id, listingId, buyer, seller, amount, status, txId?, height?, index?, delivered, demandId?`。保留成交时的 `fingerprint, license, delivery, mode`。确认成交须有交易编号、区块高度和块内位置。仅买家签收后置 `delivered: true`。 |
 | 结果订单与账户提示 | 只向双方提供 `analysis, inputFingerprint?, inputReceived?, resultFingerprint?`。输入签收与最终签收分开。换钥或账户找回提示用 `accountNotice?`。 |
-| RC2 的 `chain` 与订单 | `chain` 含 `height, minimum, maximum, lockFee, settleFee, fundingFee, commission, isolated?, identityStatus, identityNotice`。订单记录 `network: 'xctest2'`、费用、`sellerNet`、锁款与结算凭证及 `settlement`。领取确认用 `claimed`，退款确认用 `refunded`。详见 [交易判定](src/trade.js)。 |
-| `pendingRecords[]` | 本人未决的挂单、声明、评价或回复，每条含 `txId, type, status`。待确认 `pending` 只提示，状态不明 `unknown` 或撤块 `detached` 可尝试重播原记录。 |
+| RC2 的 `chain` 与订单 | `chain` 含 `height, minimum, maximum, lockFee, settleFee, fundingFee, commission, isolated?, identityStatus, identityNotice, offchainListings?`。订单记录 `network: 'xctest2'`、费用、`sellerNet`、锁款与结算凭证及 `settlement`。双方可查看新订单的成交条款摘要 `termsHash` 和存证备款交易号 `termsTxId`。已备款但未提交锁款的订单仍为 `ordered`，附带 `fundingPending: true`。领取确认用 `claimed`，退款确认用 `refunded`。详见 [交易判定](src/trade.js)。 |
+| `pendingRecords[]` | 本人未决的历史链上挂单、声明、评价或回复，每条含 `txId, type, status`。待确认 `pending` 只提示，状态不明 `unknown` 或撤块 `detached` 可尝试重播原记录。 |
 | `reviews[]`、`statements[]` | 仅已确认的 `{ id, tradeId, author, score, text, reply? }` 和 `{ id, fingerprint, author, text }`。评分 1–5 星。原主人以自己的 DID 声明，平台不裁定归属。 |
 
 ### 操作与回执
@@ -303,9 +303,10 @@ await mountCommunity(document.querySelector('#community'), service, { ai: false 
 | type | 其他输入 | 去向 |
 | --- | --- | --- |
 | `asset` | `fingerprint, title, tags?, level, summary` | 保存到宿主数据模块，不广播。指纹为 `sha256:`、`dataset-v1:`、`stream-v1:` 或 `link-v1:` 加 64 个小写十六进制字符，名称最多 80 字，最多 8 个标签，每个最多 20 字，摘要最多 500 字。相同身份和指纹不覆盖原资产，发布失败可重试，摘要可在每次挂单时另行确认。 |
-| `list` | `fingerprint, title?, summary, price, license, mode, delivery, evidence?, listingTags?, sample?, importTxId?` | 挂单标题省略时继承资产名，可独立填写 1 到 80 字。只在 [RC2 导入已确认挂单](rc2/RECORD.md)时使用 `importTxId`。`sample` 包含 `rate, unit, count, total, text`。正文交给社区库，`context.sample` 用正文摘要 `hash` 代替 `text`，仅供链下挂单索引使用。省略 `listingTags` 时继承资产标签，传空数组清空本次标签。授权为 `use / train / resell`，默认下载使用。交易方式为 `bundle / perUse`，RC2 只支持 `bundle`。链接资产仅可选 `link` 且禁止抽样，其他资产可选 `key / result`。 |
+| `list` | `fingerprint, title?, summary, price, license, mode, delivery, evidence?, listingTags?, sample?, importTxId?` | 挂单标题省略时继承资产名，可独立填写 1 到 80 字。只在 [RC2 导入已确认挂单](rc2/RECORD.md)时使用 `importTxId`。`sample` 包含 `rate, unit, count, total, text`。正文交给社区库，`context.sample` 用正文摘要 `hash` 代替 `text`。RC2 普通挂单的签名覆盖这份样本信息，样本原文始终留在社区库。省略 `listingTags` 时继承资产标签，传空数组清空本次标签。授权为 `use / train / resell`，默认下载使用。交易方式为 `bundle / perUse`，RC2 只支持 `bundle`。链接资产仅可选 `link` 且禁止抽样，其他资产可选 `key / result`。 |
 | `demand` | `title, summary, budget, expiresAt, deliveries[], tags?, license?, maxTotal?` | 需求保存在社区。截止时间为 Unix 毫秒，至少接受一种交付方式。用途可选 `use / train / resell`，含费上限可留空。 |
-| `editListing` | `listingId, listingRevision, title` 和 `list` 字段 | 提交 `type: 'list'` 与 `replaces` 旧编号。省略 sample 保留现有样本，传 null 关闭展示。 |
+| `editListing` | `listingId, listingRevision?, title` 和 `list` 字段（不含 `importTxId`） | 提交 `type: 'list'` 与 `replaces` 旧编号。省略 sample 保留现有样本，传 null 关闭展示。 |
+| `withdraw` | `listingId, listingRevision?` | 仅卖家可撤销有效且没有响应和交易记录的数据挂单。 |
 | `editDemand` | `demandId, demandRevision` 和 `demand` 字段 | 复核版本、截止时间及响应，成功后递增版本号。 |
 | `offer` | `demandId, listingId, price, demandRevision?, listingRevision?` | 社区记录卖方已有挂单的引用，复核需求条件并防重。 |
 | `buy` | `listingId, price, listingRevision?, demandId?, demandRevision?, analysis?, inputFingerprint?` | 结果订单必填分析请求，最多 500 字。直传结果订单可附一个输入文件，浏览器将 `buyerFile` 存于本机，请求只带其 `sha256:` 指纹。 |
@@ -316,6 +317,6 @@ await mountCommunity(document.querySelector('#community'), service, { ai: false 
 
 `submit` 的 `record` 只含协议所需的业务意图。`context` 中的 `demandId` 由宿主在链下关联，`analysis` 和 `inputFingerprint` 仅供链下订单处理，不能序列化进公开记录。代付、分账、代理限额与再签、钥匙及结果交付均交给相应模块。
 
-响应和下单提交打开确认窗口时的版本，只有版本 0 可省略。需求、报价及演示挂单修改返回 `{ status: 'saved' }`。新建本地直传订单返回 `{status:'ordered',orderId,txId?}`。浏览器用稳定的订单号保存买家输入文件，缺少编号或存储失败时须在发送前重选同一文件。宿主提交成功时返回 `{ status, txId? }`，状态可为 `approvalRequired`、`pending`、`confirmed`，确认须带交易编号。拒签或失败时抛出可展示的错误。页面重新读取快照，确认成交和买家签收分别判断。宿主应回填在途及失败状态，交易失败用 `failed`，刷新或切换页面可查看更新。
+响应和下单提交打开确认窗口时的版本，只有版本 0 可省略。需求和报价返回 `{ status: 'saved' }`。普通挂单发布或修改返回 `{ status: 'saved', listingId }`，撤销返回 `{ status: 'withdrawn', listingId }`。导入或复用已有的有效链上挂单时返回 `{ status: 'confirmed', txId }`。新建本地直传订单返回 `{status:'ordered',orderId,txId?}`。浏览器用稳定的订单号保存买家输入文件，缺少编号或存储失败时须在发送前重选同一文件。链上提交返回 `{ status, txId? }`，状态可为 `approvalRequired`、`pending`、`confirmed`，确认须带交易编号。拒签或失败时抛出可展示的错误。页面重新读取快照，确认成交和买家签收分别判断。宿主应回填在途及失败状态，交易失败用 `failed`，刷新或切换页面可查看更新。
 
 示例约定一条需求只接受一笔交易。已有在途或成交记录时不再响应，取消、失败或已退款后在有效期内可再次接受有效报价。状态不明、撤块或等待退款时仍占用原需求。社区拦截同一实例的并发重复提交，SQLite 约束同一挂单不能重复响应同一需求。跨设备并发及广播后尚未入块期间，宿主还需原子核验需求占用、每方每笔评价、每条评价的一次回复，避免重放。私链联调用的交易格式和合约仅供实验，正式开放协议、认证会话和真实资金结算仍需接入。

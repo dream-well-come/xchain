@@ -12,7 +12,8 @@ from xchain.protocol.audit import payment_quote
 from xchain.transaction import MAX_MONEY
 from custody import verified_key
 from cloud import exchange as cloud_exchange
-from terms import MarketError, Policy, canonical, check_terms, commitment, conditions, hashes, identity_state, require
+import listings as signed_listings
+from terms import MarketError, Policy, canonical, check_funding, check_terms, commitment, conditions, hashes, identity_state, require
 
 
 PRIVATE_RESULT = ('analysis','inputFingerprint','inputReceived','resultFingerprint')
@@ -32,8 +33,8 @@ def _file_hash(value):
     return isinstance(value,str) and re.fullmatch('sha256:[0-9a-f]{64}',value)
 
 
-def _import_fields(record, sample):
-    # 仅允许社区 prepare 生成的新挂单。外部 DATA 不可冒充编辑、评价、回复等记录。
+def _listing_fields(record, sample):
+    # 仅允许社区 prepare 生成的公开字段。外部 DATA 不可冒充编辑、评价、回复等记录。
     fields = {'type','seller','fingerprint','title','summary','level','tags','price','license','mode','delivery'}
     def text(value, limit):
         return isinstance(value,str) and value.strip() and len(value.encode('utf-16-le')) <= 2*limit
@@ -46,7 +47,7 @@ def _import_fields(record, sample):
             and ('evidence' not in record or text(record['evidence'],500))
             and isinstance(record['tags'],list) and len(record['tags'])<=8
             and all(text(tag,20) and not re.search('[,、]',tag) for tag in record['tags']),
-            '仅支持导入符合 community/1 规范的新挂单')
+            '挂单公开字段不符合 community/1 规范')
     if sample is not None:
         require(isinstance(sample,dict) and set(sample)=={'rate','unit','count','total','hash'}, '样本字段无效')
         rate,total,count=sample['rate'],sample['total'],sample['count']
@@ -68,6 +69,12 @@ class Wallet:
     refund_key: bytes | None = None  # 签退方公钥哈希，默认本人
     refund_account: object = None  # 退款目的地，默认本人
     old_signers: tuple = ()  # 原单签字权限由受信钱包提供
+    supports_data: bool = False  # 支持 fund(amount,'lock',note) 在备款末尾写入摘要
+
+    def order_fee(self, policy, separate):
+        if type(self.funding_fee) is not int or self.funding_fee<0:
+            return None
+        return self.funding_fee + (policy.fee if separate else 0)
 
     def route(self):
         destination = self.refund_account or self.account
@@ -124,6 +131,9 @@ class Market:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS records(
               ref TEXT PRIMARY KEY, author TEXT, body BLOB, sample TEXT, published INTEGER);
+            CREATE TABLE IF NOT EXISTS signed_listings(
+              id TEXT PRIMARY KEY, ref TEXT, body BLOB, pubkey BLOB, signature BLOB, replaces TEXT UNIQUE);
+            CREATE INDEX IF NOT EXISTS listing_request ON signed_listings(ref);
             CREATE TABLE IF NOT EXISTS order_funding(
               id TEXT PRIMARY KEY, txid TEXT NOT NULL, vout INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS cloud_orders(
@@ -162,6 +172,19 @@ class Market:
                      secretExposed=bool(history or row['opened'] or row['issue']),
                      permissions=_permissions(order),fundingFee=order.get('fundingFee','0'))
         lock = self.chain.status(oid)
+        if order.get('anchor') and row['signature']:
+            trade['termsHash']=commitment('order',_signed(order)).hex()
+            saved=self.db.execute('SELECT txid FROM order_funding WHERE id=?',(oid,)).fetchone()
+            if saved and not lock and not row['cancelled']:
+                trade['fundingPending']=True
+            if lock and lock['status']=='confirmed':
+                trade['termsTxId']=self.chain.tx(lock['txId']).inputs[0].txid
+            elif order.get('separateFunding'):
+                source=self.chain.status('anchor/'+oid)
+                if source:
+                    trade['termsTxId']=source['txId']
+            elif saved:
+                trade['termsTxId']=saved[0]
         if not lock or (row['cancelled'] and lock['status'] not in ('confirmed','pending')):
             return trade
         txid = lock['txId']
@@ -210,7 +233,7 @@ class Market:
         try:
             check_terms(self.chain,_signed(order),row['signature'],None,historical=True)
             return True
-        except MarketError:
+        except (ValueError,KeyError,TypeError):
             return False
 
     def _owner(self, did):
@@ -295,15 +318,24 @@ class Market:
             elif valid and r['type']=='reply' and r['reviewId'] in reviews:
                 if entry[1].parent == Reference(r['reviewId'],1):
                     reviews[r['reviewId']]['reply']=r['text']
+        accounts={k:w.account.keys[0] for k,w in self.wallets.items() if states[k][0]=='active'}
+        signed_listings.merge(self.db,listings,accounts,blocked,self._owner)
+        # 挂单库损坏不应阻断原锁退款或已结清订单的交付。原快照只用于查单。
+        for t in trades:
+            if (t.get('lockTxId') and t['listingId'] not in listings and t.get('listingSignature')
+                    and did in (t['seller'],t['buyer'])):
+                signed_listings.restore(listings,t)
+        fee=wallet.order_fee(self.policy,not wallet.supports_data)
         return dict(did=did, identities=[dict(did=k,name=w.name,ownerDid=w.owner_did,status=states[k][0]) for k,w in self.wallets.items()],
-                    listings=list(reversed(listings.values())), statements=statements[::-1], reviews=list(reviews.values())[::-1],
-                    trades=trades,pendingRecords=pending,chain=dict(height=self.chain.height,**self.policy.quote(),
+                    listings=sorted(reversed(listings.values()),key=lambda l:l['publishedAt'],reverse=True),
+                    statements=statements[::-1], reviews=list(reviews.values())[::-1],
+                    trades=trades,pendingRecords=pending,chain=dict(height=self.chain.height,offchainListings=True,**self.policy.quote(),
                         identityStatus=user_state[0],identityNotice=user_state[1],
-                        fundingFee=None if wallet.funding_fee is None else str(wallet.funding_fee)))
+                        fundingFee=None if fee is None else str(fee)))
 
     def import_record(self, did, txid, record, context):
         require(isinstance(txid,str) and re.fullmatch('[0-9a-f]{64}',txid), '外部交易编号无效')
-        _import_fields(record,context.get('sample'))
+        _listing_fields(record,context.get('sample'))
         return self._submit(did,record,context,txid)
 
     def submit(self, did, record, context):
@@ -315,7 +347,13 @@ class Market:
         state=self.snapshot(did,blocked=blocked)
         w=self._wallet(did)
         kind=record['type']
-        if kind=='retryRecord':
+        if kind=='withdraw':
+            require(set(record)=={'type','seller','listingId'} and record['seller']==did
+                    and isinstance(record['listingId'],str) and re.fullmatch('[0-9a-f]{64}',record['listingId']),
+                    '只能撤销本人挂单')
+            return signed_listings.save(self.db,w.signer,state,record,None,'withdraw/'+record['listingId'])
+        retry=kind=='retryRecord'
+        if retry:
             row=self.db.execute('SELECT body,sample FROM records JOIN rc_sent USING(ref) '
                                 'WHERE author=? AND id=?',(did,record.get('txId'))).fetchone()
             require(row,'未找到本人的发布记录')
@@ -358,6 +396,14 @@ class Market:
             ref = kind+'/'+did+'/'+(record.get('tradeId') or record['reviewId'])
         sample=canonical(context['sample']).decode() if kind=='list' and context.get('sample') else None
         prior=self.chain.status(ref)
+        if kind=='list' and not import_id and not prior:
+            require(not retry,'缺少原签名交易，请核对原发布记录')
+            fields=record.copy()
+            if 'replaces' in fields:
+                target=fields.pop('replaces')
+                require(isinstance(target,str) and re.fullmatch('[0-9a-f]{64}',target),'挂单版本无效')
+            _listing_fields(fields,context.get('sample'))
+            return signed_listings.save(self.db,w.signer,state,record,context.get('sample'),ref)
         credential=self.chain.index.identities[did].credential
         note=Record.data(body,parent)
         if import_id:
@@ -365,6 +411,8 @@ class Market:
             require(self.chain.accepted_record(import_id)==(did,note),
                     '未找到有效链上已确认且作者、挂单正文一致的 DATA')
             require(not prior or prior['txId']==import_id, '同一挂单已关联其他交易')
+            require(not self.db.execute('SELECT 1 FROM signed_listings WHERE ref=?',(ref,)).fetchone(),
+                    '相同内容已有社区签名记录，请核对原挂单')
             require(self.chain.client.call('getbestblockhash')==self.chain.tip, '链尖已变化，请重新核对')
         if prior:
             existing=self.db.execute('SELECT body,sample FROM records WHERE ref=?',(ref,)).fetchone()
@@ -373,7 +421,8 @@ class Market:
             if kind=='list' and prior['status']=='confirmed':
                 require(any(l['id']==prior['txId'] and l['active'] for l in state['listings']),
                         '原挂单已被修改，请刷新后核对最新挂单')
-            if import_id:
+            if kind=='list' and not retry:
+                require(prior['status']=='confirmed', '原链上挂单尚未确认或已撤块，请核对原交易')
                 return self._receipt(prior)
             return self._receipt(self.chain.retry_data(ref,credential,note))
         published=int(time.time()*1000)
@@ -383,13 +432,6 @@ class Market:
                 self.db.execute('INSERT OR REPLACE INTO records VALUES (?,?,?,?,?)',
                                 (ref,did,body,sample,published))
             return dict(status='confirmed',txId=import_id)
-        if kind=='list' and 'replaces' in record:
-            old=next((l for l in state['listings'] if l['id']==record['replaces'] and l['active']),None)
-            require(old and old['seller']==did and old['fingerprint']==record['fingerprint'],
-                    '只能修改本人仍有效的同一数据挂单，请刷新后重试')
-            require(not any(t.get('listingId')==old['id'] for t in state['trades']),
-                    '已有交易记录的挂单不能修改')
-            published=old['publishedAt']
         require(not self.db.execute('SELECT 1 FROM rc_sent WHERE parent=? AND vout=?',
                                     (credential.txid,credential.vout)).fetchone(),
                 '当前身份已有待确认发布，请先核对或重试原记录')
@@ -418,19 +460,24 @@ class Market:
                 continue
             require(not demand or t.get('demandId')!=demand, '需求已有进行中的订单')
             require(t['status']=='confirmed' or t.get('listingId')!=record['listingId'], '同一挂单已有订单，请查看我的交易')
-        listing=next(json.loads(r['body']) for r in self.db.execute('SELECT * FROM records')
+        local=self.db.execute('SELECT body,signature FROM signed_listings WHERE id=?',(record['listingId'],)).fetchone()
+        listing=json.loads(local['body']) if local else next(json.loads(r['body']) for r in self.db.execute('SELECT * FROM records')
                      if (self.chain.status(r['ref']) or {}).get('txId')==record['listingId'])
         oid=uuid4().hex
         p=self.policy
-        _budget(price,p,buyer.funding_fee,context.get('maxTotal'))
-        order=dict(record,id=oid,network='xctest2',demandId=demand,listing=listing,
+        separate=not buyer.supports_data
+        fee=buyer.order_fee(p,separate)
+        _budget(price,p,fee,context.get('maxTotal'))
+        order=dict(record,id=oid,network='xctest2',demandId=demand,listing=listing,anchor='funding/1',separateFunding=separate,
                    sellerKey=seller.signer.pubkey.hex(),sellerLock=seller.account.lock.hex(),
                    sellerCredential=self.chain.index.identities[record['seller']].credential.txid,
                    buyerCredential=self.chain.index.identities[record['buyer']].credential.txid,
                    **buyer.route(),claimant=sha256(self.operator).hex(),
-                   fundingFee=str(buyer.funding_fee),maxTotal=context.get('maxTotal'),
+                   fundingFee=str(fee),maxTotal=context.get('maxTotal'),
                    sellerNet=str(price-p.commission),commission=str(p.commission),commissionLock=p.recipient.hex(),
                    lockFee=str(p.fee),settleFee=str(p.fee),wait=6,margin=36)
+        if local:
+            order['listingSignature']=local['signature'].hex()
         # 用占位承诺预查支付结构，不把占位值写入签单。
         try:
             conditions(dict(order,secretHash=sha256(b'quote').hex()),self.chain.height+1)
@@ -564,25 +611,55 @@ class Market:
         else:
             require(buyer.account.keys[0].hex()==order['refundKey'] and buyer.account.lock.hex()==order['refundLock'],
                     '原订单付款权限已变化')
-        _budget(int(order['amount']),self.policy,buyer.funding_fee,order.get('maxTotal'))
-        require(str(buyer.funding_fee)==order.get('fundingFee','0'), '备款费已变化，请重新下单')
+        fee=buyer.order_fee(self.policy,order.get('separateFunding'))
+        _budget(int(order['amount']),self.policy,fee,order.get('maxTotal'))
+        require(str(fee)==order.get('fundingFee','0'), '备款费已变化，请重新下单')
 
-    def _funding(self, oid, buyer, amount):
-        # 锁款签名取消或预检失败后，仍复核同一笔备款，防止重复拆币收费。
-        saved = self.db.execute('SELECT txid,vout FROM order_funding WHERE id=?',(oid,)).fetchone()
-        if saved:
-            tx = self.chain.tx(saved['txid'])
-            require(tx, '原备款尚未确认或已撤块，请核对钱包，勿重复备款')
-            return Coin.at(tx,saved['vout'])
-        if self.chain.status(oid):
-            coin = self.chain.funding(oid)
+    def _funding(self, order, buyer, amount):
+        """复用同一输入。未确认的备款不能当作锁款，也不能再次拆币。"""
+        oid=order['id']
+        note=Record.data_hash(commitment('order',order)) if order.get('anchor') else None
+        separate=order.get('separateFunding',False)
+        fee=self.policy.fee if separate else 0
+        ref='anchor/'+oid
+        anchor=self.chain.status(ref) if separate else None
+        saved=self.db.execute('SELECT txid,vout FROM order_funding WHERE id=?',(oid,)).fetchone()
+        if anchor:
+            require(anchor['status'] in ('pending','confirmed'), '原存证待核实，请核对钱包，勿重复备款')
+            txid,vout=anchor['txId'],0
+        elif saved:
+            txid,vout=saved
+        elif self.chain.status(oid):
+            coin=self.chain.funding(oid)
             require(coin, '原锁款资金待核实')
-            return coin
-        coin = buyer.fund(amount,'lock')
-        coin.require(buyer.account.lock,amount)
-        with self.db:
-            self.db.execute('INSERT INTO order_funding VALUES (?,?,?)',(oid,coin.txid,coin.vout))
-        return coin
+            txid,vout=coin.txid,coin.vout
+        else:
+            if note and not separate:
+                require(buyer.supports_data,'当前钱包不支持本单备款方式')
+                coin=buyer.fund(amount,'lock',note)
+            else:
+                coin=buyer.fund(amount+fee,'lock')
+            coin.require(buyer.account.lock,amount+fee)
+            txid,vout=coin.txid,coin.vout
+            with self.db:
+                self.db.execute('INSERT INTO order_funding VALUES (?,?,?)',(oid,txid,vout))
+            self.chain.sync()
+        tx=self.chain.tx(txid)
+        if not tx:
+            require(txid in self.chain.client.call('getrawmempool'),
+                    '原备款尚未确认或已撤块，请核对钱包，勿重复备款')
+            return dict(status='fundingPending',txId=txid)
+        if separate and not anchor:
+            # 旧钱包只会返回普通精确输入。用已计入预算的一笔本人自转附上成交摘要。
+            coin=Coin.at(tx,vout)
+            coin.require(buyer.account.lock,amount+fee)
+            self._check_offer(order)
+            require(self.chain.index.output_evidence(txid,vout)['status']=='unspent'
+                    and self.chain.client.get_output(txid,vout)==coin.prevout
+                    and self.chain.client.call('getbestblockhash')==self.chain.tip,'原备款不可用或链尖已变化')
+            signed=buyer.account.pay(coin,buyer.signer,(TxOutput(amount,buyer.account.lock),),fee,record=note)
+            return dict(status='fundingPending',txId=self.chain.submit(ref,signed))
+        return check_funding(self.chain,order,txid,vout) if note else Coin.at(tx,vout)
 
     def _lock(self, order):
         oid=order['id']
@@ -598,7 +675,7 @@ class Market:
                      rpc('getmempoolinfo')['mempoolminfee']))*COIN
             pay=conditions(order,self.chain.height+1)
             quote=payment_quote(pay,source,p.fee,relay_per_kb=int(rate),dust_per_kb=p.dust_rate,
-                                account=buyer.account,extra_fees=(buyer.funding_fee,),
+                                account=buyer.account,extra_fees=(int(order.get('fundingFee','0')),),
                                 budget=int(order['maxTotal']) if order.get('maxTotal') else None)
             require(not quote['issues'], '付款输入、手续费、最小输出或含费预算不符，已停止锁款')
             return pay
@@ -606,7 +683,9 @@ class Market:
         # 备款可能收费。先按同样的输入脚本核算三种交易，再按实际输入和最新费率复核。
         required=price+2*p.fee
         check_quote(Coin('00'*32,0,TxOutput(required,buyer.account.lock)))
-        coin=self._funding(oid,buyer,required)
+        coin=self._funding(order,buyer,required)
+        if isinstance(coin,dict):
+            return coin
         self._check_offer(order)
         check_terms(self.chain,order,self.db.execute('SELECT signature FROM orders WHERE id=?',(oid,)).fetchone()[0],
                     self.operator)
