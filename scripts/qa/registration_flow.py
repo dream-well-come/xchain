@@ -21,6 +21,7 @@ from xchain.protocol import Account
 import lite_team_trade as qa
 from merged_browser import button, check_manifest
 from registration_device import save
+from registration_entry import registration_window
 
 
 def confirmed(txid):
@@ -54,6 +55,7 @@ class Trial:
         self.hold = None
         self.sent = False
         self.registered = False
+        self.session_signed = False
         self.fee = None
         assert self.daily != self.ordinary and sha256(self.pub).hex()==self.device['account']['keys'][0]
         user.ctx.route(re.compile(r'^https?://'),self.limit)
@@ -68,14 +70,23 @@ class Trial:
                 data = req.post_data_json
                 if path=='/api/plugin/connect':
                     s = data['snapshot']
-                    assert s['status']=='unregistered' and s['did'] is None
                     assert all(s[k]==self.device[k] for k in self.device)
+                    if s['status']=='unregistered':
+                        assert s['did'] is None and s['registrationTxId']==qa.record['internal']
+                        assert 'registration' not in qa.record
+                    else:
+                        assert s['status']=='active' and s['did']==qa.record['registration']
+                        assert 'registrationTxId' not in s
                 elif path=='/api/plugin/authorize':
                     if 'digest' in data['result']:
                         assert self.allow_register and not self.registered and 'registerAttempt' in qa.record
                         self.registered=True
                     else:
                         assert set(data['result'])=={'publicKey','signature'}
+                        assert 'registration' in qa.record and not self.session_signed
+                        self.session_signed=True
+                elif path=='/api/plugin/logout':
+                    assert self.session_signed and data=={}
                 elif path=='/api/extension/v1/protocol/check':
                     assert data['action']=='connect'
                     if data['params']:
@@ -110,47 +121,53 @@ class Trial:
         assert len(tx.inputs)==1 and tx.inputs[0].txid==qa.record['internal'] and tx.inputs[0].vout==0
         assert tx.outputs==(TxOutput(100000,account.identity_lock),TxOutput(0,account.registration.script))
 
-    def connect(self):
-        u = self.user
+    def wait_prompt(self, follow):
+        u=self.user
         u.page.bring_to_front()
-        u.launcher.click()
-        u.page.locator('[data-connect-now]').click()
-        u.prompt('登录身份验证')
-        assert not u.errors and not u.did
-        end=time.monotonic()+45
+        if not follow:
+            u.launcher.click()
+            u.page.locator('[data-connect-now]').click()
+        end=time.monotonic()+540
         while time.monotonic()<end:
-            for path,code,response in u.events:
-                if path=='/api/plugin/authorize':
-                    assert code==200
-                    return response.json()
-            u.page.wait_for_timeout(200)
-        raise TimeoutError('session')
+            assert not u.errors
+            if any(p.url.startswith(qa.PREFIX+'protocol.html#') for p in u.ctx.pages):
+                return
+            status=u.page.locator('[data-plugin-panel] [role=status]')
+            if u.page.locator('[data-connect-now]:enabled').count() and not u.page.get_by_text('检查进度',exact=True).count():
+                print('Stopped',re.sub('[^一-鿿，。 ]','',status.inner_text())[:80],flush=True)
+                raise AssertionError('Registration stopped')
+            u.page.wait_for_timeout(300)
+        raise TimeoutError('Automatic continuation')
+
+    def login(self, follow):
+        u=self.user
+        self.wait_prompt(follow)
+        assert u.did==qa.record['registration'] and not self.session_signed
+        u.prompt('登录身份验证')
+        u.page.locator('[data-plugin-panel]').wait_for(state='hidden')
+        assert u.state()['did']==qa.record['registration'] and self.session_signed and not u.errors
+        expect(u.launcher.locator('[data-wallet-did]')).to_have_attribute('title',u.did)
+        print('PASS single login signature and confirmed DID displayed',flush=True)
+        u.launcher.click()
+        u.page.locator('[data-disconnect]').click()
+        u.page.locator('[data-plugin-panel]').wait_for(state='hidden')
+        u.did=None
+        assert u.state()['chain']['guest'] and not u.errors
 
     def prepare(self):
         u = self.user
-        result=self.connect()
-        assert result==dict(registrationRequired=True,address=self.daily,amount=150000)
-        guide=u.page.locator('[data-plugin-panel] [role=status]')
-        expect(guide).to_contain_text('尚未登记 DID')
-        assert guide.get_by_role('button',name='去钱包领币或登记').is_visible() and u.state()['chain']['guest']
-        print('PASS unregistered wallet sees guidance after login proof, still guest',flush=True)
-        worker=next(w for w in u.ctx.service_workers if w.url==qa.PREFIX+'protocol-unified-22.js')
-        # Use only local endpoints in this test. Verify the wallet before selecting its view.
-        assert worker.evaluate('chrome.runtime.getManifest().version')=='2.2.1'
+        page=registration_window(u)
+        print('PASS unregistered wallet opens its local registration flow without signing in',flush=True)
+        worker=next(w for w in u.ctx.service_workers if w.url==qa.PREFIX+'protocol-unified-2.2.3.js')
+        # Check the disposable wallet without changing its saved service.
+        assert worker.evaluate('chrome.runtime.getManifest().version')=='2.2.3'
         assert worker.evaluate("""async addr => {
             const {unifiedWallet,sending}=await chrome.storage.local.get(['unifiedWallet','sending'])
-            if(sending || unifiedWallet.ordinary.address!==addr) return false
-            await chrome.storage.local.set({teamRoute:'community'})
-            return true
+            return !sending && unifiedWallet.ordinary.address===addr
         }""",self.ordinary)
-        page=u.ctx.new_page()
-        page.goto(qa.PREFIX+'index.html')
-        assert page.url==qa.PREFIX+'index.html'
+        assert page.url==qa.PREFIX+'index.html#did'
         page.locator('input[name=pass]').fill(u.secret)
         button(page,'解锁').click()
-        expect(page.locator('.amount strong')).to_have_text('0.00165',timeout=45000)
-        page.get_by_text('领取测试币与登记 DID',exact=True).click(timeout=8000)
-        button(page,'检查并继续登记').click(timeout=8000)
         page.locator('form.stack .big, main [role=alert], main [role=status]').first.wait_for(timeout=55000)
         if not page.locator('form.stack .big').count():
             print('Review',re.sub('[^一-鿿，。 ]','',page.locator('main [role=alert], main [role=status]').first.inner_text())[:80])
@@ -172,13 +189,16 @@ class Trial:
         assert not u.errors and self.sent and self.hold==qa.record['internal']
         expect(page.locator('main code')).to_have_text(self.hold)
         print('PASS internal transfer submitted once',flush=True)
+        page.close()
 
-    def register(self):
+    def register(self,follow):
         self.allow_register=True
-        prompt=self.connect()['prompt']
-        assert prompt['action']=='connect'
-        self.registration(prompt['params']['registration'])
         u=self.user
+        self.wait_prompt(follow)
+        assert not u.did and not self.session_signed
+        prompts=[r.json()['prompt'] for path,code,r in u.events if path=='/api/plugin/connect' and code==200]
+        assert len(prompts)==1 and prompts[0]['action']=='connect'
+        self.registration(prompts[0]['params']['registration'])
         u.prompt('登记协议身份',point=qa.record['internal']+':0',guard='registerAttempt')
         end=time.monotonic()+80
         while time.monotonic()<end:
@@ -216,16 +236,18 @@ def main():
     print('PASS grant confirmed at height',grant['height'],flush=True)
     qa.EXTENSION=qa.EXTENSION.with_name('dist-unified')
     qa.SERVICE=qa.SITE
-    with sync_playwright() as pw:
-        if 'internal' not in qa.record:
+    with sync_playwright() as pw, qa.actor(pw,'seller') as u:
+        trial=Trial(u,grant)
+        started='internal' not in qa.record
+        if started:
             assert 'sendAttempt' not in qa.record
-            with qa.actor(pw,'seller') as u:
-                Trial(u,grant).prepare()
-        print('PASS internal confirmed at height',confirmed(qa.record['internal']),flush=True)
-        if 'registration' not in qa.record:
+            trial.prepare()
+        submitted='registration' not in qa.record
+        if submitted:
             assert 'registerAttempt' not in qa.record
-            with qa.actor(pw,'seller') as u:
-                Trial(u,grant).register()
+            trial.register(started)
+        trial.login(submitted)
+        print('PASS internal confirmed at height',confirmed(qa.record['internal']),flush=True)
         print('PASS DID confirmed at height',confirmed(qa.record['registration']),flush=True)
         path=qa.HOME/'lite-team-trade.json'
         data=dict(sellerRegistration=qa.record['registration'])

@@ -11,8 +11,8 @@ const build = teamPluginOrigin ? walletBuilds.team : walletBuilds.isolated;
 const network = teamPluginOrigin ? '团队测试链' : '本机隔离链';
 const funding = teamPluginOrigin ? 'signFunding' : 'fundOrder';
 const actions = new Set(['connect','signMessage',funding,'signLock','signRefund']);
-if (teamPluginOrigin) actions.add('openRegistration');
-const version = teamPluginOrigin ? '2.2.1' : '2.1.0';
+if (teamPluginOrigin) actions.add('openRegistration').add('registrationStatus');
+const version = teamPluginOrigin ? '2.2.3' : '2.1.0';
 const missing = '请使用 Chrome 打开此页面，加载解压后的' + network + '插件 ' + version + '，再重新连接。';
 let current, busy = false;
 
@@ -36,10 +36,14 @@ async function wallet(action, params) {
       (action === 'signMessage' && params.purpose === 'session');
     if (loginOnly && response.error?.code === 'UNAVAILABLE')
       throw Error('钱包服务暂时无法核实登录，请稍后重新连接。');
-    throw Error(response.error?.message || '插件未授权此次请求');
+    const error = Error(response.error?.message || '插件未授权此次请求');
+    error.code = response.error?.code;
+    throw error;
   }
   if (!response.result || (action === 'connect' && !params.registration && response.result.network !== 'xctest2'))
     throw Error('插件网络或返回结果不符');
+  if (action === 'connect' && !params.registration && teamPluginOrigin && response.registrationFollow === true)
+    return {...response.result, registrationFollow:true};
   return response.result;
 }
 
@@ -67,40 +71,114 @@ async function post(action,data) {
   return value;
 }
 
-async function login(status) {
-  status.textContent = '请在插件中核对网站来源并连接钱包。';
-  const snapshot = await wallet('connect',{});
-  if (teamPluginOrigin && snapshot.status === 'pending') {
-    status.textContent = '身份交易等待团队链确认。请等出块后重新连接，无需再次领币或登记。';
-    return false;
-  }
-  let next = await post('connect',{snapshot});
-  const sign = next.prompt;
-  if (sign?.action !== 'signMessage' || sign.params.purpose !== 'session') throw Error('登录请求无效');
-  status.textContent = '请在插件中确认登录签名。此操作不支付资金。';
-  next = await post('authorize',{id:sign.id,result:await wallet(sign.action,sign.params)});
-  if (next.registrationRequired === true) {
-    if (!teamPluginOrigin || snapshot.did || snapshot.status !== 'unregistered' || next.amount !== 150000 ||
-        !/^xctesttwo:[a-z0-9]{61}$/.test(next.address)) throw Error('登记准备信息不符，请重新连接');
-    status.textContent = '登录签名已通过，尚未登记 DID。打开钱包领取测试币，已有余额可以直接继续登记。';
+function isTxId(id) {
+  return typeof id === 'string' && /^[0-9a-f]{64}$/.test(id) && id !== '0'.repeat(64);
+}
+
+function sameWallet(a,b) {
+  return a.address === b.address && a.publicKey === b.publicKey && a.refundPublicKey === b.refundPublicKey;
+}
+
+async function progress(snapshot) {
+  const result = await wallet('registrationStatus',{});
+  if (result.phase === 'ready' && result.registrationTxId === undefined)
+    throw Error('登记状态已变化。请在扩展程序中重新加载 2.2.3，再刷新社区，勿重复转账。');
+  if (result.address !== snapshot.address || !['pending','active','incoming','duplicate','empty','ready'].includes(result.phase) ||
+      ((result.did != null || result.phase === 'active') && !isTxId(result.did)) ||
+      (result.phase === 'ready' && (result.did !== null || !isTxId(result.registrationTxId))))
+    throw Error('钱包或登记状态已变化，请重新连接');
+  if (result.phase === 'duplicate') throw Error('检测到多笔登记款，请先核对原交易，勿重复转账。');
+  return result;
+}
+
+async function guide(status, snapshot, stage, txId) {
+  const auto = snapshot.registrationFollow === true;
+  if (stage === 'deposit') {
+    status.textContent = '尚未登记 DID。请在钱包中核对余额和费用。';
     const open = document.createElement('button');
     open.type = 'button';
     open.className = 'soft';
-    open.textContent = '去钱包领币或登记';
+    open.textContent = '打开登记钱包';
     const note = document.createElement('small');
-    note.textContent = '登记款到账后请在这里重新连接，单独确认 DID 登记。已提交的交易请等区块确认，勿重复支付。';
-    open.onclick = async () => {
-      if (busy || open.disabled) return;
+    note.textContent = auto ? '到账后会自动打开签名窗口，请保留本页。' : '到账后请在这里重新连接。';
+    async function launch() {
       open.disabled = true;
       try {
-        const result = await wallet('openRegistration',{});
-        if (result.opened !== true) throw Error();
+        if ((await wallet('openRegistration',{})).opened !== true) throw Error();
       } catch {
-        note.textContent = '请在 Chrome 工具栏打开钱包，选择「领取测试币与登记 DID」。旧版请先备份，再升级到 2.2.1。';
+        note.textContent = '在 Chrome 工具栏打开钱包，选择「领取测试币与登记 DID」。旧版请先备份再升级。';
       } finally { open.disabled = false; }
-    };
+    }
+    open.onclick = () => { if (!busy && !open.disabled) void launch(); };
     status.append(open,note);
-    return false;
+    await launch();
+  } else {
+    status.textContent = (stage === 'identity' ? 'DID 登记等待团队链确认。' : '登记款正在到账。') +
+      '无需再次领币或登记。' + (auto ? '确认后自动继续，请保留本页。' : '确认后请重新连接。') +
+      (txId ? '交易号 ' + txId : '');
+  }
+  return auto ? {snapshot,stage,txId,until:Date.now()+600000} : false;
+}
+
+async function login(status, resume) {
+  status.textContent = '正在核对钱包身份。首次连接请在插件中确认网站来源。';
+  let snapshot = await wallet('connect',{});
+  let registrationTxId;
+  if (resume) {
+    if (!sameWallet(snapshot,resume.snapshot) || snapshot.registrationFollow !== true ||
+        (resume.did ? snapshot.status !== 'active' || snapshot.did !== resume.did :
+          snapshot.status !== 'unregistered' || snapshot.did !== null))
+      throw Error('钱包或登记记录已变化，请核对原交易，勿重复登记。');
+    if (!resume.did) registrationTxId = resume.registrationTxId;
+  } else if (teamPluginOrigin && snapshot.status === 'pending') {
+    return guide(status,snapshot,'identity',snapshot.did);
+  } else if (teamPluginOrigin && snapshot.status === 'unregistered' && snapshot.registrationFollow) {
+    // Do not request a login proof simply to direct an unfunded wallet to the faucet.
+    status.textContent = '正在查找已到账或待确认的登记款，请勿重复转账。';
+    const state = await progress(snapshot);
+    if (state.phase === 'empty') return guide(status,snapshot,'deposit');
+    if (state.phase === 'incoming') return guide(status,snapshot,'incoming');
+    if (state.phase !== 'ready') return guide(status,snapshot,'identity',state.did);
+    registrationTxId = state.registrationTxId;
+  }
+  let next;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const {registrationFollow, ...publicSnapshot} = snapshot;
+      if (registrationTxId) {
+        status.textContent = '登记款已到账，正在核对这笔交易。无需再次转账。';
+        publicSnapshot.registrationTxId = registrationTxId;
+      }
+      next = await post('connect',{snapshot:publicSnapshot});
+      break;
+    } catch (e) {
+      // This precise refusal precedes issuance of a login challenge. Never replay authorize.
+      const proposalRefused = registrationTxId && e.message === '暂时无法核对这笔 DID 登记，请在钱包中查看确认状态，勿重复转账。';
+      if (!teamPluginOrigin || attempt || (!proposalRefused && e.message !== '钱包与社区链尖不同，请重新连接')) throw e;
+      status.textContent = '正在重新核对区块和身份…';
+      const fresh = await wallet('connect',{});
+      if (!sameWallet(snapshot,fresh) || snapshot.did !== fresh.did || snapshot.status !== fresh.status)
+        throw Error('钱包身份已变化，请重新连接');
+      if (proposalRefused && fresh.height === snapshot.height && fresh.tip === snapshot.tip) throw e;
+      snapshot = fresh;
+    }
+  }
+  if (registrationTxId) {
+    if (snapshot.did !== null || snapshot.status !== 'unregistered' || next.prompt?.action !== 'connect' ||
+        !next.prompt.params?.registration) throw Error('登记请求不符，请核对原交易，勿重复转账。');
+  } else {
+    const sign = next.prompt;
+    if (sign?.action !== 'signMessage' || sign.params.purpose !== 'session') throw Error('登录请求无效');
+    status.textContent = teamPluginOrigin && snapshot.status === 'unregistered'
+      ? '当前插件使用旧版登记流程。升级到 2.2.3 可免去登记前的登录签名。'
+      : '请在插件中确认登录签名。此操作不支付资金。';
+    next = await post('authorize',{id:sign.id,result:await wallet(sign.action,sign.params)});
+  }
+  if (next.registrationRequired === true) {
+    if (!teamPluginOrigin || snapshot.did || snapshot.status !== 'unregistered' || next.amount !== 150000 ||
+        !/^xctesttwo:[a-z0-9]{61}$/.test(next.address)) throw Error('登记准备信息不符，请重新连接');
+    if (resume) throw Error('原登记款暂不可用，请核对交易记录，勿重复转账。');
+    return guide(status,snapshot,'deposit');
   }
   if (next.prompt) {
     const create = next.prompt;
@@ -111,15 +189,15 @@ async function login(status) {
     next = await post('authorize',{id:create.id,result:await wallet(create.action,create.params)});
   }
   if (next.pending === true) {
-    if (!teamPluginOrigin || !/^[0-9a-f]{64}$/.test(next.txId)) throw Error('登记状态待核实，请勿重复签名');
-    status.textContent = 'DID 登记已提交，等待团队链出块。确认后请重新连接，无需重复登记。登记交易号 ' + next.txId;
-    return false;
+    if (!teamPluginOrigin || !isTxId(next.txId)) throw Error('登记状态待核实，请勿重复签名');
+    return guide(status,snapshot,'identity',next.txId);
   }
   // The server has already issued its session cookie. Revoke it even if
   // the final wallet check throws, e.g. when the team node is syncing.
   try {
     const connected = await wallet('connect',{});
-    if (!next.did || next.did !== connected.did || snapshot.address !== connected.address)
+    if (!next.did || next.did !== connected.did || (snapshot.did && snapshot.did !== next.did) ||
+        !sameWallet(snapshot,connected))
       throw Error('钱包身份已变化，请重新连接');
     return true;
   } catch (err) {
@@ -138,10 +216,10 @@ export function showWallet(preserveDraft) {
   const label = guest ? '连接钱包' : '我的钱包';
   modal.innerHTML = '<form method="dialog"><div class="row"><h2 id="plugin-title">'+label+
     '</h2><button type="submit" class="outline" aria-label="关闭">关闭</button></div>'+
-    '<small>xChain Wallet '+version+' · '+network+'</small>' +
+    '<small>'+network+' · xChain Wallet '+version+' 下载版</small>' +
     (guest ? '<p>使用 Chrome 插件授权 DID。私钥和口令留在插件中，每笔交易由你单独确认。</p>'+
       (teamPluginOrigin
-        ? '<p>首次使用可以直接领取团队测试币，无需人工分配。登记 DID 需要 0.0015 测试币及转账手续费。已有 DID 只需签名登录。</p>'
+        ? '<p>已有 DID 可直接签名登录。首次使用会自动检查登记款，仅在余额不足时提示领币。登记需 0.0015 测试币，准备登记款另收转账手续费。</p>'
         : '<p>首次登记可领取 1 测试币。隔离链重启后，身份、订单和余额会清空。</p>')+
       '<details><summary>安装插件</summary><p>下载并解压插件。在 Chrome 的扩展程序管理页开启开发者模式，选择「加载已解压的扩展程序」，选中含 manifest.json 的目录。</p>'+
       (teamPluginOrigin ? '<p>已有旧版请先下载加密备份，保留原资料。官方 Team 独立版不支持网页授权。</p>' : '')+'<p>插件 ID<br><code>'+build.id+'</code></p><p>SHA-256<br><code>'+build.sha256+'</code></p></details>' :
@@ -177,14 +255,78 @@ export function showWallet(preserveDraft) {
     event.stopPropagation();
     if (busy) event.preventDefault();
   });
-  modal.addEventListener('close', () => modal.remove(), {once:true});
-  button.onclick = async () => {
+  let waiting, timer, checking = false;
+  function stopWaiting() {
+    clearTimeout(timer);
+    waiting = undefined;
+  }
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(() => checkProgress(false),15000);
+  }
+  async function checkProgress(manual) {
+    const step = waiting;
+    if (!step || checking) return;
+    if (Date.now() >= step.until) {
+      stopWaiting();
+      status.textContent = '已停止自动检查。请重新连接核对到账和登记状态，勿重复转账。' +
+        (step.txId ? '交易号 ' + step.txId : '');
+      button.textContent = '重新连接';
+      return;
+    }
+    if (document.hidden || busy) return schedule();
+    clearTimeout(timer);
+    checking = button.disabled = true;
+    try {
+      const state = await progress(step.snapshot);
+      if (step !== waiting || !modal.open || !current.chain.guest) return;
+      if (document.hidden) return schedule();
+      if (state.phase === 'active') {
+        if (step.txId && step.txId !== state.did) throw Error('DID 与提交的交易号不一致，请核对原交易。');
+      } else if (step.stage === 'identity' || state.phase !== 'ready') {
+        if (state.phase === 'pending' || state.phase === 'incoming') {
+          if (state.phase === 'pending' && state.did) {
+            if (step.txId && step.txId !== state.did) throw Error('DID 与提交的交易号不一致，请核对原交易。');
+            step.txId = state.did;
+          }
+          const stage = state.phase === 'pending' ? 'identity' : 'incoming';
+          if (step.stage === 'deposit' || stage === 'identity') {
+            step.stage = stage;
+            status.textContent = (stage === 'identity' ? 'DID 登记' : '登记款') +
+              '等待团队链确认，确认后自动继续。请勿重复转账。' + (step.txId ? '交易号 ' + step.txId : '');
+          }
+        }
+        return schedule();
+      }
+      stopWaiting();
+      await perform({...step,did:state.did,registrationTxId:state.registrationTxId});
+    } catch (e) {
+      if (step !== waiting) return;
+      if (!manual && ['NETWORK','UNAVAILABLE','BUSY'].includes(e.code)) return schedule();
+      stopWaiting();
+      status.textContent = e.message;
+      button.textContent = '重新核对身份';
+    } finally {
+      checking = button.disabled = false;
+    }
+  }
+  modal.addEventListener('close', () => {
+    stopWaiting();
+    modal.remove();
+  }, {once:true});
+  button.onclick = () => waiting ? checkProgress(true) : perform();
+  async function perform(resume) {
     if (busy) return;
     busy = button.disabled = true;
     try {
       if (guest) {
-        if (!await login(status)) {
-          button.textContent = '确认后重新连接';
+        const outcome = await login(status,resume);
+        if (outcome !== true) {
+          button.textContent = outcome ? '检查进度' : '确认后重新连接';
+          if (outcome) {
+            waiting = outcome;
+            schedule();
+          }
           return;
         }
       } else await post('logout',{});
@@ -194,8 +336,9 @@ export function showWallet(preserveDraft) {
       } else location.reload();
     } catch (e) {
       status.textContent = e.message;
+      if (guest) button.textContent = '重新连接';
     } finally { busy = button.disabled = false; }
-  };
+  }
   document.querySelector('#community').append(modal);
   modal.showModal();
 }

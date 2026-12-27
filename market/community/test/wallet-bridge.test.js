@@ -231,6 +231,130 @@ test('限队列、断开后取消尚未下发的交易，响应拆包后仍与�
   assert.ok(sent.every(job => job.method === 'GET'));
 });
 
+for (const [method,path] of [['GET','/v1/status'],['POST','/v1/protocol/check']]) {
+  test(path+' 超时保留连接和队列上限，丢弃迟到结果后按序继续', async t => {
+    t.mock.timers.enable({apis:['setTimeout']});
+    const {child,calls,sent,run,row} = fixture(t);
+    const slow = run(path,{method});
+    await frame();
+    t.mock.timers.tick(11499);
+    assert.equal(slow.status,undefined);
+    t.mock.timers.tick(1);
+    assert.equal(slow.status,504);
+    assert.equal(slow.body.code,'UNAVAILABLE');
+    assert.match(slow.body.detail,/查询超时/);
+    const queued = Array.from({length:11}, () => run('/v1/tx/'+hash));
+    assert.equal(run().status,429);
+    child.stdout.write('{"status":200,"body":{"height":');
+    assert.equal(sent.length,1);
+    child.stdout.write('2074}}\n');
+    assert.equal(slow.status,504);
+    assert.equal(sent.length,2);
+    for (const [i,res] of queued.entries()) {
+      assert.equal(res.status,undefined);
+      row({status:200,body:{i}});
+      assert.deepEqual(res.body,{i});
+    }
+    t.mock.timers.tick(60000);
+    assert.equal(sent.length,12);
+    assert.equal(sent.filter(job => job.path === path).length,1);
+    assert.equal(calls.length,1);
+    assert.deepEqual(child.signals,[]);
+  });
+}
+
+test('慢查询期间已超时的排队查询和广播均不会下发，新广播只处理一次', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {child,sent,run,row} = fixture(t);
+  const slow = run();
+  const expired = run('/v1/broadcast',{method:'POST',body:'{"raw":"00"}'});
+  const queued = run('/v1/protocol/check',{method:'POST'});
+  await frame();
+  t.mock.timers.tick(11500);
+  assert.equal(slow.status,504);
+  assert.equal(queued.status,504);
+  assert.equal(expired.status,503);
+  const current = run('/v1/broadcast',{method:'POST',body:'{"raw":"ff"}'});
+  await frame();
+  assert.equal(sent.length,1);
+  row({status:429,body:{detail:'busy'},retryAfter:'1'});
+  assert.equal(slow.headers['retry-after'],undefined);
+  assert.equal(current.status,undefined);
+  assert.equal(sent.length,2);
+  assert.equal(sent[1].body,'{"raw":"ff"}');
+  row({status:200,body:{txid:hash}});
+  assert.deepEqual(current.body,{txid:hash});
+  t.mock.timers.tick(60000);
+  assert.equal(sent.length,2);
+  assert.deepEqual(child.signals,[]);
+});
+
+test('定时器尚未执行也拒绝过期读结果和排队交易', async t => {
+  let now = 0;
+  t.mock.method(performance,'now',() => now);
+  const {child,sent,run,row} = fixture(t);
+  const slow = run();
+  const stale = run('/v1/broadcast',{method:'POST'});
+  await frame();
+  now = 11501;
+  const next = run();
+  row({status:200,body:{height:2074}});
+  assert.equal(slow.status,504);
+  assert.equal(stale.status,503);
+  assert.equal(next.status,undefined);
+  row({status:200,body:{height:2075}});
+  assert.deepEqual(next.body,{height:2075});
+  assert.deepEqual(sent.map(v => v.method),['GET','GET']);
+  assert.deepEqual(child.signals,[]);
+});
+
+test('迟到的无效响应仍会停止钱包并取消未下发交易', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {child,sent,run} = fixture(t);
+  const slow = run();
+  t.mock.timers.tick(11500);
+  const waiting = run('/v1/broadcast',{method:'POST'});
+  await frame();
+  child.stdout.write('{"status":200,"body":{}}\n{}\n');
+  assert.equal(slow.status,504);
+  assert.equal(waiting.status,503);
+  assert.deepEqual(child.signals,['SIGTERM']);
+  assert.equal(sent.length,1);
+});
+
+test('只读核对满一分钟无响应则停止钱包，取消尚未发出的广播', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {child,sent,run,calls} = fixture(t);
+  const slow = run('/v1/protocol/check',{method:'POST'});
+  await frame();
+  t.mock.timers.tick(59999);
+  assert.equal(slow.status,504);
+  assert.deepEqual(child.signals,[]);
+  const waiting = run('/v1/broadcast',{method:'POST'});
+  await frame();
+  t.mock.timers.tick(1);
+  assert.deepEqual(child.signals,['SIGTERM']);
+  assert.equal(slow.status,504);
+  assert.equal(waiting.status,503);
+  assert.equal(run('/v1/broadcast',{method:'POST'}).status,503);
+  assert.equal(sent.length,1);
+  assert.equal(calls.length,1);
+});
+
+test('交易预检超时仍中止整个请求流，不自动继续广播', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {child,sent,run} = fixture(t);
+  const preflight = run('/v1/preflight',{method:'POST'});
+  const waiting = run('/v1/broadcast',{method:'POST'});
+  await frame();
+  t.mock.timers.tick(11500);
+  assert.equal(preflight.status,503);
+  assert.equal(waiting.status,503);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].path,'/v1/preflight');
+  assert.deepEqual(child.signals,['SIGTERM']);
+});
+
 for (const cause of ['exit','timeout','invalid','unsolicited','header']) {
   test('钱包子进程 '+cause+' 使本次请求及队列失效，不重放广播', async t => {
     if (cause === 'timeout') t.mock.timers.enable({apis:['setTimeout']});

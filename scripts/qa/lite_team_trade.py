@@ -215,8 +215,29 @@ class Actor:
         if guard:
             assert guard not in record, 'Prior signing attempt, reconcile receipt'
             checkpoint(guard)
+        # A block may advance during a real review. Only confirm the same
+        # previously approved identity request, once, with no new password.
+        follow = actual in ('连接网页','登录身份验证','登记协议身份') and EXTENSION.name=='dist-unified'
         popup.locator('#approve').click()
         while not popup.is_closed():
+            if follow and not self.errors:
+                try:
+                    updated = popup.evaluate("""() => {
+                        const byId=id=>document.getElementById(id)
+                        if (!byId('password')?.hidden || byId('approve').disabled ||
+                            !byId('error').textContent.includes('无需重输密码')) return null
+                        return [byId('title').innerText,byId('origin').innerText,byId('rows').innerText]
+                    }""")
+                except Exception:
+                    if popup.is_closed():
+                        break
+                    raise
+                if updated:
+                    assert updated[:2]==[actual,SITE]
+                    clean=lambda s:re.sub(r'第 [0-9]+ 块','第 N 块',s)
+                    assert clean(rows)==clean(updated[2]) and not self.errors
+                    follow=False
+                    popup.locator('#approve').click()
             if time.monotonic() > end:
                 raise AssertionError('Unresolved popup '+actual)
             self.page.wait_for_timeout(180)
@@ -271,7 +292,7 @@ def actor(pw, role):
     try:
         ctx.set_default_timeout(TIMEOUT)
         worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker')
-        name = 'protocol-unified-22.js' if EXTENSION.name=='dist-unified' else 'protocol-worker.js'
+        name = 'protocol-unified-2.2.3.js' if EXTENSION.name=='dist-unified' else 'protocol-worker.js'
         if worker.url!=PREFIX+name:
             worker=ctx.wait_for_event('serviceworker',predicate=lambda w:w.url==PREFIX+name)
         assert worker.url == PREFIX+name

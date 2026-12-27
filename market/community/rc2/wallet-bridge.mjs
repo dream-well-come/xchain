@@ -13,6 +13,8 @@ const read = new RegExp('^/v1/(?:status|tx/[0-9a-f]{64}|wallet/' + address +
   '(?:\\?(?:' + account + '(?:&' + daily + ')?|' + daily + '&' + account + '))?)$');
 const post = new Set(['/v1/protocol/check', '/v1/preflight', '/v1/broadcast']);
 const maxBody = 200128, maxResponse = 8 * 1024 * 1024, maxPending = 12;
+const responseMs = 11500, readLimitMs = 60000;
+const readTimeout = {status:504, body:{detail:'团队链查询超时，请稍后重新查询，勿重复提交交易。',code:'UNAVAILABLE'}};
 const unavailable = {status:503, body:{detail:'钱包服务暂不可用，请核对原交易，勿重复付款。',code:'UNAVAILABLE'}};
 const denied = status => ({status,body:{detail:'钱包请求来源、路径或内容不符合要求。'}});
 const blocked = /^(?:forwarded|via|x-forwarded(?:-.+)?|x-real-ip|cf-connecting-ip|true-client-ip|x-original-url|x-rewrite-url|x-http-method-override|proxy-.+|authorization|cookie|x-demo-did|transfer-encoding|content-encoding|trailer|expect|upgrade|range|access-control-request-.+)$/;
@@ -64,20 +66,25 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
   function finish(job, response) {
     if (!pending.delete(job)) return;
     clearTimeout(job.timer);
+    clearTimeout(job.watchdog);
     const i = queue.indexOf(job);
     if (i !== -1) queue.splice(i,1);
     if (job.reading) {
       job.res.setHeader('Connection','close');
       job.req.resume();
     }
-    if (response) send(job.res,response);
+    if (response && !job.expired) send(job.res,response);
   }
 
   function dispatch() {
     while (ready && !active && queue.length) {
       const job = queue.shift();
-      if (job.req.aborted || job.res.destroyed || job.res.writableEnded || performance.now() >= job.deadline) {
-        finish(job,unavailable);
+      if (job.req.aborted || job.res.destroyed || job.res.writableEnded) {
+        finish(job);
+        continue;
+      }
+      if (performance.now() >= job.deadline) {
+        finish(job,job.readOnly ? readTimeout : unavailable);
         continue;
       }
       active = job;
@@ -147,7 +154,8 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
             Object.keys(row).some(key => !['status','body','retryAfter'].includes(key)) ||
             (row.retryAfter !== undefined && (typeof row.retryAfter !== 'string' ||
               !/^\d{1,6}$/.test(row.retryAfter)))) return fail();
-        finish(active,row);
+        // stdout can run before a due timer when the event loop was busy.
+        finish(active,active.readOnly && performance.now() >= active.deadline ? readTimeout : row);
         active = undefined;
         dispatch();
       } catch { fail(); }
@@ -164,7 +172,8 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
       return send(res,unavailable);
     }
     if (pending.size >= maxPending) return send(res,{...denied(429),retryAfter:'1'});
-    const job = {req,res,deadline:performance.now()+11500,message:{method,path,body:null}};
+    const readOnly = method === 'GET' || path === '/v1/protocol/check';
+    const job = {req,res,readOnly,deadline:performance.now()+responseMs,message:{method,path,body:null}};
     pending.add(job);
     // A disconnected client cannot authorize a queued transaction. For an
     // in-flight one, consume the original result or retire the entire stream.
@@ -173,9 +182,17 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
     req.once('error',cancel);
     res.once('close',cancel);
     job.timer = setTimeout(() => {
+      if (job.reading) return finish(job,denied(408));
+      if (active !== job) return finish(job,readOnly ? readTimeout : unavailable);
+      if (!readOnly) return retire();
+      // Keep this slot and the SSH session until the worker's one reply is
+      // consumed and discarded. No other request may claim that response.
+      job.expired = true;
+      send(res,readTimeout);
+    },responseMs).unref();
+    if (readOnly) job.watchdog = setTimeout(() => {
       if (active === job) retire();
-      else finish(job,job.reading ? denied(408) : unavailable);
-    },11500).unref();
+    },readLimitMs).unref();
     function enqueue() {
       queue.push(job);
       dispatch();

@@ -36,7 +36,7 @@ STATUS = dict(
 
 def check_manifest():
     manifest = json.loads((DIST / 'manifest.json').read_text())
-    assert manifest['version'] == '2.2.1' and manifest['manifest_version'] == 3
+    assert manifest['version'] == '2.2.3' and manifest['manifest_version'] == 3
     assert manifest['action']['default_popup'] == 'index.html'
     assert manifest['externally_connectable']['matches'] == [SITE + '/*']
     assert set(manifest['host_permissions']) == {
@@ -290,10 +290,14 @@ def faucet(ctx, page, network):
 
 
 def registration(ctx, page, network):
+    network.daily_address = None
+    network.registration = 'empty'
+    start = len(network.events)
     page.get_by_role('button', name=re.compile('领取测试币与登记 DID')).click()
     heading = page.get_by_role('heading', name='首次登记 DID')
     expect(heading).to_be_visible()
     expect(page.locator('main .panel code')).to_have_text(network.ordinary)
+    assert network.events[start:] == ['status','identity','daily','community']
     # Reuse the disposable clipboard installed by faucet(), with a fresh value.
     page.evaluate('window.denyCopy = false; window.copied = null')
     before = len(network.events)
@@ -301,13 +305,12 @@ def registration(ctx, page, network):
     assert page.evaluate('window.copied') == network.ordinary
     tab.close()
     page.bring_to_front()
-    assert network.events[before:] == ['faucet']
-    expect(button(page, '检查并继续登记')).to_have_count(0)
-    button(page, '切换到本机社区继续').click()
-    check = button(page, '检查并继续登记')
+    check = button(page, '重新检查')
+    expect(check).to_be_enabled()
+    assert network.events[before:] in (['faucet'], ['faucet','status','identity','daily','community'])
+    expect(button(page, '切换到本机社区继续')).to_have_count(0)
     confirm = button(page, '确认签名并发送')
     expect(check).to_be_enabled()
-    network.daily_address = None
     lookup = ['status', 'identity']
     daily = lookup + ['daily']
     funds = daily + ['community']
@@ -325,6 +328,7 @@ def registration(ctx, page, network):
         check.click()
         expect(page.locator('main [role=status], main [role=alert]')).to_contain_text(notice)
         expect(confirm).to_have_count(0)
+        expect(button(page, '复制地址并领取测试币')).to_have_count(int(scenario == 'empty'))
         expect(check).to_be_enabled()
         assert network.events[start:] == events
         network.clean()
@@ -349,8 +353,7 @@ def registration(ctx, page, network):
     network.clean()
     network.registration = None
     button(page, '返回').click()
-    verify_home(page, network, 'community')
-    change_route(page, network, 'remote')
+    verify_home(page, network, 'remote')
 
 
 def origin_policy(ctx, page, network):
@@ -373,10 +376,11 @@ def origin_policy(ctx, page, network):
         ])""")
 
     n = network.events.count('identity')
-    for args, code in [({},'DENIED'), ({'address':'invalid'},'INVALID'), ({'amount':150000},'INVALID')]:
-        uid = connect(SITE, action='openRegistration', params=args)
-        reply = answer()
-        assert reply['id']==uid and not reply['ok'] and reply['error']['code']==code
+    for action in ('registrationStatus', 'openRegistration'):
+        for args, code in [({},'DENIED'), ({'address':'invalid'},'INVALID'), ({'amount':150000},'INVALID')]:
+            uid = connect(SITE, action=action, params=args)
+            reply = answer()
+            assert reply['id']==uid and not reply['ok'] and reply['error']['code']==code
     connect(DENIED_SITE)
     reply = answer()
     assert reply is None or (reply['ok'] is False and reply['error']['code'] == 'ORIGIN')
@@ -386,9 +390,14 @@ def origin_policy(ctx, page, network):
     assert network.events.count('identity') == n
 
     network.bad_status = True
-    uid = connect(SITE)
+    with ctx.expect_page() as event:
+        uid = connect(SITE)
+    rejected = event.value
+    expect(rejected.locator('#retry')).to_be_visible()
+    expect(rejected.locator('#approve')).to_be_hidden()
+    rejected.locator('#dismiss').click()
     reply = answer()
-    assert reply['id'] == uid and reply['ok'] is False and reply['error']['code'] == 'NETWORK'
+    assert reply['id'] == uid and reply['ok'] is False and reply['error']['code'] == 'DENIED'
     assert network.events.count('identity') == n and 'status' in network.events
     network.bad_status = False
 
@@ -416,7 +425,7 @@ def run(ctx):
     ctx.route(re.compile(r'^https?://'), network.intercept)
     ctx.set_default_timeout(24000)
     worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker')
-    assert worker.url == EXT + 'protocol-unified-22.js'
+    assert worker.url == EXT + 'protocol-unified-2.2.3.js'
     page = ctx.new_page()
     page.on('download', lambda _: network.violations.append(('download', 0)))
     page.on('pageerror', lambda _: network.violations.append(('pageerror', 0)))
@@ -424,7 +433,7 @@ def run(ctx):
         create(page, network)
         verify_home(page, network, 'remote')
         assert set(network.events) == {'remote'}
-        print('PASS 2.2.1 loaded, fresh wallet and ordinary-only remote balance', flush=True)
+        print('PASS 2.2.3 loaded, fresh wallet and ordinary-only remote balance', flush=True)
         faucet(ctx, page, network)
         assert network.events.count('faucet') == 1
         print('PASS faucet uses only the ordinary address via clipboard; denied copy stays local', flush=True)

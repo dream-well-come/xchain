@@ -1,6 +1,6 @@
 # Web3AI 简化版
 
-[合版 V0.8](https://github.com/dream-well-come/xchain/releases/tag/V0.8) 保留原工作台。本分支 `feature/web3ai-lite` 以数据市场为首页，接入独立 MindPack 与 Web3AI 统一钱包 2.2.1（基于 xChain Wallet 2.1.0）。仅供本地测试，重启隔离链会清空本轮登记、测试币、挂单与订单。
+[合版 V0.8](https://github.com/dream-well-come/xchain/releases/tag/V0.8) 保留原工作台。本分支 `feature/web3ai-lite` 以数据市场为首页，接入独立 MindPack 与 Web3AI 统一钱包 2.2.3（基于 xChain Wallet 2.1.0）。仅供本地测试，重启隔离链会清空本轮登记、测试币、挂单与订单。
 
 [从源码构建](00-SOURCE.md) · [插件安装](wallet/README.md) · [导航和交接](NAVIGATION.md) · [隔离链实测](LITE-TESTS.md) · [2.1 团队链验收](TEAM-LITE-TESTS.md) · [首次登记与发布验收](DID-REGISTRATION.md) · [2.2.0 历史验收](WALLET-UNIFIED.md) · [组件和许可](SOURCES.md)
 
@@ -29,7 +29,7 @@
 
 ## 团队链插件
 
-在团队跟随节点已就绪的原测试机上，使用[团队接入说明](scripts/team/LITE.md)启动服务。打开 [Lite 团队市场](http://127.0.0.1:4178/)，使用 `wallet/dist-unified` 或连接面板提供的统一版 ZIP。官方远程模式可独立收发和领取测试币。合并余额与网页签名使用市场内置的 4178 接口，无需另启 24972。[MindPack](http://127.0.0.1:4789/) 为 4789。DID 登记提交后请等区块确认再登录。
+在团队跟随节点已就绪的原测试机上，使用[团队接入说明](scripts/team/LITE.md)启动服务。打开 [Lite 团队市场](http://127.0.0.1:4178/)，使用 `wallet/dist-unified` 或连接面板提供的统一版 ZIP。官方远程模式可独立收发和领取测试币。合并余额与网页签名使用市场内置的 4178 接口，无需另启 24972。[MindPack](http://127.0.0.1:4789/) 为 4789。已到账的登记款会直接用于登记。保持市场连接窗口打开，登记确认后只需签署一次登录证明。详见 [2.2.3 登记与登录验证](DID-LOGIN.md)。
 
 Chrome 钱包插件首页的「数据市场」打开社区，「领取测试币」打开团队领币页。登录成功后，社区右上角显示 DID 首尾和协议可用余额，点击可查看或复制完整 DID。登录会话从签名授权成功起有效 1 小时，刷新页面或继续操作不会续期。主动断开、清除登录 Cookie 或重启市场服务会提前结束会话。
 

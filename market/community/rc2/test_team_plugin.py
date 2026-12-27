@@ -46,11 +46,13 @@ class TeamPluginTests(unittest.TestCase):
         self.path.chmod(0o600)
         return row
 
+    def snapshot(self, did=None, **changes):
+        return dict(**self.description, network='xctest2', walletFunding=True, did=did,
+                    address=script_address(self.acct.redeem), height=self.chain.height,
+                    tip=self.chain.tip, status='active' if did else 'unregistered') | changes
+
     def session(self, did=None, origin=TEAM):
-        snapshot = dict(**self.description, network='xctest2', walletFunding=True, did=did,
-                        address=script_address(self.acct.redeem), height=self.chain.height,
-                        tip=self.chain.tip, status='active' if did else 'unregistered')
-        challenge = self.portal.connect(snapshot)['prompt']
+        challenge = self.portal.connect(self.snapshot(did))['prompt']
         self.assertEqual((challenge['action'], challenge['params']['purpose']), ('signMessage', 'session'))
         return self.portal.authorize(self.key.reply(challenge, origin))
 
@@ -114,6 +116,136 @@ class TeamPluginTests(unittest.TestCase):
         self.assertFalse(self.portal.sessions.pending)
         self.assertFalse(self.chain.db.execute('SELECT * FROM web_accounts').fetchall())
         self.assertFalse(self.node.sent)
+
+    def reject_direct(self, snapshot, portal=None):
+        portal = portal or self.portal
+        before = set(portal.sessions.pending), self.node.sent
+        with self.assertRaises(MarketError) as denied:
+            portal.connect(snapshot)
+        self.assertEqual(str(denied.exception), '暂时无法核对这笔 DID 登记，请在钱包中查看确认状态，勿重复转账。')
+        self.assertEqual((set(portal.sessions.pending), self.node.sent), before)
+
+    def test_direct_proposal_only_signs_registration_and_still_requires_active_login(self):
+        coin = self.node.credit(150_000, p2pqh(self.key.pub))
+        self.chain.sync()
+        before = self.node.sent
+        snapshot = self.snapshot(registrationTxId=coin.txid)
+        result = self.portal.connect(snapshot)
+        self.assertEqual(set(result), {'prompt'})
+        prompt = result['prompt']
+        self.assertEqual(prompt['action'], 'connect')
+        self.assertEqual(set(prompt['params']), {'registration'})
+        tx = Transaction.parse(bytes.fromhex(prompt['params']['registration']['raw']))
+        self.assertEqual(tx.inputs, (coin.input(),))
+        self.assertEqual(tx.outputs, (TxOutput(CREDENTIAL, self.acct.identity_lock),
+                                      TxOutput(0, self.acct.registration.script)))
+        self.assertEqual(self.node.sent, before)
+        self.assertFalse(self.node.pool)
+        self.assertFalse(self.path.exists())
+        receipt = self.reply(prompt)
+        outcome = self.portal.authorize(receipt)
+        did = outcome['txId']
+        self.assertEqual(outcome, dict(pending=True, txId=did))
+        self.assertNotIn(did, self.market.wallets)
+        self.assertFalse(self.chain.db.execute('SELECT * FROM web_accounts').fetchall())
+        with self.assertRaises(MarketError):
+            self.portal.authorize(receipt)
+        self.reject_direct(snapshot)
+        self.node.mine()
+        self.chain.sync()
+        self.reject_direct(self.snapshot(registrationTxId=coin.txid))
+        self.reject_direct(self.snapshot(did, registrationTxId=coin.txid))
+        login = self.portal.connect(self.snapshot(did))['prompt']
+        self.assertEqual(login['params']['purpose'], 'session')
+        with self.assertRaises(MarketError):
+            self.portal.authorize(dict(receipt, id=login['id']))
+        with self.assertRaises(MarketError):
+            self.session(did, origin=LOCAL)
+        self.assertNotIn(did, self.market.wallets)
+        self.assertEqual(self.session(did), dict(did=did))
+        self.assertEqual(self.node.sent, before + 1)
+
+    def test_direct_proposal_is_strictly_team_only_and_requires_exact_snapshot(self):
+        row = self.allocate('registration', 150_000)
+        snapshot = self.snapshot(registrationTxId=row['txid'])
+        for portal in (Portal(self.market, self.node, LOCAL), Portal(self.market, None, TEAM)):
+            self.reject_direct(snapshot, portal)
+        for value in (None, 0, False, [], {}, '', 'ab'*31, 'ab'*33, 'AA'*32, 'gg'*32,
+                      row['txid']+'\n', 'ff'*32):
+            with self.subTest(txid=value):
+                self.reject_direct(snapshot | dict(registrationTxId=value))
+        for change in (dict(network='mainnet'), dict(status='active'), dict(status='pending'),
+                       dict(did='11'*32), dict(height=self.chain.height+1), dict(tip='ab'*32),
+                       dict(walletFunding=1), dict(address=self.daily), dict(amount=150_000),
+                       dict(publicKey=self.refund.pub.hex()), dict(refundPublicKey=self.key.pub.hex())):
+            with self.subTest(fields=list(change)):
+                self.reject_direct(snapshot | change)
+        self.reject_direct({k:v for k,v in snapshot.items() if k != 'did'})
+        self.assertFalse(self.chain.db.execute('SELECT * FROM web_accounts').fetchall())
+
+    def test_direct_proposal_rejects_unconfirmed_wrong_owner_value_change_and_spent(self):
+        script = p2pqh(self.key.pub)
+        for amount, owner in [(149_999, script), (150_001, script), (150_000, p2pqh(self.refund.pub))]:
+            bad = self.node.credit(amount, owner)
+            self.chain.sync()
+            self.reject_direct(self.snapshot(registrationTxId=bad.txid))
+        change = Transaction([TxInput('12'*32, 0)], [TxOutput(90_000, script), TxOutput(150_000, script)])
+        self.node.broadcast(change)
+        self.node.mine()
+        self.chain.sync()
+        self.reject_direct(self.snapshot(registrationTxId=change.txid))
+        deposit = Transaction([TxInput('13'*32, 0)], [TxOutput(150_000, script)])
+        self.node.broadcast(deposit)
+        self.reject_direct(self.snapshot(registrationTxId=deposit.txid))
+        self.node.mine()
+        self.chain.sync()
+        snapshot = self.snapshot(registrationTxId=deposit.txid)
+        signature = self.reply(self.portal.connect(snapshot)['prompt'])
+        self.node.broadcast(Transaction([Coin.at(deposit).input()], [TxOutput(100_000, self.acct.lock)]))
+        self.reject_direct(snapshot)
+        with self.assertRaises(MarketError):
+            self.portal.authorize(signature)
+        self.node.mine()
+        self.chain.sync()
+        self.reject_direct(self.snapshot(registrationTxId=deposit.txid))
+
+    def test_direct_proposal_does_not_disclose_or_replace_configured_source(self):
+        first = self.node.credit(150_000, p2pqh(self.key.pub))
+        chosen = self.allocate('registration', 150_000)
+        self.reject_direct(self.snapshot(registrationTxId=first.txid))
+        snapshot = self.snapshot(registrationTxId=chosen['txid'])
+        signature = self.reply(self.portal.connect(snapshot)['prompt'])
+        self.path.write_text('invalid configuration')
+        self.reject_direct(snapshot)
+        self.path.write_text(json.dumps({'buyer': {'order': chosen}}))
+        self.reject_direct(snapshot)
+        self.path.unlink()
+        self.reject_direct(snapshot)
+        with self.assertRaises(MarketError):
+            self.portal.authorize(signature)
+        self.assertFalse(self.node.pool)
+
+    def test_direct_proposal_requires_daily_key_and_stops_after_unknown_broadcast(self):
+        row = self.allocate('registration', 150_000)
+        before = self.node.sent
+        snapshot = self.snapshot(registrationTxId=row['txid'])
+        challenge = self.portal.connect(snapshot)['prompt']
+        with self.assertRaises(MarketError):
+            self.portal.authorize(self.reply(challenge, self.refund))
+        with self.assertRaises(MarketError):
+            self.portal.authorize(self.reply(challenge))
+        self.assertEqual(self.node.sent, before)
+        one, two = [self.reply(self.portal.connect(snapshot)['prompt']) for _ in range(2)]
+        self.node.timeout = True
+        with self.assertRaises(TimeoutError):
+            self.portal.authorize(one)
+        self.node.timeout = False
+        self.reject_direct(snapshot)
+        with self.assertRaises(MarketError):
+            self.portal.authorize(two)
+        self.assertEqual(self.node.sent, before + 1)
+        self.assertFalse(self.node.pool)
+        self.assertFalse(self.chain.db.execute('SELECT * FROM web_accounts').fetchall())
 
     def test_own_confirmed_deposit_registers_then_allows_signed_listing_without_allocation_file(self):
         parent = Transaction([TxInput('31'*32, 1)], [TxOutput(150_000,p2pqh(self.key.pub)),

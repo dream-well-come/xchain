@@ -199,10 +199,10 @@ def main():
     qa.EXTENSION = qa.EXTENSION.with_name('dist-unified')
     qa.SERVICE = qa.SITE
     manifest = json.loads((qa.EXTENSION/'manifest.json').read_bytes())
-    assert manifest['version'] in ('2.2.0','2.2.1')
+    assert manifest['version'] == '2.2.3'
     assert manifest['externally_connectable']['matches'] == [qa.SITE+'/*']
     with sync_playwright() as pw, qa.actor(pw, 'seller') as seller:
-        worker = next(w for w in seller.ctx.service_workers if w.url == qa.PREFIX+'protocol-unified-22.js')
+        worker = next(w for w in seller.ctx.service_workers if w.url == qa.PREFIX+'protocol-unified-2.2.3.js')
         assert worker.evaluate('chrome.runtime.getManifest().version') == manifest['version']
         print('Checking local team market, QA wallet', manifest['version'], flush=True)
         Trial(seller).run()

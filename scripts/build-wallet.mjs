@@ -47,7 +47,7 @@ try {
       }
       execFileSync(process.execPath, [join(tools, 'typescript/bin/tsc'), '--noEmit'], { cwd:stage, stdio:'inherit' })
     }
-    const release = merged ? '2.2.1' : version
+    const release = merged ? '2.2.3' : version
     const origin = 'http://127.0.0.1:' + port;
     const output = join(stage, dir);
     execFileSync(process.execPath, [join(tools, 'vite/bin/vite.js'), 'build'], {
@@ -64,7 +64,7 @@ try {
     assert.deepEqual(manifest.externally_connectable, {
       matches: merged ? ['http://127.0.0.1:4178/*'] : ['http://127.0.0.1:4178/*', 'http://127.0.0.1:4179/*'],
     });
-    const worker = merged ? 'protocol-unified-22.js' : 'protocol-worker.js'
+    const worker = merged ? 'protocol-unified-' + release + '.js' : 'protocol-worker.js'
     assert.deepEqual(manifest.background, { service_worker: worker, type: 'module' });
     assert.deepEqual(manifest.content_security_policy.extension_pages.split(';').map(s => s.trim())
       .filter(s => s.startsWith('connect-src')), ['connect-src ' + expected.join(' ')]);

@@ -3,17 +3,19 @@ import { followerApi } from './src/network'
 import { market, remote } from './src/routes'
 
 const icons = Object.fromEntries([16, 32, 48, 128].map(n => [n, 'icon' + n + '.png']))
+const version = '2.2.3'
+const worker = 'protocol-unified-' + version + '.js'
 const manifest = {
   manifest_version: 3,
   minimum_chrome_version: '120',
   name: 'xChain 通用钱包 · Web3AI 团队版',
-  version: '2.2.1',
+  version,
   description: '团队测试币收发、领币、社区余额、DID 授权和订单签名。仅供 xctest2 测试。',
   permissions: ['storage'],
   host_permissions: [market + '/*', remote + '/*'],
   icons,
   action: { default_title: 'xChain 团队钱包', default_popup: 'index.html', default_icon: icons },
-  background: { service_worker: 'protocol-unified-22.js', type: 'module' },
+  background: { service_worker: worker, type: 'module' },
   externally_connectable: { matches: [market + '/*'] },
   content_security_policy: {
     extension_pages:
@@ -32,7 +34,7 @@ export default defineConfig({
       input: { index: 'index.html', protocol: 'protocol.html', 'protocol-worker': 'src/protocol/worker.ts' },
       output: {
         entryFileNames: chunk =>
-          chunk.name === 'protocol-worker' ? 'protocol-unified-22.js' : 'assets/[name]-[hash].js',
+          chunk.name === 'protocol-worker' ? worker : 'assets/[name]-[hash].js',
       },
     },
   },

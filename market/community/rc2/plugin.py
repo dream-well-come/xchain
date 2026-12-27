@@ -26,6 +26,7 @@ from server.service import Rejected
 FEE = 50_000
 ALLOWANCE = 100_000_000
 GUEST = 'visitor'
+REGISTRATION_UNAVAILABLE = '暂时无法核对这笔 DID 登记，请在钱包中查看确认状态，勿重复转账。'
 
 
 def binary(s, n):
@@ -326,7 +327,7 @@ class Portal:
             state['chain'].update(identityStatus='pending',identityNotice='团队模式仅供钱包授权和查账，隔离链可体验完整交易。')
         return state
 
-    def connect(self, snapshot):
+    def _checked_snapshot(self, snapshot):
         require(isinstance(snapshot,dict) and snapshot.get('network')=='xctest2'
                 and snapshot.get('walletFunding') is True and snapshot.get('status') in ('active','unregistered'),
                 '请核对钱包版本、网络及身份状态')
@@ -347,10 +348,63 @@ class Portal:
         else:
             binary(did,32)
             require(identity_state(self.chain.index,did,a)[0]=='active', '此 DID 未在当前链激活')
+        return a, pub, refund, did
+
+    def connect(self, snapshot):
+        if isinstance(snapshot, dict) and 'registrationTxId' in snapshot:
+            # A deposit reference can request only the unsigned registration
+            # for that exact output. It is never proof of a login or ownership.
+            try:
+                require(self.team_home and not self.lab and self.origin == ORIGINS[1]
+                        and set(snapshot) == {'network','walletFunding','status','did','address','height','tip',
+                                              'account','publicKey','refundPublicKey','registrationTxId'}
+                        and snapshot['status'] == 'unregistered' and snapshot['did'] is None
+                        and type(snapshot['height']) is int, REGISTRATION_UNAVAILABLE)
+                txid = snapshot['registrationTxId']
+                binary(txid, 32)
+                a, pub, refund, did = self._checked_snapshot(snapshot)
+                return self._registration_prompt(dict(account=a, pub=pub, refund=refund, did=did,
+                                                      registrationTxId=txid))
+            except Exception:
+                # No account proof yet. Do not disclose allocations or offer
+                # a fallback deposit address, even on configuration errors.
+                raise MarketError(REGISTRATION_UNAVAILABLE) from None
+        a, pub, refund, did = self._checked_snapshot(snapshot)
         digest = commitment('session',dict(origin=self.origin.decode(),nonce=secrets.token_hex(32),
             address=snapshot['address'],did=did,refund=sha256(refund).hex(),tip=self.chain.tip))
         return dict(prompt=self.sessions.issue('signMessage',dict(purpose='session',digest=digest.hex()),
             dict(account=a,pub=pub,refund=refund,did=did,digest=digest)))
+
+    def _team_deposit(self, item):
+        pub = item['pub']
+        if 'registrationTxId' not in item:
+            return self._registration_source(pub)
+        try:
+            # Bind the caller's reference to a confirmed output before
+            # consulting private allocation rules or looking for duplicates.
+            txid = item['registrationTxId']
+            parent = self.chain.tx(txid)
+            require(parent and parent.txid == txid, REGISTRATION_UNAVAILABLE)
+            expected = Coin.at(parent, 0)
+            expected.require(p2pqh(pub), CREDENTIAL + FEE)
+            coin, configured = self._registration_source(pub)
+            require(coin == expected, REGISTRATION_UNAVAILABLE)
+            return coin, configured
+        except Exception:
+            raise MarketError(REGISTRATION_UNAVAILABLE) from None
+
+    def _registration_prompt(self, item):
+        a, pub = item['account'], item['pub']
+        if self.team_home:
+            require(not self.chain.status('register/'+sha256(a.identity_lock).hex()),'身份已提交，请等待确认')
+            coin, item['configured'] = self._team_deposit(item)
+            if coin is None:
+                return dict(registrationRequired=True,address=address(pub,'xctest2'),amount=CREDENTIAL+FEE)
+        else:
+            coin = self.allocate(a, pub)
+        tx = Transaction((coin.input(),),(TxOutput(CREDENTIAL,a.identity_lock),TxOutput(0,a.registration.script)))
+        return dict(prompt=self.sessions.issue('connect',dict(registration=unsigned(tx,coin)),
+            dict(item,tx=tx,coin=coin)))
 
     def allocate(self, account, pub):
         require(self.lab, '只能使用隔离链发放测试币')
@@ -385,21 +439,14 @@ class Portal:
                     '登录签名无效，未建立会话')
             if did is None:
                 require(self.chain.index.check_identity(None,a,'register')['status']=='ok', '身份已变更，请重新连接')
-                if self.team_home:
-                    require(not self.chain.status('register/'+sha256(a.identity_lock).hex()),'身份已提交，请等待确认')
-                    coin, item['configured'] = self._registration_source(pub)
-                    if coin is None:
-                        return dict(registrationRequired=True,address=address(pub,'xctest2'),amount=CREDENTIAL+FEE)
-                else:
-                    coin=self.allocate(a,pub)
-                tx=Transaction((coin.input(),),(TxOutput(CREDENTIAL,a.identity_lock),TxOutput(0,a.registration.script)))
-                return dict(prompt=self.sessions.issue('connect',dict(registration=unsigned(tx,coin)),
-                    dict(item,tx=tx,coin=coin)))
+                return self._registration_prompt(item)
         else:
             require((self.lab or self.team_home) and self.chain.index.check_identity(None,a,'register')['status']=='ok','身份登记已变化')
             tx,coin=item['tx'],item['coin']
             if self.team_home:
-                require((coin,item['configured'])==self._registration_source(pub), '登记专款已变化，请重新连接')
+                if 'registrationTxId' in item:
+                    require(not self.chain.status('register/'+sha256(a.identity_lock).hex()), REGISTRATION_UNAVAILABLE)
+                require((coin,item['configured'])==self._team_deposit(item), '登记专款已变化，请重新连接')
             _,sig=checked_tx(result,pub,tx,coin)
             signed=tx.with_script(0,CScript([sig,pub]))
             did=self.chain.submit('register/'+sha256(a.identity_lock).hex(),signed)
