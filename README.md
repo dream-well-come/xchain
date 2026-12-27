@@ -1,8 +1,25 @@
-# Web3AI 简化版
+# Web3AI 合版简化版 V0.9
 
-[合版 V0.8](https://github.com/dream-well-come/xchain/releases/tag/V0.8) 保留原工作台。本分支 `feature/web3ai-lite` 以数据市场为首页，接入独立 MindPack 与 Web3AI 统一钱包 2.2.4（基于 xChain Wallet 2.1.0）。仅供本地测试，重启隔离链会清空本轮登记、测试币、挂单与订单。
+[合版 V0.8](https://github.com/dream-well-come/xchain/releases/tag/V0.8) 保留原工作台。本分支 `release/web3ai-lite-v0.9` 以数据市场为首页，接入独立 MindPack 与 Web3AI 统一钱包 2.2.4（基于 xChain Wallet 2.1.0）。仅供本地测试，重启隔离链会清空本轮登记、测试币、挂单与订单。
 
 [从源码构建](00-SOURCE.md) · [插件安装](wallet/README.md) · [可用余额与第三方接入](WALLET-BALANCE.md) · [导航和交接](NAVIGATION.md) · [隔离链实测](LITE-TESTS.md) · [2.1 团队链验收](TEAM-LITE-TESTS.md) · [首次登记与发布验收](DID-REGISTRATION.md) · [2.2.0 历史验收](WALLET-UNIFIED.md) · [组件和许可](SOURCES.md)
+
+## 下载 V0.9
+
+[GitHub 发布页](https://github.com/dream-well-come/xchain/releases/tag/V0.9) 提供源码、Intel Mac 运行包、两款 Chrome 插件及 SHA-256 校验文件。首次测试建议使用隔离链和独立的 Chrome 用户资料。
+
+**Intel Mac 运行包**　安装 Node.js 22.13.1 或更新版本和 Python 3.12，在下载目录运行以下命令。运行包未经过 Apple 公证。
+
+```sh
+tar -xzf Web3AI-Lite-V0.9-macos-x86_64.tar.gz
+cd Web3AI-Lite-V0.9
+bash scripts/install-runtime.sh
+node start.mjs --isolated
+```
+
+**源码**　下载 `Web3AI-Lite-V0.9-Source.zip` 或检出 `V0.9` 标签，按[构建说明](00-SOURCE.md)操作。GitHub 自动生成的源码压缩包可能会展开上游版本占位符，逐文件校验请使用发布页附带的源码 ZIP。
+
+**插件**　隔离链使用 `2.1.0-isolated`，团队链使用 `2.2.4-unified`。解压插件 ZIP，加载含 `manifest.json` 的目录。两种环境使用不同的测试账户与服务。详见[钱包说明](wallet/README.md)。
 
 ## 打开市场
 
