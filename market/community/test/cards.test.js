@@ -41,21 +41,21 @@ test('先筛选归属再统计标签、计数和分页，匹配自己的数据�
   assert.ok(!browseRows(s, { tab: 'demands', asset }).some(d => d.buyer === s.did));
 });
 
-test('自己的数据可评估但不可自购，需求标题为纯文本', () => {
+test('自己的数据不可自购，两个广场不显示评估，需求标题为纯文本', () => {
   const s = fixtures();
   s.listings = [s.listings[0]];
   s.did = s.listings[0].seller;
   const plaza = render(s, { tab: 'plaza' });
-  assert.match(plaza, /评估和匹配/);
+  assert.doesNotMatch(plaza, /评估|data-action="assess/);
   assert.doesNotMatch(plaza, /data-action="buy"/);
   s.demands[0].title = '需求<样例>';
   const demands = render(s, { tab: 'demands' });
   assert.match(demands, /需求&lt;样例&gt;/);
   assert.doesNotMatch(demands, /<button[^>]*>[^<]*需求&lt;样例&gt;/);
-  assert.match(demands, /data-action="assess-demand"/);
+  assert.doesNotMatch(demands, /评估|data-action="assess/);
 });
 
-test('仅展示有效响应，评估和交易都绑定同一挂单与需求并安全转义', () => {
+test('仅展示有效响应，交易绑定同一挂单与需求并安全转义', () => {
   const s = fixtures();
   const [d] = s.demands, [listing] = s.listings;
   s.did = d.buyer;
@@ -70,12 +70,11 @@ test('仅展示有效响应，评估和交易都绑定同一挂单与需求并�
   const html = dialog(s, 'respond', d.id);
   assert.match(html, /明细&lt;样例&gt;/);
   const buttons = html.match(/<button\b[^>]*>/g);
-  for (const action of ['assess-listing', 'buy']) {
-    const matches = buttons.filter(b => b.includes(`data-action="${action}"`));
-    assert.equal(matches.length, 1);
-    assert.match(matches[0], /data-id="l&quot;1"/);
-    assert.match(matches[0], /data-demand="d&quot;1"/);
-  }
+  assert.doesNotMatch(html, /评估|data-action="assess/);
+  const matches = buttons.filter(b => b.includes('data-action="buy"'));
+  assert.equal(matches.length, 1);
+  assert.match(matches[0], /data-id="l&quot;1"/);
+  assert.match(matches[0], /data-demand="d&quot;1"/);
 });
 
 test('历史交易可查看已下架数据，原记录缺失时仍可查看交易详情', () => {

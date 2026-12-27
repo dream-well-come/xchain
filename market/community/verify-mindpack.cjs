@@ -1,4 +1,4 @@
-// 用分支自带的示例，不访问日常经验库。先编译已应用补丁的 MindPack。
+// 用分支自带的示例，不访问日常经验库。先编译仓库内的 MindPack。
 const { run, click, dialog, input, next, checkTerms } = require('./verify-rc2.cjs');
 const { join, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const origin = 'http://127.0.0.1:4789';
 const marketPort = '4178';
 const marketOrigin = 'http://127.0.0.1:' + marketPort;
-const title = '数据提炼单份交易验收';
+const title = 'MindPack 单份交易验收';
 const price = '1000000';
 const cloud = process.argv.includes('--cloud');
 
@@ -55,7 +55,7 @@ async function checkMarket({ page, service }) {
     s.on('request', r => {
       if (/source_file_hash|example\.org\/private/.test(r.postData() || '')) errors.push('原件或地址泄漏');
     });
-    await dialog(s).getByText(/来自本机数据提炼/).waitFor();
+    await dialog(s).getByText(/来自 MindPack/).waitFor();
     assert.equal(new URL(s.url()).hash, '');
     const backup = dialog(s).getByRole('link', { name: '下载本次原件 ZIP' });
     assert.match(await backup.getAttribute('href'), /^blob:/);

@@ -1,4 +1,3 @@
-const { openAssessment } = require('./verify-workspace.cjs');
 // 使用独立设备上下文验证两种新交付。传 --demo 可另测本地演示宿主。
 const assert = require('node:assert/strict');
 const { readFile } = require('node:fs/promises');
@@ -26,20 +25,17 @@ async function download(p, label, expected) {
 }
 
 async function publish(p, type) {
-  await openAssessment(p);
-  const setup = p.locator('.workspace');
-  await input(setup, 'kind').selectOption(type === 'link' ? 'repo' : 'file');
+  await click(p, '发布数据');
+  const setup = dialog(p);
   if (type === 'link') {
-    await input(setup, 'url').fill(url);
-    await click(setup, '仅传链接');
-  } else await input(setup, 'files').setInputFiles(source);
-  await p.locator('.file-info small[title]').waitFor();
+    await click(setup, '开放链接');
+    await setup.locator('[data-source-url]').fill(url);
+  } else await setup.locator('[data-source-file]').setInputFiles(source);
+  await setup.locator('[data-source-hash]').waitFor();
   if (type === 'result') await input(setup, 'delivery').selectOption(type);
-  assert.equal(await input(setup, 'delivery').inputValue(), type);
   await input(setup, 'title').fill(title[type]);
-  await input(setup, 'description').fill('按约定范围交付');
+  await input(setup, 'summary').fill('按约定范围交付');
   await input(setup, 'price').fill('0.01');
-  await click(p, '去社区发布');
   assert.equal(await input(dialog(p), 'delivery').inputValue(), type);
   if (type === 'link') assert.ok(await dialog(p).locator('[data-sample]').isDisabled());
   await click(dialog(p), '确认发布');
@@ -132,6 +128,7 @@ async function verify({ page, service }) {
   assert.ok(l.delivered && l.status === 'confirmed');
   console.log('仅传链接、保留参数及片段、未签收禁评、重新打开后签收通过');
 
+  await click(s, '数据广场');
   await publish(s, 'result');
   await order(b, 'result');
   await click(s, '我的交易');

@@ -1,4 +1,4 @@
-const { openAssessment, marketTab } = require('./verify-workspace.cjs');
+const { marketTab } = require('./verify-workspace.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { readFile } = require('node:fs/promises');
@@ -21,7 +21,7 @@ async function verify() {
     const errors = [], posts = [], urls = [];
     const click = (root, name) => root.getByRole('button', { name, exact: true }).click();
     const dialog = p => p.locator('dialog[open]');
-    const setup = (p, name) => p.locator('.workspace [name=' + name + ']');
+    const setup = (p, name) => dialog(p).locator('[name=' + name + ']');
     const file = (name, data) => ({ name, mimeType: 'text/plain', buffer: Buffer.from(data) });
     const active = p => p.locator('.trade').first();
     for (const p of [seller, buyer]) {
@@ -60,23 +60,17 @@ async function verify() {
 
     const first = file('secretA.txt', 'SECRET-RAW-MARKER\n' + 'abc'.repeat(400000) + '\n' + '公开示例\n'.repeat(97));
     const second = file('secretB.txt', 'SECRET-RAW-END\n');
-    for (const kind of ['dataset','stream','file']) {
+    for (const kind of ['dataset','recovered','file']) {
       const title = '测试交付-' + kind;
-      await openAssessment(seller);
-      await setup(seller, 'kind').selectOption(kind === 'stream' ? kind : 'file');
-      const files = kind === 'dataset' ? [second, first] : [second];
-      await setup(seller, 'files').setInputFiles(files);
-      if (kind === 'dataset') await setup(seller, 'member').selectOption('dataset');
-      await seller.locator('.file-info small[title]').waitFor();
-      if (kind === 'stream') {
-        const before = await seller.locator('.file-info small').getAttribute('title');
-        await setup(seller, 'part').setInputFiles(first);
-        await seller.locator('.file-info small:not([title="' + before + '"])').waitFor();
-      }
+      await marketTab(seller, '数据广场');
+      await click(seller, '发布数据');
+      const files = kind === 'dataset' ? [second, first] : kind === 'recovered'
+        ? [file('recovered.txt', Buffer.concat([second.buffer, first.buffer]))] : [second];
+      await dialog(seller).locator('[data-source-file]').setInputFiles(files);
+      await dialog(seller).locator('[data-source-hash]').waitFor();
       await setup(seller, 'title').fill(title);
-      await setup(seller, 'description').fill('公开描述');
+      await setup(seller, 'summary').fill('公开描述');
       await setup(seller, 'price').fill('0.000002');
-      await click(seller, '去社区发布');
       const publish = dialog(seller);
       assert.equal(await publish.locator('[name=sampleUrl]').count(), 0);
       await publish.locator('[data-sample]').check();
@@ -99,15 +93,16 @@ async function verify() {
         await card.locator('[data-action=sample]').click();
         assert.equal(await dialog(buyer).locator('pre.sample-content').textContent(), sample);
         await click(dialog(buyer), '关闭');
-        // 再次发布时从本机加密副本取样，切换资产后不能带出上次的样本。
+        // 再次发布时复用本机同指纹资产，切换来源后不能带出上次的样本。
         await click(seller, '发布数据');
-        const f = dialog(seller).locator('[name=fingerprint]');
-        const existing = await f.inputValue();
-        await f.selectOption({ label: title });
+        const f = dialog(seller).locator('[data-source-file]');
+        await f.setInputFiles(files);
+        await dialog(seller).getByText(/已关联同指纹资产/).waitFor();
         await dialog(seller).locator('[data-sample]').check();
         await dialog(seller).locator('[name=sampleRate]').fill('1');
         assert.equal(await dialog(seller).locator('.sample-preview pre').textContent(), sample);
-        await f.selectOption(existing);
+        await f.setInputFiles(second);
+        await dialog(seller).locator('[data-source-hash]').filter({ hasText:'sha256:' }).waitFor();
         assert.equal(await dialog(seller).locator('.sample-preview pre').count(), 0);
         assert.ok(!await dialog(seller).locator('[data-sample]').isChecked());
         assert.ok(await dialog(seller).locator('[name=sampleRate]').isDisabled());
@@ -118,7 +113,7 @@ async function verify() {
       await active(buyer).getByText(title).waitFor();
       await click(seller, '我的交易');
       await active(seller).getByText(title).waitFor();
-      if (kind === 'stream') {
+      if (kind === 'recovered') {
         // 丢失本机存储时，卖方必须重新提供能通过指纹核对的文件。
         await seller.evaluate(async () => {
           const { sellerId } = await import('/src/vault.js');
@@ -152,7 +147,7 @@ async function verify() {
         await click(dialog(buyer), '开始接收');
         assert.doesNotMatch(await dialog(buyer).innerText(), /接收码/);
         await click(active(seller), '发送数据');
-        if (kind === 'stream') await dialog(seller).locator('[type=file]').setInputFiles(
+        if (kind === 'recovered') await dialog(seller).locator('[type=file]').setInputFiles(
           file('recovered.txt', Buffer.concat([second.buffer, first.buffer])));
         assert.equal(await dialog(seller).locator('[name=code]').count(), 0);
         await click(dialog(seller), '连接并发送');
@@ -185,7 +180,7 @@ async function verify() {
         await connect('cut');
       }
       await connect();
-      const expected = kind === 'stream' ? Buffer.concat([second.buffer, first.buffer]) : kind === 'file' ? second.buffer
+      const expected = kind === 'recovered' ? Buffer.concat([second.buffer, first.buffer]) : kind === 'file' ? second.buffer
         : Buffer.from(await (await datasetFile(files.map(f => new File([f.buffer], f.name)))).arrayBuffer());
       if (kind === 'dataset') assert.deepEqual(await buyer.evaluate(() => window.offsets), [0, 524288]);
       async function checkDownload() {
@@ -204,12 +199,12 @@ async function verify() {
       await checkDownload();
       await buyer.keyboard.press('Escape');
       assert.ok(await buyer.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-      await openAssessment(buyer);
-      await setup(buyer, 'kind').selectOption('file');
-      await setup(buyer, 'files').setInputFiles(file('renamed.bin', expected));
-      await buyer.locator('.file-info .notice').filter({ hasText: /未获转售许可/ }).waitFor();
-      if (kind !== 'file') assert.match(await buyer.locator('.file-info').innerText(), /字节相同/);
-      assert.equal(await buyer.locator('.publish [data-local=publish]').count(), 0);
+      await marketTab(buyer, '数据广场');
+      await click(buyer, '发布数据');
+      await dialog(buyer).locator('[data-source-file]').setInputFiles(file('renamed.bin', expected));
+      await dialog(buyer).locator('[data-rights]').filter({ hasText: /未获转售许可/ }).waitFor();
+      assert.ok(await dialog(buyer).locator('footer .primary').isDisabled());
+      await click(dialog(buyer), '取消');
       console.log(kind, '传输、签收、重复下载及改名导入后限制转售通过', expected.length, 'bytes');
     }
     assert(!urls.some(u => !u.startsWith(origin)));

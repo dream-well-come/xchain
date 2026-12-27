@@ -3,6 +3,7 @@ import { TeamError, reply, teamSummary, walletAction, teamHealth } from '../rc2/
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { walletBuilds } from '../src/wallet-release.js';
 import { models } from '../src/match.js';
 import { createDemo } from './adapter.js';
 import { createSignals } from './signals.js';
@@ -15,7 +16,8 @@ const types = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript'
 const modelFile = /^\/models\/(?:dist\/[\w.-]+\.(?:js|mjs|wasm)|[\w-][\w.-]*\/(?:config\.json|tokenizer(?:_config)?\.json|onnx\/model_quantized\.onnx))$/;
 
 export function serveDemo(demo = createDemo()) {
-  const team = demo.team;
+  const { team, plugin } = demo;
+  const guard = team || plugin;
   const vectorModels = Object.keys(models).filter(id =>
     existsSync(new URL('../models/' + id + '/onnx/model_quantized.onnx', import.meta.url)) &&
     existsSync(new URL('../models/dist/transformers.min.js', import.meta.url)));
@@ -27,7 +29,7 @@ export function serveDemo(demo = createDemo()) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; script-src 'self' 'wasm-unsafe-eval'; base-uri 'none'; frame-ancestors 'none'");
-    if (team) {
+    if (guard) {
       res.setHeader('Referrer-Policy','no-referrer');
       res.setHeader('Cross-Origin-Resource-Policy','same-origin');
     }
@@ -37,6 +39,9 @@ export function serveDemo(demo = createDemo()) {
         res.writeHead(403).end();
         return;
       }
+      if (plugin && file.startsWith('/api/') && await plugin.guard(req,res,file)) return;
+      if (!plugin && !team && file === '/wallet.html') return res.writeHead(302,{Location:'/'}).end();
+      if (plugin && ['/wallet.html','/login.html'].includes(file)) return res.writeHead(302,{Location:'/#wallet'}).end();
       if (team && file.startsWith('/api/')) {
         if (file === '/api/team-health') return await teamHealth(req,res,demo);
         if (await team.guard(req,res,file)) return;
@@ -89,30 +94,36 @@ export function serveDemo(demo = createDemo()) {
         if (req.method === 'POST' && req.headers['content-type'] === 'application/json') {
           let body = '';
           const limit = team && file === '/api/transfer' ? 34000 : file === '/api/signals' ? 32768 : file === '/api/community' ? 16384 + 6 * MAX_SAMPLE_BYTES : 16384;
+          const canApprove = plugin && ['/api/transfer','/api/community'].includes(file);
           req.setEncoding('utf8');
           for await (const chunk of req) {
             body += chunk;
-            if (body.length > limit) throw new Error('请求过大');
+            if (body.length > limit + (canApprove ? 210000 : 0)) throw new Error('请求过大');
           }
           let data;
           try { data = JSON.parse(body); }
           catch { throw new Error('无效的 JSON 请求'); }
-          if (team) {
-            team.requireDid(req.headers,service.did);
+          if (guard) {
+            guard.requireDid(req.headers,service.did);
             if (!data || Array.isArray(data) || typeof data !== 'object' ||
                 ((file !== '/api/sample' || Object.hasOwn(data,'actor')) && data.actor !== service.did)) {
               throw new TeamError('请核对当前授权身份',403);
             }
           }
+          if (canApprove && data._approval !== undefined) {
+            if (JSON.stringify(data._approval).length > 210000) throw Error('授权过大');
+            body = JSON.stringify({...data,_approval:undefined});
+          }
+          if (body.length > limit) throw Error('请求过大');
           if (file === '/api/transfer' && body.length > 16384 && (!team || data?.action !== 'extensionFund'
               || typeof data.raw !== 'string' || data.raw.length > 32000 || JSON.stringify({...data, raw:''}).length>2048))
             throw new Error('备款请求过大');
           if (file === '/api/sample') return res.end(JSON.stringify(await service.readSample(data.listingId)));
           if (file === '/api/community' && body.length > 16384 &&
-              (!['list','editListing'].includes(data.type) || JSON.stringify({ ...data, sample: undefined }).length > 16384)) throw new Error('请求过大');
+              (!['list','editListing'].includes(data.type) || JSON.stringify({ ...data, sample: undefined, ...(canApprove ? {_approval:undefined} : {}) }).length > 16384)) throw new Error('请求过大');
           if (file === '/api/signals' || file === '/api/transfer' || file === '/api/presence') {
             const state = await service.read();
-            if (team) team.checkQueued(req.headers,service.did);
+            if (guard) guard.checkQueued(req.headers,service.did);
             if (state.did !== data.actor) throw new Error('请核对当前身份');
             if (file === '/api/presence') {
               const ids = new Set(data.ids);
@@ -127,9 +138,10 @@ export function serveDemo(demo = createDemo()) {
       }
       if (file === '/wallet-extension.zip') {
         if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end();
-        const archive = await readFile(new URL('../../../wallet/Web3AI-xChain-Chrome-1.2.0.zip', import.meta.url));
+        const zip = plugin ? walletBuilds.isolated.file : 'Web3AI-xChain-Chrome-1.2.0.zip';
+        const archive = await readFile(new URL('../../../wallet/'+zip, import.meta.url));
         res.setHeader('Content-Type', 'application/zip');
-        res.setHeader('Content-Disposition', 'attachment; filename="Web3AI-xChain-Chrome-1.2.0.zip"');
+        res.setHeader('Content-Disposition', 'attachment; filename="'+zip+'"');
         return res.end(archive);
       }
       if (file === '/wallet.html' || file === '/login.html') {
@@ -144,6 +156,7 @@ export function serveDemo(demo = createDemo()) {
       }
       res.writeHead(404).end();
     } catch (error) {
+      if (plugin && error.prompt) return reply(res,428,{prompt:error.prompt});
       if (error instanceof TeamError) return reply(res,error.code,{error:error.message});
       if (error.code === 'ENOENT') return res.writeHead(404).end();
       res.writeHead(400).end(JSON.stringify({ error: error.message }));

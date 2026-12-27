@@ -2,7 +2,7 @@
 # Run the R5 checks without restarting interactive services or overwriting the release logs.
 set -eu
 cd "$(dirname "$0")/../.."
-export XCHAIN_PYTHON="${XCHAIN_PYTHON:-$PWD/.runtime/python/bin/python}"
+export XCHAIN_PYTHON="${XCHAIN_PYTHON:-$PWD/.runtime/wallet-python/bin/python}"
 export XCHAIN_BIN="${XCHAIN_BIN:-$PWD/.runtime/node/src/bitcoind}"
 export XCHAIN_OPENSSL_LIB="${XCHAIN_OPENSSL_LIB:-$PWD/.runtime/lib/libcrypto.3.dylib}"
 unset RC2_TEST_PORT TRANSFER_TEST_PORT NODE_OPTIONS
@@ -28,7 +28,7 @@ case "$phase" in
     run runtime node --test scripts/runtime-config.test.mjs
     run mindpack mindpack_unit
     run market-js market_unit
-    run sdk "$XCHAIN_PYTHON" -B -m unittest discover -s xchain/04-sdk-python/tests -v
+    run sdk "${SDK_PYTHON:-$PWD/.runtime/python/bin/python}" -B -m unittest discover -s xchain/04-sdk-python/tests -v
     run market-py market_python
     run ledger "$XCHAIN_PYTHON" -B market/community/rc2/verify.py "$XCHAIN_BIN"
     ;;

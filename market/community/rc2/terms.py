@@ -109,10 +109,23 @@ def _party(chain, order, role, lock_height):
                     for e in chain.index.identity_history.get(did,())), '无法核验原单身份授权')
 
 
+def approved(pubkey, digest, signature, purpose):
+    # 旧版节点和签名记录可以在仅有 RC2 SDK 的环境中独立核对。
+    if len(signature) == 2421:
+        return verify(pubkey, digest, signature)
+    if len(signature) != 2425 or not signature.startswith(b'WEB1'):
+        return False
+    try:
+        from web_proof import approved as web_approved
+    except ImportError as exc:
+        raise MarketError('请使用支持网页钱包验签的 Python 环境') from exc
+    return web_approved(pubkey, digest, signature, purpose)
+
+
 def check_listing(body, listing_id, pubkey, signature):
     digest = commitment('listing', body)
     require(body['schema']=='community/listing/2' and digest.hex()==listing_id
-            and verify(pubkey,digest,signature), '挂单编号或卖家签名不符')
+            and approved(pubkey,digest,signature,'listing'), '挂单编号或卖家签名不符')
 
 
 def check_funding(chain, order, txid, vout):
@@ -144,7 +157,7 @@ def check_terms(chain, order, signature, claimant, *, historical=False):
     pub = bytes.fromhex(order['sellerKey'])
     require(order['network'] == 'xctest2' and order['seller'] != order['buyer']
             and (order['wait'],order['margin']) == (6,36)
-            and verify(pub, commitment('order', order), bytes.fromhex(signature)), '签单、身份或收款权限不符')
+            and approved(pub, commitment('order', order), bytes.fromhex(signature), 'order'), '签单、身份或收款权限不符')
     if order['listing']['schema']=='community/listing/2':
         require(order.get('anchor')=='funding/1' and order.get('listingSignature'), '缺少挂单签名或成交存证约定')
         check_listing(order['listing'],order['listingId'],pub,bytes.fromhex(order['listingSignature']))

@@ -17,7 +17,7 @@ test('未配置时从包内启动隔离链，命令行可显式切换', t => {
   const config = runtimeConfig(root, [], {});
   assert.equal(config.demo, false);
   assert.equal(config.node, join(root, '.runtime/node/src/bitcoind'));
-  assert.equal(config.python, join(root, '.runtime/python/bin/python'));
+  assert.equal(config.python, join(root, '.runtime/wallet-python/bin/python'));
   assert.equal(runtimeConfig(root, ['--demo'], {}).demo, true);
   assert.throws(() => runtimeConfig(root, ['--demo', '--isolated'], {}), /用法/);
 });

@@ -149,7 +149,7 @@ test('身份待核暂停依赖身份的写入，不影响浏览和个人资产�
     }
     const html = render(s, { tab: 'demands' }) + render(s, { tab: 'plaza' });
     assert.match(html, /需核实身份/);
-    assert.match(html, /数据评估/);
+    assert.doesNotMatch(html, /数据评估/);
     assert.doesNotMatch(html, /发布需求|发布数据|修改挂单|响应需求/);
     assert.match(dialog(s, 'details', 'L'), /数据详情/);
     assert.doesNotMatch(dialog(s, 'list'), /确认发布/);
@@ -205,9 +205,9 @@ test('开放链接只能以链接交付，不可抽样、上传原件或附买�
   assert.equal(prepare(s, listing).record.delivery, 'link');
   assert.throws(() => prepare(s, { ...listing, sample: {} }), /原件抽样/);
   assert.throws(() => prepare(s, { ...listing, delivery: 'result' }), /交易条件/);
-  assert.match(dialog(s, 'list'), /data-sample disabled/);
-  assert.doesNotMatch(dialog(s, 'list'), /value="key"|value="result"/);
-  assert.match(dialog(s, 'list'), /class="assistant" hidden/);
+  const draft = dialog(s, 'list', '', '', null, { asset:s.assets[0] });
+  assert.match(draft, /data-sample disabled/);
+  assert.doesNotMatch(draft, /value="key"|value="result"|class="assistant"/);
   const elements = { fingerprint: { value: original }, delivery: { value: 'link' } };
   updateDelivery({ elements, querySelector: () => null });
   assert.doesNotMatch(elements.delivery.innerHTML, /value="link"/);

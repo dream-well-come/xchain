@@ -26,8 +26,8 @@ try {
     cpSync(join(root, 'mindpack', name), join(temp, 'mindpack', name), { recursive: true });
   }
   symlinkSync(join(root, 'mindpack/node_modules'), join(temp, 'mindpack/node_modules'), 'dir');
-  for (const name of [market + '/verify-mindpack.cjs', market + '/src/handoff.js', market + '/src/workspace.js',
-    'mindpack/dist/web/server.js', 'mindpack/dist/web/ui.js', 'mindpack/public/workspace.js']) {
+  for (const name of [market + '/verify-mindpack.cjs', market + '/src/mindpack-entry.js',
+    'mindpack/dist/web/server.js', 'mindpack/dist/web/ui.js']) {
     const path = join(temp, name);
     const source = readFileSync(path, 'utf8');
     assert.match(source, /\b4789\b/);

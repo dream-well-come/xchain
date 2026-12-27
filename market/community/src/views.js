@@ -1,3 +1,4 @@
+import { mindPackLink } from './mindpack-entry.js';
 import { coinText } from './coins.js';
 import { esc, icon, action, dataTitle, nameOf, money, stars, when, modelSelect } from './ui.js';
 import { licenses, modes, deliveries, responsesFor, fitsAsset, canSample, canEditListing, canEditDemand, identityIssue, offchainListings, settlementRangeIssue } from './community.js';
@@ -9,9 +10,9 @@ import { disclosed, fileFingerprint, isTransferable } from './trade.js';
 import { pendingSales } from './transfer.js';
 import { resaleLookup } from './rights.js';
 
-const titles = { plaza: '数据广场', demands: '需求广场', assess: '数据评估', trades: '我的交易' };
+const titles = { plaza: '数据广场', demands: '需求广场', trades: '我的交易' };
 
-// 单独更新角标，避免打断搜索、评估或正在编辑的内容。
+// 单独更新角标，避免打断搜索或正在编辑的内容。
 export function showNotices(page, tab, counts) {
   function badge(button, count, demand) {
     const current = button.querySelector('.notice-count');
@@ -53,19 +54,21 @@ export function showNotices(page, tab, counts) {
 
 function header(s, tab, demo) {
   const profile = s.identities.find(i => i.did === s.did);
-  const switching = demo && (!s.chain || s.chain.isolated === true);
+  const switching = demo && !s.chain?.plugin && (!s.chain || s.chain.isolated === true);
   const network = s.chain
     ? `<small title="xctest2 · 仅限测试币">${s.chain.isolated ? '隔离测试链' : s.chain.team ? '团队测试链' : 'xctest2'} #${esc(s.chain.height)}</small>`
     : demo ? '<small title="使用样例记录，不连接真实公链">本地演示</small>' : '';
-  const assessing = s.workspace && tab === 'assess';
-  const tabs = Object.entries(titles).filter(([key]) => !s.workspace || key !== 'assess');
-  const brand = assessing ? '<h1>数据评估</h1>' : s.workspace ? '数据市场' : 'DataSovereign';
+  const tabs = Object.entries(titles);
+  const brand = s.workspace ? '数据市场' : 'DataSovereign';
+  const wallet = s.chain?.plugin
+    ? `<button class="soft" data-wallet-connect title="xChain Wallet · 隔离链">${s.chain.guest ? '连接钱包' :
+      `<span>DID ${esc(s.did.slice(0,6))}</span>协议余额 ${coinText(s.chain.protocolBalance)}`}</button>` : '';
   return `<header><div class="wrap row">
-    <div class="brand"><span></span>${brand}</div>
-    ${assessing ? '' : '<nav>' + tabs.map(([key, label]) => action('tab', key, icon(key) + label, tab === key ? 'active' : '')).join('') + '</nav>'}
-    <div class="row session">${network}
+    <div class="market-title"><div class="brand"><span></span>${brand}</div>${s.workspace ? mindPackLink() : ''}</div>
+    <nav>${tabs.map(([key, label]) => action('tab', key, icon(key) + label, tab === key ? 'active' : '')).join('')}</nav>
+    <div class="row session">${network}${wallet}
     ${action('refresh', '', icon('refresh') + '<span class="sr">刷新记录</span>', 'refresh')}
-    ${action('reputation', s.did, `<b class="avatar">${esc((profile?.name || s.did).slice(0, 1).toUpperCase())}</b><span>${nameOf(s, s.did)}</span>`, 'account')}
+    ${wallet ? '' : action('reputation', s.did, `<b class="avatar">${esc((profile?.name || s.did).slice(0, 1).toUpperCase())}</b><span>${nameOf(s, s.did)}</span>`, 'account')}
     ${switching ? `<label class="switch">${icon('down')}<select aria-label="${s.chain ? '切换测试身份' : '切换演示身份'}">${s.identities.map(i =>
       `<option value="${esc(i.did)}" ${i.did === s.did ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>` : ''}
     </div></div></header>`;
@@ -119,7 +122,7 @@ function card(s, item, demand, score, responses, analysis, now, canPromote) {
       (offchainListings(s) ? action('withdraw', id, '撤销挂单') : '')
       : '已响应需求或发起交易，不能修改' + (offchainListings(s) ? '或撤销' : '');
   }
-  let actions = demand ? action('assess-demand', id, '数据评估', 'outline') : action('assess-listing', id, '评估和匹配', 'outline');
+  let actions = '';
   const warning = demand ? demandBudgetNotice(s, item) : '';
   if (demand && !warning && (writable || own)) actions += action('respond', id,
     own ? `查看响应 (${responses.length})` : responses.some(l => l.seller === s.did) ? '已响应' : '响应需求', 'soft');
@@ -170,6 +173,12 @@ function browse(s, filters, useMatcher) {
   const kind = demand ? '需求' : '挂单';
   const empty = filters.owner === 'mine' && !query && !selected.length
     ? `暂无我发布的有效${kind}` : `暂无匹配的${kind}`;
+  const firstVisit = s.chain?.plugin && !query && !selected.length && (!filters.owner || filters.owner === 'all') &&
+    (demand ? !s.demands.length : !s.listings.length);
+  const noRows = firstVisit
+    ? `<div class="empty market-start"><b>本机隔离链暂无${kind}</b><p>${s.chain.guest ? '连接钱包后，' : ''}${demand
+        ? '可发布需求，说明需要的数据、预算和交付期限。' : '可从本地文件、文件夹或开放链接发布第一份数据。'}</p></div>`
+    : `<div class="empty">${empty} ${action('clear', '', '清除筛选')}</div>`;
   const { items, choices } = tagStats(browseRows(s, filters), selected);
   const now = Date.now();
   const { page, pages, rows } = paginate(orderRows(items, filters, now), filters.page);
@@ -211,7 +220,7 @@ function browse(s, filters, useMatcher) {
   ${selected.length ? `<div class="selected-tags"><small>同时包含</small>${selected.map(t =>
     action('category', t, esc(t) + icon('close'), 'selected-tag')).join('')}${action('category', '', '清空标签')}</div>` : ''}
   <div class="grid">${rows.map(i => card(s, i, demand, scores?.get(i.id), demand && responsesFor(s, i, listings, rights),
-    filters.explanations?.get(i.id), now, canPromote(i))).join('') || `<div class="empty">${empty} ${action('clear', '', '清除筛选')}</div>`}</div>
+    filters.explanations?.get(i.id), now, canPromote(i))).join('') || noRows}</div>
   ${pages > 1 ? `<div class="pager">${page ? action('page', page - 1, '上一页', 'outline') : ''}
     <small>第 ${page + 1} / ${pages} 页</small>${page + 1 < pages ? action('page', page + 1, '下一页', 'outline') : ''}</div>` : ''}`;
 }
@@ -282,6 +291,20 @@ function transferLabel(t, seller) {
   return isConfirmed(t) ? link ? '核验链接' : result ? '核验结果' : '核验原件' : '';
 }
 
+// 评价和回复独立标记，链上评价也可能收到本机回复。
+export function recordBadge(offchain, id) {
+  if (offchain !== true) return '';
+  const valid = typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
+  return ' <span class="level"' + (valid ? ' title="记录编号 ' + id + '"' : '') +
+    '>本机链下记录' + (valid ? ' · ' + id.slice(0, 10) + '…' : '') + '</span>';
+}
+
+export function reviewReply(r) {
+  if (r.reply == null) return '';
+  const label = r.replyOffchain === true ? '回复' : '公开回复';
+  return `<p>${label}　${esc(r.reply)}${recordBadge(r.replyOffchain, r.replyId)}</p>`;
+}
+
 function tradeCard(s, t) {
   const peer = peerOf(t, s.did);
   const l = s.listings.find(l => l.id === t.listingId);
@@ -296,8 +319,8 @@ function tradeCard(s, t) {
     <div class="terms">${action('reputation', peer, nameOf(s, peer))}<i></i>${modes[t.mode ?? l?.mode] || ''} · ${deliveries[t.delivery ?? l?.delivery] || ''}<i></i>${statusOf(t)}</div>
     ${tradeNotices(t, s.chain?.height)}
     ${isConfirmed(t) && !eligible ? '<small>买家签收后双方可评价。</small>' : ''}
-    ${reviews.map(r => `<div class="note"><b>${r.author === s.did ? '我的评价' : '对方评价'}</b> ${stars(r.score)}
-      <p>${esc(r.text)}</p>${r.reply != null ? `<p>公开回复　${esc(r.reply)}</p>` : writable && r.author === peer ? action('reply', r.id, '回复评价') : ''}</div>`).join('')}
+    ${reviews.map(r => `<div class="note"><b>${r.author === s.did ? '我的评价' : '对方评价'}</b> ${stars(r.score)}${recordBadge(r.offchain, r.id)}
+      <p>${esc(r.text)}</p>${r.reply != null ? reviewReply(r) : writable && r.author === peer ? action('reply', r.id, '回复评价') : ''}</div>`).join('')}
     <footer><small>${t.network === 'xctest2' ? '订单 ' + esc(t.id) : esc(t.txId || t.id)}</small>${action('trade', t.id, '交易详情', 'outline')}
     ${transfer ? action('transfer', t.id, transfer, 'primary') : ''}
     ${t.network !== 'xctest2' && !local && s.canDeliver && seller && isConfirmed(t) && !t.delivered ? action('deliver', t.id, '执行交付', 'primary') : ''}
@@ -313,6 +336,7 @@ function trades(s) {
 }
 
 function render(s, filters, demo, useMatcher) {
+  if (!Object.hasOwn(titles, filters.tab)) filters = { ...filters, tab: 'plaza' };
   const { tab } = filters;
   const issue = identityIssue(s);
   const labels = { list: '挂单', review: '评价', reply: '回复', statement: '来源声明' };
@@ -322,7 +346,7 @@ function render(s, filters, demo, useMatcher) {
     return `<div class="notice">${esc(labels[r.type] || '记录')} · ${status} · ${esc(r.txId.slice(0, 12))}…
       ${retry && !issue ? action('retryRecord', r.txId, '重试原交易', 'outline') : ''}</div>`;
   }).join('');
-  const page = tab === 'assess' ? '<div class="assessment"></div>' : tab === 'trades'
+  const page = tab === 'trades'
     ? trades(s)
     : browse(s, filters, useMatcher);
   return header(s, tab, demo) + `<main class="wrap">${issue ? `<div class="notice">${esc(issue)}</div>` : ''}${pending}${page}</main>`;

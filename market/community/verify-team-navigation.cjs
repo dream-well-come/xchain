@@ -1,4 +1,4 @@
-// 本机团队数据提炼导航验收，只访问 4797 的空白实例，不操作钱包账户。
+// 本机团队 MindPack导航验收，只访问 4797 的空白实例，不操作钱包账户。
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -29,10 +29,11 @@ async function run() {
       return route.abort();
     });
     await page.goto(origin+'/');
-    for(const [tab, target] of Object.entries({market:'/',assess:'/#assess',wallet:'/wallet.html',chain:'/chain.html'})) {
-      assert.equal(await page.locator('a[data-ws='+tab+']').getAttribute('href'),market+target);
-    }
-    console.log('PASS 2 数据提炼的市场、评估、钱包、节点四处导航均指向 4197');
+    await page.locator('a[data-ws=market]').waitFor();
+    assert.equal(await page.title(),'MindPack');
+    assert.equal(await page.locator('a[data-ws=market]').getAttribute('href'),market+'/');
+    assert.equal(await page.locator('.workspace-bar,[data-ws=wallet],[data-ws=assess]').count(),0);
+    console.log('PASS 2 独立 MindPack 仅保留返回当前市场的链接');
     await page.locator('[data-a=go][data-v=connect]').click();
     await page.locator('[data-a=openMarket]').click();
     assert.equal(await page.locator('#marketHost').inputValue(),market);

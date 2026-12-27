@@ -69,7 +69,7 @@ for (const kind in destinations) for (const delivery of ['key','result','link'])
     const { s, b, listing, demand, list, edit, buy, offer } = fixture(host, { kind, mode, license, delivery });
     const editing = dialog(s, 'editListing', 'L');
     verifySelectors(setup(s, null), s.chain);
-    verifySelectors(dialog(s, 'list'), s.chain, kind);
+    verifySelectors(dialog(s, 'list', '', '', null, { asset:s.assets[0] }), s.chain, kind);
     verifySelectors(editing, s.chain, kind);
     assert.equal(fits(demand, listing, s.chain), allowed);
     const order = dialog(b, 'buy', 'L');
@@ -112,7 +112,7 @@ for (const kind in destinations) for (const delivery of ['key','result','link'])
   });
 }
 
-// 数据提炼草稿当前只允许整包原件，和普通市场发布是独立入口。
+// MindPack 草稿当前只允许整包原件，和普通市场发布是独立入口。
 for (const host of hosts) for (const mode in modes) for (const license in licenses)
 for (const delivery of ['key','result','link']) {
   const allowed = mode === 'bundle' && delivery === 'key';

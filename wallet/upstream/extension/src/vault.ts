@@ -112,23 +112,6 @@ export async function open(v: Vault, pass: string) {
     throw Error('密码错误或备份已损坏，请检查后重试')
   }
 }
-export async function saveVault(next: Vault, previous?: Vault) {
-  await navigator.locks.request('xchain-vault', async () => {
-    const { vault } = await chrome.storage.local.get('vault')
-    if (vault?.ciphertext !== previous?.ciphertext) throw Error('钱包已在另一窗口更新，请重新打开')
-    await chrome.storage.local.set({ vault: next })
-  })
-}
-export function download(v: Vault) {
-  const url = URL.createObjectURL(
-    new Blob([JSON.stringify(validate(v), null, 2)], { type: 'application/json' }),
-  )
-  const a = document.createElement('a')
-  a.href = url
-  a.download = 'xChain-RC2-' + v.address.slice(-8) + '.json'
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 30000)
-}
 // Keep the v1.0.1 derivation and associated data for previously signed, pending payments.
 async function journalKey(seed: Uint8Array) {
   const k = await subtle.importKey('raw', new Uint8Array(seed), 'HKDF', false, ['deriveKey'])
@@ -185,7 +168,7 @@ export async function unpack(seed: Uint8Array, v: DraftRecord) {
     subtle.decrypt({ name: 'AES-GCM', iv, additionalData }, key, ciphertext)
   try {
     const body = await decrypt(note(v)).catch((e) => {
-      if (__LAB__ || e?.name !== 'OperationError') throw e
+      if (__LAB__ || __FOLLOWER__ || e?.name !== 'OperationError') throw e
       return decrypt(legacyTeamNote(v))
     })
     return { raw: new TextDecoder().decode(body), txid: v.txid }

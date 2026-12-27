@@ -47,9 +47,32 @@ def team_health(chain, database):
     return dict(ready=True, network='xctest2', height=height, claimantAgeMs=beat['ageMs'])
 
 
-def gateway(market, database, session, sandbox=None):
+def gateway(market, database, session, sandbox=None, portal=None):
+    if portal:
+        from plugin import Approval
+    else:
+        Approval = ()
     team=getattr(market, 'team_funds', None) if not sandbox else None
     def dispatch(op, did=None, **args):
+        if portal and portal.lab and op=='confirmTransfers':
+            # Extension transfers go straight to its own backend. Never mine on an
+            # external network, or while an order is being processed by this gateway.
+            with exclusive(database):
+                if sandbox.client.call('getrawmempool'):
+                    require(not sandbox.client.call('getnetworkinfo')['networkactive'], '节点未隔离')
+                    sandbox.mine()
+                    market.chain.sync()
+            return True
+        if portal and op=='plugin':
+            with exclusive(database):
+                if args['action']=='connect':
+                    return portal.connect(args['data'].get('snapshot'))
+                require(args['action']=='authorize','未知授权')
+                return portal.authorize(args['data'])
+        if portal and op=='session':
+            user=args.get('pluginDid')
+            require(user=='visitor' or user in market.wallets and user not in portal.hidden,'插件会话已失效')
+            return user
         if op == 'teamHealth':
             require(team and did is None and not args, '仅用于团队状态核对')
             return team_health(market.chain, database)
@@ -65,7 +88,11 @@ def gateway(market, database, session, sandbox=None):
                 user=session(args.get('cookie',''))
             require(user in market.wallets, '请先通过宿主身份验证')
             return user
-        require(did in market.wallets, '身份不可用')
+        if portal:
+            require(did not in portal.hidden and (did in market.wallets or
+                    did=='visitor' and op in ('snapshot','chainStatus')), '请先连接钱包')
+        else:
+            require(did in market.wallets, '身份不可用')
         if op=='wallet' and not sandbox and not team:
             # 外接钱包需由宿主提供独立、已授权的余额来源。
             return dict(mode='xctest2')
@@ -92,6 +119,12 @@ def gateway(market, database, session, sandbox=None):
                 from wallet_summary import isolated_summary
                 return isolated_summary(market,did)
             if op=='snapshot':
+                if portal:
+                    state=portal.snapshot(did)
+                    if did!='visitor':
+                        from wallet_summary import isolated_summary
+                        state['chain']['protocolBalance']=isolated_summary(market,did)['available']
+                    return state
                 state=market.snapshot(did)
                 state['chain']['isolated']=bool(sandbox)
                 if team:
@@ -107,10 +140,19 @@ def gateway(market, database, session, sandbox=None):
                 raise ValueError('未知请求')
         return sandbox.confirm(result,action) if sandbox else result
 
+    def handle(op, did=None, approval=None, **args):
+        if portal and op in ('submit','transfer'):
+            require(did in market.wallets and did not in portal.hidden and portal.lab, '请用隔离链插件登录')
+            with market.wallets[did].signer.operation(did,dict(op=op,**args),approval):
+                return dispatch(op,did,**args)
+        return dispatch(op,did,**args)
+
     print(json.dumps(dict(ready=True)),flush=True)
     for line in sys.stdin:
         try:
-            response=dict(result=dispatch(**json.loads(line)))
+            response=dict(result=handle(**json.loads(line)))
+        except Approval as e:
+            response=dict(prompt=e.prompt)
         except Exception as e:
             # 不把节点日志、认证文件、签名、请求内容或解锁脚本写到页面及日志。
             print('RC2 请求未完成',type(e).__name__,file=sys.stderr)
@@ -130,7 +172,13 @@ if __name__=='__main__':
         with ExitStack() as stack:
             root=stack.enter_context(temporary_root())
             demo=Sandbox(stack.enter_context(node(args.isolated,root)),root)
-            gateway(stack.enter_context(demo.market()),root/'chain.db',None,demo)
+            market=stack.enter_context(demo.market())
+            portal=None
+            if os.getenv('WEB3AI_PLUGIN')=='isolated':
+                from plugin import Portal,wallet_service
+                stack.enter_context(wallet_service(demo))
+                portal=Portal(market,demo,'http://127.0.0.1:'+os.environ['PORT'])
+            gateway(market,root/'chain.db',None,demo,portal)
     else:
         # 由宿主提供已授权钱包、节点、保管服务和会话解析器，禁止回退到演示签名器。
         provider=runpy.run_path(str(args.provider.resolve(strict=True)))

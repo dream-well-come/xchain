@@ -1,10 +1,10 @@
 import type { Coin } from './core'
 
-const genesis = '514f3100cc9c337459762a37d658d8c646fadc1b9aa57a282ab6372f00f24d9e'
-const checkpoint = 'eb3ff50ffac03f757d5d0d509c9490b299fe24fa843622f079f78607a1b08224'
-// The local lab shares the first 102 blocks with the team chain.
-const teamAnchor = '59460c0c92a4012954741cab6a98df49337c2deee5998724aae2323562da98f6'
+import { validNetwork } from './network'
 export type Entry = {
+  superseded?: boolean
+  kind?: 'funding' | 'release'
+  principal?: number
   to?: string | null
   txid: string
   delta: number
@@ -17,8 +17,9 @@ export type Entry = {
 export type Snapshot = {
   network: string
   genesis: string
-  checkpoint: string
-  teamAnchor?: string
+  checkpoint: string | null
+  lab?: boolean
+  teamAnchor?: string | null
   height: number
   tip: string
   feePerKb: number
@@ -43,15 +44,16 @@ const units = (n: number) => Number.isSafeInteger(n) && n >= 0
 export class Rejected extends Error {}
 async function request<T>(path: string, raw?: string): Promise<T> {
   const reading = raw === undefined
-  const send = () => fetch(__API__ + '/v1/' + path, {
-    method: reading ? 'GET' : 'POST',
-    credentials: 'omit',
-    redirect: 'error',
-    cache: 'no-store',
-    headers: reading ? undefined : { 'Content-Type': 'application/json' },
-    body: reading ? undefined : JSON.stringify({ raw }),
-    signal: AbortSignal.timeout(15000),
-  })
+  const send = () =>
+    fetch(__API__ + '/v1/' + path, {
+      method: reading ? 'GET' : 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      cache: 'no-store',
+      headers: reading ? undefined : { 'Content-Type': 'application/json' },
+      body: reading ? undefined : JSON.stringify({ raw }),
+      signal: AbortSignal.timeout(15000),
+    })
   let r: Response
   try {
     r = await send()
@@ -76,18 +78,12 @@ async function request<T>(path: string, raw?: string): Promise<T> {
   if (!data) throw Error('服务响应不完整')
   return data
 }
-export async function balance(address: string) {
-  const s = await request<Snapshot>('wallet/' + encodeURIComponent(address))
-  if (
-    s.address !== address ||
-    s.network !== 'xctest2' ||
-    s.genesis !== genesis ||
-    s.checkpoint !== checkpoint ||
-    (!__LAB__ && s.teamAnchor !== teamAnchor) ||
-    !units(s.height) ||
-    s.height < 102 ||
-    !hex(s.tip)
-  )
+export async function balance(address: string, combined?: { account: string; daily: string }) {
+  if (combined && !__API__.startsWith('http://127.0.0.1:'))
+    throw Error('合并余额只支持本机钱包服务')
+  const query = combined ? '?' + new URLSearchParams(combined) : ''
+  const s = await request<Snapshot>('wallet/' + encodeURIComponent(address) + query)
+  if (s.address !== address || !validNetwork(s, __API__))
     throw Error('网络或区块校验失败，已暂停转账')
   if (
     ![s.available, s.pending, s.immature, s.feePerKb, s.dust].every(units) ||
@@ -100,6 +96,9 @@ export async function balance(address: string) {
     !s.history.every(
       (e) =>
         hex(e.txid) &&
+        (e.superseded === undefined || typeof e.superseded === 'boolean') &&
+        (e.kind === undefined ||
+          (['funding', 'release'].includes(e.kind) && units(e.principal!))) &&
         (e.to == null || typeof e.to === 'string') &&
         Number.isSafeInteger(e.delta) &&
         (e.fee === null || units(e.fee)) &&
@@ -121,22 +120,48 @@ export async function transmit(
 }
 export const journal = async (): Promise<DraftRecord | undefined> =>
   (await chrome.storage.local.get('sending')).sending
+function completed(e: Entry) {
+  return (
+    (e.state === 'confirmed' && units(e.confirmations) && e.confirmations > 0) ||
+    ((e.state === 'detached' || e.state === 'unknown') && e.superseded === true)
+  )
+}
+
+export function blocksSpending(e: Entry) {
+  return e.delta < 0 && !completed(e)
+}
+
+function resolvedJournal(s: Snapshot, j: DraftRecord) {
+  const matches = s.history.filter((e) => e.txid === j.txid)
+  return matches.length === 1 && completed(matches[0])
+}
+
+// Funding confirmation already owns xchain-payment. Consult the same verified
+// snapshot without taking that lock a second time or modifying the journal.
+export async function paymentPending(s: Snapshot) {
+  const j = await journal()
+  return s.history.some(blocksSpending) || (!!j && !resolvedJournal(s, j))
+}
+
 export async function reconcile(s: Snapshot) {
   const j = await journal()
-  const outgoing = s.history.some((e) => e.delta < 0 && e.state !== 'confirmed')
+  const outgoing = s.history.some(blocksSpending)
   if (!j) return outgoing
-  const e = s.history.find((e) => e.txid === j.txid)
-  if (e?.state === 'confirmed' && e.confirmations > 0) {
-    await navigator.locks.request('xchain-payment', async () => {
-      if ((await journal())?.txid === j.txid) await chrome.storage.local.remove('sending')
+  if (resolvedJournal(s, j)) {
+    return navigator.locks.request('xchain-payment', async () => {
+      const current = await journal()
+      if (current && current.txid !== j.txid) return true
+      if (current) await chrome.storage.local.remove('sending')
+      return outgoing
     })
-    return outgoing
   }
+  const e = s.history.find((e) => e.txid === j.txid)
   if (!e) {
     let state: Entry['state'] = 'unknown'
     try {
       const result = await request<Entry>('tx/' + j.txid)
-      if (result.txid === j.txid && ['pending', 'detached'].includes(result.state)) state = result.state
+      if (result.txid === j.txid && ['pending', 'detached'].includes(result.state))
+        state = result.state
     } catch {
       /* treat missing acknowledgements as unresolved */
     }
@@ -164,6 +189,8 @@ export function money(n: number) {
   const v = String(Math.abs(n)).padStart(9, '0')
   const part = v.slice(-8).replace(/0+$/, '')
   return (
-    (n < 0 ? '−' : '') + v.slice(0, -8).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (part ? '.' + part : '')
+    (n < 0 ? '−' : '') +
+    v.slice(0, -8).replace(/\B(?=(\d{3})+(?!\d))/g, ',') +
+    (part ? '.' + part : '')
   )
 }

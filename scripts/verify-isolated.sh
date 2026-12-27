@@ -3,8 +3,9 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 export XCHAIN_BIN="${XCHAIN_BIN:-$root/.runtime/node/src/bitcoind}"
-export XCHAIN_PYTHON="${XCHAIN_PYTHON:-$root/.runtime/python/bin/python}"
-export PORT=4178
+export XCHAIN_PYTHON="${XCHAIN_PYTHON:-$root/.runtime/wallet-python/bin/python}"
+export PORT=44173
+export XCHAIN_OPENSSL_LIB="${XCHAIN_OPENSSL_LIB:-$root/.runtime/lib/libcrypto.3.dylib}"
 phase=${1:?Pass ui, market, or network}
 logs="${VERIFY_LOGS:-$root/logs}"
 mkdir -p "$logs"
@@ -44,14 +45,22 @@ start_launcher() {
 case "$phase" in
   ui)
     start_launcher
-    run ui-rc2 node scripts/verify-ui.cjs --isolated
-    run layout-rc2 node scripts/verify-layout.cjs --isolated
+    run ui-rc2 node scripts/verify-ui.cjs --lite
+    run layout-rc2 node scripts/verify-layout.cjs --lite
+    stop_launcher
+    # These three fixtures supply their own demo snapshots, never a plugin session.
+    node market/community/demo/server.js > "$logs/demo-fixtures.log" 2>&1 &
+    unified_pid=$!
+    for attempt in {1..40}; do
+      if grep -q 'DataSovereign' "$logs/demo-fixtures.log"; then break; fi
+      sleep 0.1
+    done
+    kill -0 "$unified_pid" || exit 1
     run browser-owner node market/community/verify-owner.cjs
     run browser-edit node market/community/verify-edit.cjs
     run browser-notifications node market/community/verify-notifications.cjs
     stop_launcher
-    run mindpack-webrtc node market/community/verify-mindpack.cjs "$XCHAIN_BIN" ./mindpack
-    run mindpack-cloud node market/community/verify-mindpack.cjs "$XCHAIN_BIN" ./mindpack --cloud
+    run mindpack-handoff node scripts/qa/run-handoff.mjs
     ;;
   market)
     run listing-refresh node scripts/qa/verify-listing-refresh.cjs "$XCHAIN_BIN"

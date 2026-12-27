@@ -1,24 +1,25 @@
-# Web3AI 合版 V0.8 源码
+# Web3AI 简化版源码与构建
 
-在解压后的 Web3AI-V0.8-Source 中执行 `shasum -a 256 -c SHA256SUMS`。清单覆盖其自身以外的全部文件。
-源码包括社区、数据工具、数据提炼、钱包、团队接入、节点、两套 RC2 SDK、构建脚本和自动化测试。
-官方 Chrome ZIP 仅用于上游逐文件校验。联调版由钱包源码与 wallet/src 内的补丁构建。
-本版统一按测试币显示和填写金额，支持 8 位小数。请参阅[本版验收记录](R10.md)。
-隐藏目录 .runtime 保留依赖许可、Python wheel 和钱包离线 npm 包，不包含已安装环境。
+本分支从合版 V0.8 分出，包含社区、MindPack、xChain RC2 节点与两套 SDK、钱包 2.1.0 源码和测试。获取后可在根目录执行 `shasum -a 256 -c SHA256SUMS`。清单覆盖自身以外的版本控制文件。生成的插件 ZIP 单独附带摘要。
 
-## 本地开发
+## 本地构建
 
-建议使用 Intel macOS、Node.js 22.13.1 以上、npm 10、Python 3.12、unzip、patch 和 Xcode 命令行工具。
-先按 [README](README.md) 和 [构建依赖](scripts/macos-intel-deps.txt) 准备开发环境。
-完整构建需要 npm、Python 依赖及原生开发库。缺少缓存时需联网安装。
+本次验证环境为 Intel macOS、Node.js 22.13.1 以上、npm 10、Python 3.12、支持 ML-DSA-44 的 OpenSSL 3.5 以上。构建节点需要 Xcode 命令行工具和[原生依赖](scripts/macos-intel-deps.txt)。先将 Python 3.12 设为当前 `python3`。准备依赖时可用已有的 conda 或 micromamba 根据显式列表创建独立环境。
 
 ```sh
+export XCHAIN_DEPS=/absolute/path/to/native-deps
+export XCHAIN_OPENSSL_LIB="$XCHAIN_DEPS/lib/libcrypto.3.dylib"
+JOBS=4 bash scripts/build-node.sh
 bash scripts/build-apps.sh
-node start.mjs --demo
+node start.mjs --isolated
 ```
 
-节点源码和构建说明见 [xchain](xchain/01-node/README.md)。预编译节点、已安装依赖、dist、联调版 ZIP 及历史测试日志均不在本源码包。
-部署文档中的安装脚本和预编译目录适用于 Mac 运行包。团队链接入另需已授权的本机私有环境，参见 [团队说明](scripts/team/README.md)。
-请仅使用测试币。原始组件许可与分发范围见 [来源说明](SOURCES.md) 和 [xChain 声明](xchain/NOTICE.md)。
+已有可用 RC2 节点时可跳过节点编译并将 `XCHAIN_BIN` 指向 bitcoind。若使用相同平台的离线 Python 依赖，可在构建节点后用 `WEB3AI_PYTHON=python3.12 bash scripts/install-runtime.sh` 初始化或修复环境。该命令不构建网页和插件。
 
-公开版基于 R10 源码归档，原始本地包 SHA-256 为 `1dcfcca5c9032440170cf31f576adfc5eb6d65d1ecbc337e7a4d970b998c5d54`。发布时调整了版本说明、团队连接配置和校验清单。校验公开附件请使用发布页的 SHA256SUMS.txt。
+- MindPack 由 npm 构建，社区加载 ES 模块，导航文件来源是 `ui/`。
+- `bash scripts/build-wallet.sh` 校验钱包快照，编译隔离版和团队版。插件包、固定扩展 ID 及其摘要由同一次构建产生。安装见[钱包说明](wallet/README.md)。
+- `.runtime/wallet-python` 用于插件后台和简化版市场，含团队 SDK、HTTP 服务依赖与 cryptography。`.runtime/python` 保留公开 RC2 SDK 独立验证环境。若自定义 `XCHAIN_PYTHON`，需包含前者全部依赖。
+- `.runtime/config.json` 可设置 mode、node、python、libcrypto。可选模式为 isolated 和 demo。命令行与环境变量优先。源码排除已安装环境、节点二进制、构建目录和运行记录。
+- 其他平台请按[节点说明](xchain/01-node/README.md)准备原生依赖和平台对应的 Python 包。钱包的离线依赖按 Intel macOS 打包。其他系统本轮未经验证。
+
+测试命令与结果见 [LITE-TESTS.md](LITE-TESTS.md)。上游组件保留各自许可与署名，见 [SOURCES.md](SOURCES.md)。

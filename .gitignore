@@ -19,6 +19,7 @@ operator.json
 /.stage/
 /.codex-build/
 /logs/
+/.runtime/mindpack-home/
 /.runtime/config.json
 /.runtime/python/
 /.runtime/wallet-python/

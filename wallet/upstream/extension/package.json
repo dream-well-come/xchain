@@ -1,10 +1,12 @@
 {
   "name": "xchain-rc2-wallet",
-  "version": "1.2.0",
+  "version": "2.1.0",
   "type": "module",
   "private": true,
   "scripts": {
     "build": "tsc --noEmit && vite build",
+    "build:isolated": "tsc --noEmit && WALLET_ORIGIN=http://127.0.0.1:24971 vite build",
+    "build:team": "tsc --noEmit && WALLET_ORIGIN=http://127.0.0.1:24972 vite build",
     "check": "tsc --noEmit"
   },
   "dependencies": {

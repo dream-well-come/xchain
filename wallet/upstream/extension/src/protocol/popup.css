@@ -1,0 +1,210 @@
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+:root {
+  font:
+    15px/1.55 -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    sans-serif;
+  color: #12233e;
+  background: #f7f9fc;
+}
+body {
+  margin: 0 auto;
+  max-width: 610px;
+  padding: 0 22px 28px;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 20px 0 16px;
+  color: #123460;
+  border-bottom: 1px solid #d9e0ed;
+}
+header span {
+  margin-left: auto;
+  color: #52647a;
+  font-size: 13px;
+  text-align: right;
+}
+header b {
+  flex-shrink: 0;
+}
+h1 {
+  font-size: 25px;
+  line-height: 1.2;
+  margin: 22px 0 12px;
+}
+#source {
+  font-size: 14px;
+  color: #455f7c;
+}
+#origin {
+  font:
+    600 16px/1.5 ui-monospace,
+    monospace;
+  color: #1648b3;
+  overflow-wrap: anywhere;
+}
+#limits,
+#range {
+  font-size: 13px;
+  color: #455f7c;
+  line-height: 1.6;
+}
+#limits strong {
+  color: #874a05;
+}
+#notice {
+  background: #fff5e1;
+  color: #714212;
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+#notice.login {
+  background: #e7f1ff;
+  color: #183c75;
+}
+#home,
+summary {
+  font-weight: 600;
+  color: #1648b3;
+}
+summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+#dismiss {
+  display: block;
+  margin-top: 12px;
+}
+#recovery {
+  margin-bottom: 0;
+}
+#range {
+  margin: 8px 0 0;
+}
+dl {
+  border-radius: 14px;
+  background: white;
+  box-shadow: 0 1px 4px #162f5110;
+}
+dl:not(:empty) {
+  padding: 4px 16px 12px;
+  border: 1px solid #e3e8f1;
+}
+dt {
+  font-size: 13px;
+  color: #566a87;
+  padding-top: 11px;
+}
+dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  font:
+    14px/1.5 ui-monospace,
+    monospace;
+}
+dd:not(:last-child) {
+  padding-bottom: 10px;
+  border-bottom: 1px solid #eff2f6;
+}
+label {
+  display: block;
+  margin: 14px 0 7px;
+  font-weight: 550;
+}
+input:not([type='checkbox']) {
+  display: block;
+  width: 100%;
+  border: 1px solid #b2bfd5;
+  border-radius: 9px;
+  padding: 12px;
+  font: inherit;
+}
+input:focus-visible,
+a:focus-visible,
+summary:focus-visible,
+button:focus-visible {
+  outline: 3px solid #4987f2;
+  outline-offset: 3px;
+}
+input[type='checkbox'] {
+  width: 19px;
+  height: 19px;
+  vertical-align: middle;
+  margin: 0 8px 2px 0;
+}
+.buttons {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 10px;
+  margin: 16px 0;
+}
+button {
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  color: #244165;
+  background: #e2ebf6;
+  border: 0;
+  border-radius: 10px;
+  padding: 13px;
+}
+#approve {
+  background: #174bcb;
+  color: white;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+#error {
+  color: #b83220;
+  font-weight: 600;
+}
+#grants div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+#grants button {
+  flex-shrink: 0;
+}
+
+/* Preserve all account and source information while fitting the collapsed login form. */
+body.login-request {
+  padding-bottom: 12px;
+}
+.login-request header {
+  padding: 12px 0;
+}
+.login-request h1 {
+  margin: 14px 0 8px;
+}
+.login-request p {
+  margin: 8px 0;
+}
+.login-request #rows {
+  margin: 10px 0 4px;
+}
+.login-request dt {
+  padding-top: 7px;
+}
+.login-request dd:not(:last-child) {
+  padding-bottom: 6px;
+}
+.login-request label {
+  margin: 6px 0;
+}
+.login-request .buttons {
+  margin: 12px 0 0;
+}

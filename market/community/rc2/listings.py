@@ -66,17 +66,22 @@ def save(db, signer, state, record, sample, ref):
             if prior:
                 body=_read(prior)
         require(prior and not target,'原挂单已被修改或失效，请核对最新版')
-    published=int(time.time()*1000)
+    fields=signer.listing_fields() if hasattr(signer,'listing_fields') else dict(
+        publishedAt=int(time.time()*1000),nonce=uuid4().hex)
     if target is not None:
         old=visible.get(target)
         require(old and old['seller']==state['did'] and (withdraw or old['fingerprint']==record['fingerprint']),
                 '只能修改或撤销本人仍有效的同一数据挂单，请刷新后重试')
         require(not any(t.get('listingId')==target for t in state['trades']), '已有交易记录的挂单不能修改或撤销')
-        published=old['publishedAt']
-    body=dict(schema='community/listing/2',record=record,sample=sample,publishedAt=published,nonce=uuid4().hex)
+        fields=dict(fields,publishedAt=old['publishedAt'])
+    body=dict(schema='community/listing/2',record=record,sample=sample,**fields)
     digest=commitment('listing',body)
     pubkey=signer.pubkey
-    signature=checked_sign(signer,digest,'xctest2',pubkey=pubkey,keyword_network=True)
+    if hasattr(signer,'message'):
+        signature=signer.message('listing',digest,listing=fields)
+        check_listing(body,digest.hex(),pubkey,signature)
+    else:
+        signature=checked_sign(signer,digest,'xctest2',pubkey=pubkey,keyword_network=True)
     with db:
         db.execute('INSERT INTO signed_listings VALUES (?,?,?,?,?,?)',
                    (digest.hex(),ref,canonical(body),pubkey,signature,target))

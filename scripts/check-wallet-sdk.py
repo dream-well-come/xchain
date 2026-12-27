@@ -1,4 +1,4 @@
-"""Pin the wallet SDK independently of the same-version market package."""
+"""Check the wallet source snapshot and pin its SDK independently of the market."""
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -8,9 +8,23 @@ source = Path(__file__).resolve().parents[1] / "wallet/upstream/sdk"
 filename = "packages/xchain_sdk_python-1.0.0rc2-py3-none-any.whl"
 path = source / filename
 pin = "9a914cea11ce60469f3587c975258839d93d78cf2118d6abd96aba68d61113c7"
+snapshot = "adfaec2d9b364a376cd090d277e6da853a578ff145cf8f6708f1ed27f4b2aee9"
+
+
+def verify_snapshot():
+    root = source.parents[2]
+    raw = (root / "wallet/upstream.sha256").read_bytes()
+    if sha256(raw).hexdigest() != snapshot:
+        raise SystemExit("xChain 钱包 2.1.0 源码清单已变更，请核对上游版本。")
+    for line in raw.decode().splitlines():
+        expected, name = line.split("  ", 1)
+        f = root / name
+        if f.is_symlink() or not f.is_file() or sha256(f.read_bytes()).hexdigest() != expected:
+            raise SystemExit(f"钱包源码校验失败 {name}")
 
 
 def verify(installed=True):
+    verify_snapshot()
     if (source / "SHA256SUMS").read_text().split() != [pin, filename] or sha256(path.read_bytes()).hexdigest() != pin:
         raise SystemExit("团队 SDK 安装包校验失败，已停止。")
     roots = [source]

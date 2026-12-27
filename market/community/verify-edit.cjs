@@ -15,6 +15,8 @@ async function verify() {
     await page.addInitScript(id => sessionStorage.setItem('demo-did', id), did);
     await page.route('**/api/**', async route => {
       const req = route.request();
+      if (req.url() === origin + '/api/presence' && req.method() === 'POST' &&
+          req.headers()['x-demo-did'] === did) return route.fulfill({ json: {} });
       if (req.url() !== origin + '/api/community' || req.headers()['x-demo-did'] !== did) {
         errors.push(req.url());
         return route.abort();
@@ -56,8 +58,16 @@ async function verify() {
     const s = await session('did:demo:alex');
     const read = () => demo.forUser('did:demo:alex').read();
     const original = '会员消费标签包', title = '会员月度标签', demand = '寻找月度消费标签';
-    await s.page.locator('.bar [data-action=list]').click();
-    await s.field('fingerprint').selectOption('demo:1fd488c0');
+    async function openListing() {
+      await s.page.locator('.bar [data-action=list]').click();
+      await s.modal.locator('[data-source-file]').setInputFiles({
+        name:'tags.txt', mimeType:'text/plain', buffer:Buffer.from('sample tags'),
+      });
+      await s.modal.locator('[data-source-hash]').waitFor();
+      await s.field('title').fill(original);
+      await s.field('summary').fill('测试标签说明');
+    }
+    await openListing();
     const price = s.field('price');
     assert.equal(await price.getAttribute('inputmode'), 'decimal');
     for (const value of ['1e-8', '-1', '0.000000001', '01', '0.123456789']) {
@@ -175,8 +185,7 @@ async function verify() {
     console.log('响应后双方编辑入口锁定，成交按更新后的条款及关联需求完成');
 
     // 另一份挂单没有响应。买家在卖家编辑时直接下单，不能追改已确认的条款。
-    await s.page.locator('.bar [data-action=list]').click();
-    await s.field('fingerprint').selectOption('demo:1fd488c0');
+    await openListing();
     await s.field('price').fill('0.0000094');
     await s.submit();
     await s.action(original,'editListing').click();
@@ -195,8 +204,7 @@ async function verify() {
 
     // 买家已打开下单表单，但卖家先撤销，旧表单不能成交。
     const extra = '可撤销的月度标签';
-    await s.page.locator('.bar [data-action=list]').click();
-    await s.field('fingerprint').selectOption('demo:1fd488c0');
+    await openListing();
     await s.field('title').fill(extra);
     await s.field('price').fill('0.0000096');
     await s.submit();

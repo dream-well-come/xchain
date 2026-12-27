@@ -21,9 +21,10 @@ if (major < 22 || (major === 22 && (minor < 13 || (minor === 13 && patch < 1))))
   process.exit(2);
 }
 const { demo, node: executable, python, libcrypto } = config;
-const marketPort = demo ? '4173' : '4178';
+const marketPort = demo ? '4173' : '4179';
 const market = 'http://127.0.0.1:' + marketPort;
-const mindpack = 'http://127.0.0.1:4789';
+const toolPort = demo ? '4789' : '4788';
+const mindpack = 'http://127.0.0.1:' + toolPort;
 const mindpackEntry = resolve(root, 'mindpack/dist/cli.js');
 const children = [];
 const quitting = new AbortController();
@@ -76,7 +77,7 @@ async function ready(url, expectedMode) {
 }
 
 async function checkPorts() {
-  for (const url of [market, mindpack]) {
+  for (const url of [market, mindpack, ...(demo ? [] : ['http://127.0.0.1:24971'])]) {
     const { hostname, port } = new URL(url);
     await new Promise((resolve, reject) => {
       const socket = connect(Number(port), hostname);
@@ -108,10 +109,10 @@ try {
   await checkPorts();
   const localVault = resolve(runtime, 'mindpack-home');
   mkdirSync(localVault, { recursive: true, mode: 0o700 });
-  launch('MindPack', resolve(root, 'mindpack'), [mindpackEntry, 'serve', '--port', '4789'],
+  launch('MindPack', resolve(root, 'mindpack'), [mindpackEntry, 'serve', '--port', toolPort],
     { MINDPACK_HOME: localVault, WEB3AI_MARKET_PORT: marketPort });
   launch('社区', resolve(root, 'market/community'), demo ? ['demo/server.js'] : ['rc2/server.mjs', '--isolated', executable],
-    { PORT: marketPort, ICE_SERVERS: '[]', XCHAIN_PYTHON: python,
+    { PORT: marketPort, WEB3AI_PLUGIN: demo ? '' : 'isolated', ICE_SERVERS: '[]', XCHAIN_PYTHON: python,
       XCHAIN_OPENSSL_LIB: existsSync(libcrypto) ? libcrypto : '' });
   await Promise.all([ready(mindpack + '/'), ready(market + '/api/chain-status', demo ? 'demo' : 'isolated')]);
   console.log('Web3AI 已就绪 ' + market);

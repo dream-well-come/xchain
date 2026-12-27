@@ -1,4 +1,3 @@
-const { openAssessment } = require('./verify-workspace.cjs');
 // 两个真正隔离的浏览器上下文，同一笔真实 RC2 测试链订单。仅在新数据目录运行。
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
@@ -33,15 +32,13 @@ async function checkListingForm(page) {
 }
 
 async function publish(s, showSample = false) {
-  await openAssessment(s);
-  const setup = s.locator('.workspace');
-  await input(setup, 'kind').selectOption('file');
-  await input(setup, 'files').setInputFiles({ name: 'sales.csv', mimeType: 'text/csv', buffer: raw });
-  await s.locator('.file-info small[title]').waitFor();
+  await click(s, '发布数据');
+  const setup = dialog(s);
+  await setup.locator('[data-source-file]').setInputFiles({ name: 'sales.csv', mimeType: 'text/csv', buffer: raw });
+  await setup.locator('[data-source-hash]').waitFor();
   await input(setup, 'title').fill(title);
-  await input(setup, 'description').fill('公开的零售汇总');
+  await input(setup, 'summary').fill('公开的零售汇总');
   await input(setup, 'price').fill('0.00000078');
-  await click(s, '去社区发布');
   await checkListingForm(s);
   await click(dialog(s), '确认发布');
   await dialog(s).locator('.error').filter({ hasText: /至少/ }).waitFor();
@@ -190,7 +187,10 @@ async function verify({ page, service }) {
   await assert.rejects(service.readSample(before.id));
   // 独立撤销同一资产的另一份挂单，不影响原件及已发布的样本。
   await s.locator('.bar [data-action=list]').click();
+  await dialog(s).locator('[data-source-file]').setInputFiles({ name:'sales.csv', mimeType:'text/csv', buffer:raw });
+  await dialog(s).getByText(/已关联同指纹资产/).waitFor();
   await input(dialog(s), 'title').fill('临时出售');
+  await input(dialog(s), 'summary').fill('同一份公开零售汇总');
   await input(dialog(s), 'price').fill('0.011');
   await click(dialog(s), '确认发布');
   const extra = s.locator('.grid .card').filter({ hasText:'临时出售' });

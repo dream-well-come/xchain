@@ -30,6 +30,7 @@ async def exercise():
         for h in [{'origin':'https://invalid.test'},{'host':'invalid.test'},{'x-forwarded-proto':'http'}]:
             await req(403,h={**opts,**h})
         await req(403,path='/v1/status?param=no')
+        await req(403,path='/v1/wallet/ordinary?account=account&daily='+'0'*64)
         await req(404,path='/docs')
         await req(404,path='/rpc')
         await req(405,path='/v1/broadcast')

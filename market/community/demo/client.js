@@ -1,3 +1,4 @@
+import { pluginEntry, useWallet, showWallet, approve } from '../src/plugin-wallet.js';
 import { catalog } from './catalog.js';
 import { mountCommunity } from '../src/app.js';
 import { saveLocalFile, hasLocal, sellerId } from '../src/vault.js';
@@ -7,18 +8,24 @@ import { transferDialog } from '../src/transfer-dialog.js';
 import { marketRoute } from '../src/market-route.js';
 
 const teamEntry = location.origin === 'http://127.0.0.1:4197';
-let did = teamEntry ? null : sessionStorage.getItem('demo-did');
+let did = teamEntry || pluginEntry ? null : sessionStorage.getItem('demo-did');
 let teamDid;
-async function request(input, endpoint = '/api/community', signal) {
+export async function request(input, endpoint = '/api/community', signal) {
   const headers = did ? { 'X-Demo-Did': did } : {};
   const response = await fetch(endpoint, input
     ? { method: 'POST', signal, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
     : { headers, signal });
   if (response.status === 401) {
+    if (pluginEntry) { showWallet(); throw Error('请先连接钱包并授权 DID'); }
     location.replace('/login.html');
     throw new Error('请重新登录');
   }
   const result = await response.json();
+  if (response.status === 428 && pluginEntry && input && !input._approval &&
+      ['/api/community','/api/transfer'].includes(endpoint)) {
+    const approval = await approve(result.prompt,input.actor);
+    return request({...input,_approval:approval}, endpoint, signal);
+  }
   if (!response.ok) throw new Error(result.error);
   return result;
 }
@@ -27,6 +34,7 @@ async function request(input, endpoint = '/api/community', signal) {
 let heartbeat, previous;
 async function read(poll = false) {
   const state = await request(null, '/api/community', poll ? AbortSignal.timeout(8000) : undefined);
+  if (pluginEntry || state.chain?.plugin) useWallet(state);
   if ((teamEntry || teamDid) && (state.chain?.team !== true || state.chain.isolated !== false)) {
     throw new Error('当前社区未连接团队测试链，请核对本机服务');
   }
@@ -62,6 +70,7 @@ mountCommunity(document.querySelector('#community'), {
   read,
   poll: () => read(true),
   execute: request,
+  connect: pluginEntry ? showWallet : undefined,
   readSample: listingId => request({ listingId }, '/api/sample'),
 }, {
   workspace: marketRoute(document, window),
@@ -89,7 +98,7 @@ mountCommunity(document.querySelector('#community'), {
     }[fingerprint];
   },
   switchDemoIdentity(value) {
-    if (teamDid) return;
+    if (teamDid || pluginEntry) return;
     did = value;
     sessionStorage.setItem('demo-did', did);
   }

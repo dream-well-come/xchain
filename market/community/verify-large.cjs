@@ -1,4 +1,3 @@
-const { openAssessment } = require('./verify-workspace.cjs');
 // 默认验证 2 GiB，LARGE_MIB=64 快速回归。大一字节的拒绝测试始终使用完整上限。
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
@@ -38,7 +37,7 @@ async function sha256(path) {
 }
 
 async function ready(p, target, timeout = 600000) {
-  const error = p.locator('.workspace [role=alert]:not(:empty), dialog[open] .error:not(:empty)');
+  const error = p.locator('dialog[open] .source-error, dialog[open] .error:not(:empty)');
   await target.or(error).first().waitFor({ timeout });
   if (await error.isVisible()) throw new Error(await error.innerText());
 }
@@ -83,7 +82,7 @@ async function verify() {
       await seller.evaluate(() => {
         const phases = window.filePhases = [];
         const observer = new MutationObserver(() => {
-          const text = [...document.querySelectorAll('.file-info, dialog [role=status]')].map(el => el.textContent).join(' ');
+          const text = [...document.querySelectorAll('dialog [role=status]')].map(el => el.textContent).join(' ');
           for (const phase of ['正在校验原件指纹', '正在核对原件并加密本机副本', '正在保存本机加密副本',
             '正在准备本单密文', '正在保存本单密文', '正在传输密文']) {
             if (text.includes(phase) && !phases.includes(phase)) phases.push(phase);
@@ -100,25 +99,23 @@ async function verify() {
     const buyerName = isolated ? '测试买家' : 'retail.lab';
     await buyer.locator('.switch select').selectOption({ label:buyerName });
     await buyer.locator('.account').getByText(buyerName).waitFor({ state:'attached' });
-    await openAssessment(seller);
-    const setup = seller.locator('.workspace');
-    await input(setup, 'kind').selectOption('file');
-    const files = input(setup, 'files');
+    await click(seller, '发布数据');
+    const setup = dialog(seller);
+    const files = setup.locator('[data-source-file]');
     await files.setInputFiles(over);
-    await setup.locator('[role=alert]').filter({ hasText: /2\s*Gi?B/i }).waitFor();
-    assert.equal(await setup.locator('[data-local=publish]').count(), 0);
+    await setup.locator('.source-error').filter({ hasText: /2\s*Gi?B/i }).waitFor();
+    assert.ok(await setup.locator('footer .primary').isDisabled());
     log('已拒绝', limit + 1, '字节');
 
     await files.setInputFiles(source);
-    const fingerprint = setup.locator('.file-info small[title]');
+    const fingerprint = setup.locator('[data-source-hash]');
     const expected = await sha256(source);
     await ready(seller, fingerprint);
-    assert.equal(await fingerprint.getAttribute('title'), 'sha256:' + expected);
+    assert.equal(await input(setup, 'fingerprint').inputValue(), 'sha256:' + expected);
     log('原件指纹通过', bytes, expected);
     await input(setup, 'title').fill(title);
-    await input(setup, 'description').fill('大文件隔离测试');
+    await input(setup, 'summary').fill('大文件隔离测试');
     await input(setup, 'price').fill('0.01');
-    await click(seller, '去社区发布');
     await click(dialog(seller), '确认发布');
     await ready(seller, seller.locator('.grid').getByText(title));
     log('挂单发布完成');

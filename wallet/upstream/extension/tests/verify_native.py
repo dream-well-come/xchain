@@ -2,6 +2,9 @@
 import json
 import sys
 from dataclasses import replace
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk"))
 
 from xchain import (
     CScript, Key, Transaction, TxOutput, address, address_script, script_address, verify,

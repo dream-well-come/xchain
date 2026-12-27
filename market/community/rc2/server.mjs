@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { createCommunity, hasAsset } from '../src/community.js';
 import { createBoard } from '../src/board.js';
 import { teamAuth, TeamError } from './team-auth.mjs';
+import { pluginAuth } from './plugin-auth.mjs';
 import { serveDemo } from '../demo/server.js';
 
 function bridge(args) {
@@ -56,6 +57,7 @@ export function gatewayBridge(worker) {
       check?.(); // Last synchronous check, immediately before dispatch to the signer.
       worker.stdin.write(payload);
       const response = await next();
+      if (response.prompt) throw Object.assign(new Error('请在插件中确认'), {prompt:response.prompt});
       if (response.error) throw new Error(response.error);
       if (!Object.hasOwn(response,'result')) {
         fail();
@@ -85,6 +87,9 @@ export async function createHost({ isolated, provider, store }) {
   process.umask(0o077);
   const team = provider && process.env.WEB3AI_TEAM === '1'
     ? teamAuth(process.env.WEB3AI_HOME,Number(process.env.PORT || 4173)) : null;
+  const plugin = isolated && process.env.WEB3AI_PLUGIN === 'isolated'
+    ? pluginAuth((...args) => call(...args), Number(process.env.PORT)) : null;
+  const guard = plugin || team;
   const db = new DatabaseSync(isolated ? ':memory:' : resolve(store));
   const board = createBoard(db);
   db.exec('CREATE TABLE IF NOT EXISTS assets (owner TEXT, fingerprint TEXT, body TEXT, PRIMARY KEY(owner,fingerprint))');
@@ -96,14 +101,24 @@ export async function createHost({ isolated, provider, store }) {
   // 对需求占用和点击重试，在同一宿主内串行重读与提交。
   let writes = Promise.resolve();
   let closed = false, healthRead;
-  const queued = (headers, did) => team ? () => team.checkQueued(headers, did) : undefined;
+  // Only the offline mode has a block producer. The command uses the same
+  // serial gateway as funding and locking, with at most one queued poll.
+  let ticking = false;
+  const producer = plugin && setInterval(async () => {
+    if (closed || ticking) return;
+    ticking = true;
+    try { await call({op:'confirmTransfers'}); }
+    catch { if (!closed) console.error('隔离链出块待核对'); }
+    finally { ticking = false; }
+  },3000).unref();
+  const queued = (headers, did) => guard ? () => guard.checkQueued(headers, did) : undefined;
   function enqueue(task) {
     const result = writes.then(task);
     writes = result.catch(() => {});
     return result;
   }
   return {
-    team,
+    team, plugin,
     failed:gateway.failed,
     ...(team ? { teamHealth() {
       if (!healthRead) healthRead = call({op:'teamHealth'}).finally(() => { healthRead = null; });
@@ -111,18 +126,19 @@ export async function createHost({ isolated, provider, store }) {
     } } : {}),
     label: isolated ? 'RC2 隔离测试链' : 'RC2 · xctest2',
     async forRequest(headers, { strictIdentity = false } = {}) {
-      const expected = team?.requireDid(headers);
-      const did = await call({ op:'session', ...(team ? {teamDid:expected} : isolated
+      let approval;
+      const expected = guard?.requireDid(headers);
+      const did = await call({ op:'session', ...(plugin ? {pluginDid:expected} : team ? {teamDid:expected} : isolated
         ? {testDid:headers['x-demo-did'],strictIdentity} : {cookie:headers.cookie || ''}) }, queued(headers, expected));
-      if (team && did !== expected) throw new TeamError('钱包会话已失效',401);
+      if (guard && did !== expected) throw new TeamError('钱包会话已失效',401);
       const authorized = request => {
-        team?.requireDid(headers,did);
+        guard?.requireDid(headers,did);
         return call({ ...request,did }, queued(headers,did));
       };
-      const guardedBoard = team ? { ...board,
-        post(input) { team.checkQueued(headers,did); return board.post(input); },
-        editDemand(input) { team.checkQueued(headers,did); return board.editDemand(input); },
-        saveSample(text) { team.checkQueued(headers,did); return board.saveSample(text); },
+      const guardedBoard = guard ? { ...board,
+        post(input) { guard.checkQueued(headers,did); return board.post(input); },
+        editDemand(input) { guard.checkQueued(headers,did); return board.editDemand(input); },
+        saveSample(text) { guard.checkQueued(headers,did); return board.saveSample(text); },
       } : board;
       const community = createCommunity({
         board:guardedBoard, canEditListing:true,
@@ -132,12 +148,12 @@ export async function createHost({ isolated, provider, store }) {
           return { ...snapshot,assets:assets(did) };
         },
         saveAsset(asset) {
-          team?.checkQueued(headers,did);
+          guard?.checkQueued(headers,did);
           if (!hasAsset(assets(did), asset)) {
             db.prepare('INSERT INTO assets VALUES (?,?,?)').run(did, asset.fingerprint, JSON.stringify(asset));
           }
         },
-        submit: (record, context) => authorized({ op:'submit',record,context }),
+        submit: (record, context) => authorized({ op:'submit',record,context,approval }),
         importRecord: (record, context, txId) => authorized({ op:'importRecord',txId,record,context }),
       });
       return {
@@ -151,20 +167,27 @@ export async function createHost({ isolated, provider, store }) {
         read: community.read,
         readSample: community.readSample,
         execute(input) {
+          if (plugin) {
+            approval = input._approval;
+            delete input._approval;
+          }
           return enqueue(() => community.execute(input));
         },
       };
     },
     transfer(did, data, headers) {
-      if (team) team.requireDid(headers,did);
+      guard?.requireDid(headers,did);
+      const approval = plugin ? data._approval : undefined;
+      if (plugin) delete data._approval;
       if (Object.hasOwn(data, 'secret')) throw new Error('禁止提交领取秘密原文，请更新客户端');
-      return call({ op: 'transfer', did, data }, queued(headers,did));
+      return call({ op: 'transfer', did, data, approval }, queued(headers,did));
     },
     close() {
       // Ctrl+C can also be forwarded as SIGTERM by the unified launcher.
       if (closed) return;
       closed = true;
-      team?.close();
+      clearInterval(producer);
+      guard?.close();
       gateway.stop();
       db.close();
     },

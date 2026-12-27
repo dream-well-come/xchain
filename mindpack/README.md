@@ -1,5 +1,7 @@
 # MindPack
 
+Web3AI 简化版请参阅[本机启动、端口配对和上架说明](../market/community/MINDPACK.md)。
+
 > **Local-first, open-source AI experience asset engine.**
 > Turn your scattered AI coding & knowledge-work logs (Claude Code, Codex, Cursor, Antigravity + Git) into **reusable Experience Cards, Agent Skills, pruned SFT trajectories, and high-value Human Correction Pairs (DPO)** — owned 100% by you on your own disk.
 

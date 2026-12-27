@@ -29,30 +29,33 @@ import {
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Mark, Emblem } from './brand'
+import { pack, unpack, type Vault } from './vault'
+import { address as identityAddress } from './protocol/check'
 import {
-  open,
-  passwordPolicy,
-  protect,
-  saveVault,
-  validate,
-  restoreFile,
-  download,
-  pack,
-  unpack,
-  type Vault,
-} from './vault'
+  changePassword,
+  createBundle,
+  downloadBundle,
+  inventory,
+  migrateBundle,
+  openBundle,
+  unlockOrdinary,
+  unlockProtocol,
+  readBackup,
+  saveBundle,
+  type Bundle,
+  type Inventory,
+} from './unified'
+import { blocksSpending, money, toUnits, journal, reconcile, transmit, Rejected } from './api'
+import type { Quote } from './core'
+import { signSpend } from './spend'
 import {
-  balance,
-  money,
-  toUnits,
-  journal,
-  reconcile,
-  transmit,
-  Rejected,
-  type Entry,
-  type Snapshot,
-} from './api'
-import { quote, sign, type Quote } from './core'
+  combinedEnabled,
+  walletBalance,
+  hasAccountInput,
+  transferQuote,
+  type Portfolio,
+} from './portfolio'
+
 import './app.css'
 
 type Page =
@@ -60,6 +63,7 @@ type Page =
   | 'start'
   | 'create'
   | 'recover'
+  | 'migrate'
   | 'backup'
   | 'unlock'
   | 'home'
@@ -75,13 +79,14 @@ type Page =
 const labels: Partial<Record<Page, string>> = {
   create: '创建钱包',
   recover: '恢复钱包',
+  migrate: '升级为通用钱包',
   backup: '备份钱包',
   unlock: '解锁钱包',
   receive: '收款',
   send: '转账',
   verify: '确认转账',
   settings: '设置',
-  password: '修改密码',
+  password: '修改钱包密码',
   history: '交易记录',
   details: '交易详情',
   connection: '网络信息',
@@ -123,7 +128,7 @@ function Password({
           aria-label={label}
           type={show ? 'text' : 'password'}
           autoComplete={autoComplete}
-          maxLength={256}
+          maxLength={512}
           placeholder={hint}
           spellCheck={false}
         />
@@ -139,14 +144,81 @@ function Password({
     </label>
   )
 }
-function NewPassword() {
+function NewPassword({ reset = false }: { reset?: boolean }) {
+  const label = reset ? '新钱包密码' : '钱包密码'
   return (
     <>
-      <Password label="钱包密码" name="pass" hint="至少 12 个字符" autoComplete="new-password" />
-      <Password label="确认密码" name="repeat" hint="再次输入密码" autoComplete="new-password" />
+      <Password label={label} name="pass" hint="至少 12 个字符" autoComplete="new-password" />
+      <Password
+        label={'确认' + label}
+        name="repeat"
+        hint={'再次输入' + label}
+        autoComplete="new-password"
+      />
     </>
   )
 }
+
+const defaultDelay = 1440
+function duration(blocks: number) {
+  return blocks + ' 块，约 ' + Number((blocks / 720).toFixed(2)) + ' 天'
+}
+function SafetyPeriod() {
+  const [delay, setDelay] = useState(String(defaultDelay))
+  const blocks = Number(delay)
+  const valid = Number.isSafeInteger(blocks) && blocks >= 720 && blocks <= 5040
+  return (
+    <div className="period">
+      <b>账户找回安全期</b>
+      <span>{valid ? duration(blocks) : '请输入 720 到 5040 之间的整数'}</span>
+      <small>仅在发起账户找回时生效，不影响收发、登录或从备份恢复。</small>
+      <details>
+        <summary>高级设置</summary>
+        <label>
+          安全期区块数
+          <input
+            type="number"
+            name="delay"
+            min={720}
+            max={5040}
+            step={1}
+            required
+            value={delay}
+            onChange={(e) => setDelay(e.target.value)}
+            onInvalid={(e) => (e.currentTarget.closest('details')!.open = true)}
+          />
+          <small>
+            默认 1440 块，约 2 天。可选 720 到 5040
+            块，实际时间取决于出块速度。此项会影响身份地址，创建后无法在此修改。
+          </small>
+        </label>
+      </details>
+    </div>
+  )
+}
+
+function Addresses({ ordinary, protocol }: Pick<Inventory, 'ordinary' | 'protocol'>) {
+  return (
+    <div className="panel">
+      {ordinary && (
+        <>
+          <span>普通收款地址</span>
+          <code>{ordinary.address}</code>
+        </>
+      )}
+      {protocol && (
+        <>
+          <span>协议身份地址 · 网页与订单</span>
+          <code>{identityAddress(protocol.keys.account)}</code>
+          <small>
+            账户找回安全期为 {duration(protocol.keys.account.delay)}，仅在发起找回时生效。
+          </small>
+        </>
+      )}
+    </div>
+  )
+}
+
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="row">
@@ -188,12 +260,19 @@ function Notice({ children, warning = false }: { children: ReactNode; warning?: 
 }
 function App() {
   const [page, show] = useState<Page>('load'),
-    [vault, store] = useState<Vault>()
+    [source, store] = useState<Inventory>({}),
+    [fileBackup, setFileBackup] = useState<Bundle | Vault>(),
+    [reading, setReading] = useState(false),
+    [ordinaryMode, chooseOrdinary] = useState<'import' | 'new'>()
+  const bundle = source.bundle
+  const selectedLegacy = fileBackup?.format === 'xchain-rc2-encrypted-v1' ? fileBackup : undefined
+  const pendingProof = useRef<string | undefined>(undefined)
+  const selection = useRef(0)
   const current = useRef<Uint8Array | null>(null),
     generation = useRef(0),
     revision = useRef(0),
     activity = useRef(Date.now())
-  const [snap, update] = useState<Snapshot>(),
+  const [snap, update] = useState<Portfolio>(),
     [issue, setIssue] = useState(''),
     [hold, block] = useState(false)
   const [busy, working] = useState(false),
@@ -211,7 +290,17 @@ function App() {
   const [fault, fatal] = useState(false)
   const [recoverable, mark] = useState('')
   const [manualCopy, setManualCopy] = useState(false)
-  const address = vault?.address || ''
+  useEffect(() => {
+    if (error || hint)
+      document
+        .querySelector('main [role="alert"], main [role="status"]')
+        ?.scrollIntoView({ block: 'nearest' })
+  }, [error, hint])
+  const address = bundle?.ordinary.address || ''
+  const account = bundle?.protocol.keys.account
+  const [releaseId, selectRelease] = useState('')
+  const dailyRequired = !!(draft && account && hasAccountInput(draft, address, account))
+  const readFunds = () => walletBalance(address, account!)
   const locked = () => !current.current
   const guard = (id: number) => {
     if (id !== generation.current) throw Error('钱包已锁定')
@@ -220,10 +309,45 @@ function App() {
     fail('')
     notify('')
     setManualCopy(false)
+    resetSelection()
+    chooseOrdinary(undefined)
     show(next)
-    if (next !== 'verify') setDraft(undefined)
+    if (next !== 'verify') {
+      setDraft(undefined)
+      selectRelease('')
+    }
+  }
+  function resetSelection() {
+    selection.current++
+    setFileBackup(undefined)
+    setReading(false)
+  }
+  async function selectBackup(input: HTMLInputElement) {
+    resetSelection()
+    fail('')
+    const token = selection.current
+    const file = input.files?.[0]
+    if (!file) return
+    setReading(true)
+    try {
+      const value = await readBackup(file)
+      if (token !== selection.current) return
+      if (page === 'migrate' && value.format === 'xchain-unified-v2')
+        throw Error(
+          '请选择旧版普通钱包备份。通用备份请在新的浏览器个人资料中恢复，以免覆盖当前身份。',
+        )
+      setFileBackup(value)
+    } catch (e) {
+      if (token === selection.current) {
+        input.value = ''
+        fail(err(e))
+      }
+    } finally {
+      if (token === selection.current) setReading(false)
+    }
   }
   async function openFaucet() {
+    if (!__FAUCET__) return
     if (__LAB__) return link(__FAUCET__ + '/#' + address)
     const id = generation.current
     try {
@@ -258,13 +382,10 @@ function App() {
   useEffect(() => {
     // Discard only the obsolete encrypted credential without reading its contents.
     void chrome.storage.local.remove('access').catch(() => {})
-    chrome.storage.local
-      .get('vault')
-      .then(({ vault: v }) => {
-        if (v) {
-          store(validate(v))
-          go('unlock')
-        } else go('start')
+    inventory()
+      .then((found) => {
+        store(found)
+        go(found.bundle ? 'unlock' : found.ordinary || found.protocol ? 'migrate' : 'start')
       })
       .catch(() => {
         fatal(true)
@@ -272,8 +393,17 @@ function App() {
       })
     const watch = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
       if (area !== 'local') return
-      if (changes.lockedAt && current.current) lock()
-      if (changes.vault && !running.current) {
+      if (changes.lockedAt && (current.current || running.current)) lock()
+      // Ignore one atomic write from this window. A change in another window
+      // must also invalidate a transfer or export currently in progress.
+      const own =
+        pendingProof.current && changes.unifiedWallet?.newValue?.proof === pendingProof.current
+      if (own) pendingProof.current = undefined
+      if (
+        changes.vault ||
+        changes.protocolWallet ||
+        ((changes.unifiedWallet || changes.unifiedEpoch) && !own)
+      ) {
         lock()
         location.reload()
       }
@@ -318,12 +448,36 @@ function App() {
       working(false)
     }
   }
-  function enter(seed: Uint8Array, v: Vault, next: Page, id: number) {
+  // 本机密码、备份与签名权限需独立专家审查。仅普通转账钥匙留在已解锁的页面。
+  async function enter(next: Bundle, pass: string, id: number, save: boolean) {
     guard(id)
-    activity.current = Date.now()
-    current.current = seed
-    store(v)
-    go(next)
+    const seed = save ? await openBundle(next, pass) : await unlockOrdinary(next, pass)
+    try {
+      guard(id)
+      if (save) {
+        try {
+          await saveBundle(next, source, () => {
+            guard(id)
+            pendingProof.current = next.proof
+          })
+        } catch (error) {
+          pendingProof.current = undefined
+          throw error
+        }
+        if (id !== generation.current) {
+          // Lock landed while the storage write was finishing. Re-read the committed version locked.
+          location.reload()
+          throw Error('钱包已锁定')
+        }
+      }
+      activity.current = Date.now()
+      current.current?.fill(0)
+      current.current = seed
+      store({ bundle: next })
+      go(save ? 'backup' : 'home')
+    } finally {
+      if (current.current !== seed) seed.fill(0)
+    }
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -331,68 +485,62 @@ function App() {
       data = new FormData(form),
       val = (k: string) => String(data.get(k) || '')
     const pass = val('pass')
+    const repeat = val('repeat')
+    const delay = source.protocol?.keys.account.delay ?? Number(val('delay'))
     await run(async (id) => {
       if (page === 'create') {
-        passwordPolicy(pass, val('repeat'))
-        const seed = crypto.getRandomValues(new Uint8Array(32))
-        try {
-          const v = await protect(seed, pass)
-          guard(id)
-          await saveVault(v)
-          enter(seed, v, 'backup', id)
-        } finally {
-          if (current.current !== seed) seed.fill(0)
-        }
-      } else if (page === 'recover' || page === 'unlock') {
-        const v = page === 'recover' ? await restoreFile(data.get('file') as File) : vault!
-        const seed = await open(v, pass)
-        try {
-          guard(id)
-          if (page === 'recover') await saveVault(v)
-          enter(seed, v, 'home', id)
-          if (page === 'recover') notify('已恢复钱包，余额与交易记录将自动同步。')
-        } finally {
-          if (current.current !== seed) seed.fill(0)
-        }
+        await enter(await createBundle(pass, repeat, delay), pass, id, true)
+      } else if (page === 'unlock') {
+        await enter(bundle!, pass, id, false)
+      } else if (page === 'recover' && fileBackup?.format === 'xchain-unified-v2') {
+        await enter(fileBackup, pass, id, true)
+        notify('已恢复普通收款地址与协议身份。网页需要重新授权，链上记录将在联网后同步。')
+      } else if (page === 'migrate' || page === 'recover') {
+        if (page === 'recover' && !selectedLegacy) throw Error('请先选择加密备份')
+        if (source.protocol && !source.ordinary && ordinaryMode !== 'new' && !selectedLegacy)
+          throw Error('请先导入原普通钱包备份，或选择创建新收款地址')
+        const old = selectedLegacy ? { ...source, ordinary: selectedLegacy } : source
+        if ((!old.ordinary || !old.protocol) && !data.has('ack'))
+          throw Error('请先确认需要补建的资料')
+        const next = await migrateBundle(
+          old,
+          val('oldOrdinary'),
+          val('oldProtocol'),
+          pass,
+          repeat,
+          delay,
+        )
+        await enter(next, pass, id, true)
+        notify('已保留原钥匙。请核对地址并保存通用备份，网页需要重新授权。')
       } else if (page === 'password') {
-        passwordPolicy(pass, val('repeat'))
-        if (pass === val('old')) throw Error('请输入不同的新密码')
-        const seed = await open(vault!, val('old'))
-        try {
-          guard(id)
-          const v = await protect(seed, pass)
-          guard(id)
-          await saveVault(v, vault)
-          guard(id)
-          store(v)
-          go('backup')
-          notify('密码已更新。旧备份仍需旧密码，请重新备份。')
-        } finally {
-          seed.fill(0)
-        }
+        if (pass === val('old')) throw Error('请输入不同的新钱包密码')
+        await enter(await changePassword(bundle!, val('old'), pass, repeat), pass, id, true)
+        notify('钱包密码已更新，原地址和订单权限不变。网页需要重新授权，请重新备份。')
+      } else if (page === 'backup') {
+        await downloadBundle(bundle!, pass, () => guard(id))
+        guard(id)
+        notify('已请求下载。请在浏览器里确认文件已保存，并将文件和钱包密码分开保管。')
       } else if (page === 'send') {
         const amountUnits = toUnits(amount)
-        const fresh = await balance(address)
+        const fresh = await readFunds()
         guard(id)
         if (await reconcile(fresh)) throw Error('上一笔转账仍在核对中，请稍后查看记录')
         guard(id)
         update(fresh)
-        const q = quote(address, fresh.utxos, target.trim(), amountUnits, fresh.feePerKb, fresh.dust)
+        const q = transferQuote(fresh, account!, target.trim(), amountUnits)
         setDraft(q)
         go('verify')
       }
     })
     if (form.isConnected && page !== 'send')
-      form
-        .querySelectorAll<HTMLInputElement>('input[name]:not([type=file])')
-        .forEach((e) => (e.value = ''))
+      form.querySelectorAll<HTMLInputElement>('.pass input').forEach((e) => (e.value = ''))
   }
   async function refresh() {
     if (!address || locked()) return
     const n = ++revision.current
     sync(true)
     try {
-      const fresh = await balance(address)
+      const fresh = await readFunds()
       if (n !== revision.current) return
       const waiting = await reconcile(fresh)
       const record = waiting ? await journal() : undefined
@@ -409,7 +557,11 @@ function App() {
     }
   }
   useEffect(() => {
-    if (!address || !['backup', 'home', 'history', 'details', 'send', 'receipt', 'connection'].includes(page)) return
+    if (
+      !address ||
+      !['backup', 'home', 'history', 'details', 'send', 'receipt', 'connection'].includes(page)
+    )
+      return
     let stopped = false,
       timer: number
     async function tick(first = false) {
@@ -424,20 +576,44 @@ function App() {
       sync(false)
     }
   }, [page, address])
-  async function send() {
+  async function release(txid: string) {
+    await run(async (id) => {
+      const fresh = await readFunds()
+      if (await reconcile(fresh)) throw Error('上一笔交易尚未核清')
+      guard(id)
+      const q = transferQuote(fresh, account!, address, 0, txid)
+      update(fresh)
+      selectRelease(txid)
+      setDraft(q)
+      go('verify')
+    })
+  }
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    let password = String(new FormData(form).get('approval') || '')
+    form.reset()
     if (!draft) return
     await run(async (id) => {
       await navigator.locks.request('xchain-payment', async () => {
         try {
           if (await journal()) throw Error('前一笔交易尚未核清，请先返回首页刷新')
-          const s = await balance(address)
+          const s = await readFunds()
           guard(id)
-          if (s.history.some((e) => e.delta < 0 && e.state !== 'confirmed'))
-            throw Error('上一笔转出仍在核对，请刷新')
-          const same = quote(address, s.utxos, draft.to, draft.amount, s.feePerKb, s.dust)
+          if (s.history.some(blocksSpending)) throw Error('上一笔转出仍在核对，请刷新')
+          const same = transferQuote(s, account!, draft.to, draft.amount, releaseId)
           if (JSON.stringify(same) !== JSON.stringify(draft))
             throw Error('可用资金或手续费发生变化，请重新核对')
-          const tx = sign(current.current!, draft)
+          let daily: Uint8Array | undefined
+          let tx: ReturnType<typeof signSpend>
+          try {
+            if (dailyRequired) daily = await unlockProtocol(bundle!, password, false)
+            guard(id)
+            tx = signSpend(current.current!, daily, draft)
+          } finally {
+            daily?.fill(0)
+            password = ''
+          }
           await transmit('preflight', tx)
           guard(id)
           const sending = await pack(
@@ -474,7 +650,7 @@ function App() {
           setAmount('')
           go('receipt')
         } catch (e) {
-          if (id === generation.current) go('send')
+          if (id === generation.current) go(releaseId ? 'home' : 'send')
           throw e
         }
       })
@@ -485,7 +661,7 @@ function App() {
       navigator.locks.request('xchain-payment', async () => {
         const record = await journal()
         if (!record || record.txid !== selected) throw Error('交易记录已更新，请刷新')
-        const s = await balance(address)
+        const s = await readFunds()
         guard(id)
         if (s.history.some((e) => e.txid === selected && e.state !== 'unknown'))
           throw Error('已查到这笔交易，不需要重新提交')
@@ -515,18 +691,19 @@ function App() {
           ? recent
             ? 'home'
             : 'history'
-          : page === 'verify'
+          : page === 'verify' && !releaseId
             ? 'send'
             : 'home'
-  const topLevel = ['load', 'start', 'unlock', 'home', 'receipt', 'backup'].includes(page)
+  const topLevel = ['load', 'start', 'migrate', 'unlock', 'home', 'receipt', 'backup'].includes(
+    page,
+  )
   const online = !!snap && !issue
   const focused = snap?.history.find((e) => e.txid === selected)
   const received = snap?.history.find((e) => e.txid === receipt.txid)
-  const total = snap ? snap.available + snap.pending + snap.immature : 0
-  const backup = () => {
-    download(vault!)
-    notify('已请求下载，请确认文件已保存并妥善保管。')
-  }
+  const total = snap?.available ?? 0
+  const reserved = snap?.reserved.reduce((n, c) => n + c.amount, 0) ?? 0
+  const recordLabel = (kind?: 'release' | 'funding') =>
+    kind === 'funding' ? '订单备款' : kind === 'release' ? '转回备款' : ''
   const activityList = (small: boolean) => {
     const entries = (snap?.history || []).slice(0, small ? 3 : undefined)
     return entries.length ? (
@@ -541,9 +718,11 @@ function App() {
             go('details')
           }}
         >
-          <i className={e.delta > 0 ? 'in' : ''}>{e.delta > 0 ? <ArrowDownLeft /> : <ArrowUpRight />}</i>
+          <i className={e.delta > 0 ? 'in' : ''}>
+            {e.delta > 0 ? <ArrowDownLeft /> : <ArrowUpRight />}
+          </i>
           <span>
-            <b>{e.delta > 0 ? '收款' : '转账 · 含手续费'}</b>
+            <b>{recordLabel(e.kind) || (e.delta > 0 ? '收款' : '转账 · 含手续费')}</b>
             <small>{date(e.time)}</small>
           </span>
           <span className="align">
@@ -551,7 +730,7 @@ function App() {
               {masked ? '••••' : (e.delta > 0 ? '+' : '') + money(e.delta)}
             </b>
             <small className={e.state === 'confirmed' ? '' : 'amber'}>
-              {states[e.state]}
+              {e.superseded ? '原交易已被替代' : states[e.state]}
               {e.state === 'confirmed' ? ' · ' + e.confirmations + ' 次' : ''}
             </small>
           </span>
@@ -564,6 +743,114 @@ function App() {
       </div>
     )
   }
+  const backupField = (
+    <label>
+      {page === 'migrate' ? '旧版普通钱包加密备份' : '加密备份文件'}
+      <input
+        required
+        type="file"
+        name="file"
+        accept=".json,application/json"
+        disabled={busy}
+        onChange={(event) => void selectBackup(event.currentTarget)}
+      />
+      {reading && <small role="status">正在检查文件格式…</small>}
+    </label>
+  )
+  function upgradeFields() {
+    const { ordinary, protocol } = source
+    const hasOrdinary = ordinary ?? selectedLegacy
+    return (
+      <>
+        {page === 'migrate' && (
+          <>
+            <h2>升级为通用钱包</h2>
+            <p>用一个钱包密码管理收发、网页授权和订单。请先核对本机资料。</p>
+          </>
+        )}
+        <Addresses ordinary={hasOrdinary} protocol={protocol} />
+        {protocol && !ordinary && (
+          <fieldset className="choices" disabled={busy}>
+            <legend>本机只有旧版协议身份</legend>
+            <label>
+              <input
+                type="radio"
+                name="ordinaryMode"
+                value="import"
+                required
+                checked={ordinaryMode === 'import'}
+                onChange={() => {
+                  resetSelection()
+                  chooseOrdinary('import')
+                  fail('')
+                }}
+              />
+              导入已有的普通钱包备份
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="ordinaryMode"
+                value="new"
+                checked={ordinaryMode === 'new'}
+                onChange={() => {
+                  resetSelection()
+                  chooseOrdinary('new')
+                  fail('')
+                }}
+              />
+              创建新的普通收款地址
+            </label>
+            {ordinaryMode === 'import' && backupField}
+          </fieldset>
+        )}
+        {!protocol && (
+          <>
+            <Notice warning>
+              旧版普通钱包仅含收款钥匙。若以前用过网页身份，请回到保存该身份的浏览器个人资料中升级，才能保留原身份和订单权限。
+            </Notice>
+            <SafetyPeriod />
+            <label className="consent">
+              <input type="checkbox" name="ack" required />
+              我确认新建协议身份，保留原普通收款地址。
+            </label>
+          </>
+        )}
+        {ordinaryMode === 'new' && (
+          <label className="consent">
+            <input type="checkbox" name="ack" required />
+            我确认保留原协议身份及订单权限，另建普通收款地址。原普通地址的余额不会转入新地址。
+          </label>
+        )}
+        {(!!hasOrdinary || ordinaryMode === 'new') && (
+          <>
+            {hasOrdinary && (
+              <Password
+                label="旧版普通收款的钱包密码"
+                name="oldOrdinary"
+                hint="用于验证原收款地址"
+              />
+            )}
+            {protocol && (
+              <Password
+                label="旧版网页身份的钱包密码"
+                name="oldProtocol"
+                hint="用于验证原网页身份和订单权限"
+              />
+            )}
+            <div className="divider">设置统一的钱包密码</div>
+            <NewPassword reset />
+            <small>
+              原有钥匙和权限保持独立。旧版加密资料和旧备份仍可用原钱包密码解锁。升级后请保存通用备份，网页需要重新授权。
+            </small>
+            <button className="btn" disabled={busy || reading}>
+              {busy ? '正在验证和加密…' : page === 'recover' ? '恢复并升级' : '确认升级'}
+            </button>
+          </>
+        )}
+      </>
+    )
+  }
   function walletPage() {
     switch (page) {
       case 'load':
@@ -572,11 +859,11 @@ function App() {
         return (
           <div className="welcome center">
             <Emblem />
-            <h1>你的 xChain 钱包</h1>
+            <h1>xChain 通用钱包</h1>
             <p>
-              在浏览器里收发测试币。
+              同一个钱包收发测试币、登录网页和处理订单。
               <br />
-              私钥留在本机，每笔转账由你确认。
+              私钥留在本机，每笔签名由你确认。
             </p>
             <button className="btn" onClick={() => go('create')}>
               创建钱包
@@ -592,28 +879,42 @@ function App() {
       case 'create':
         return (
           <form onSubmit={submit}>
-            <p>设置本机解锁密码。加密备份也使用这个密码。</p>
+            <p>收发、网页授权与加密备份共用一个钱包密码。普通收款和协议身份使用独立钥匙。</p>
             <NewPassword />
-            <Notice warning>请妥善保存密码。忘记密码后，团队无法代为重置。</Notice>
+            <SafetyPeriod />
+            <Notice warning>请妥善保管钱包密码。账户找回无法重置钱包密码。</Notice>
             <button className="btn" disabled={busy}>
-              创建并加密
+              {busy ? '正在创建…' : '创建并加密'}
               <ArrowRight />
             </button>
           </form>
         )
+      case 'migrate':
+        return (
+          <form className="upgrade" onSubmit={submit}>
+            {upgradeFields()}
+          </form>
+        )
       case 'recover':
         return (
-          <form onSubmit={submit}>
-            <p>选择之前下载的加密备份，输入备份时使用的钱包密码。</p>
-            <label>
-              加密备份文件
-              <input required type="file" name="file" accept=".json,application/json" />
-            </label>
-            <Password label="备份密码" name="pass" hint="输入备份时使用的密码" />
-            <button className="btn" disabled={busy}>
-              恢复钱包
-              <ArrowRight />
-            </button>
+          <form className="upgrade" onSubmit={submit}>
+            <p>选择通用钱包或旧版普通钱包的加密备份。文件只在本机读取。</p>
+            {backupField}
+            {fileBackup?.format === 'xchain-unified-v2' && (
+              <>
+                <small>以下为备份中的地址，输入钱包密码后验证。</small>
+                <Addresses ordinary={fileBackup.ordinary} protocol={fileBackup.protocol} />
+                <Password label="钱包密码" name="pass" hint="输入备份时使用的钱包密码" />
+                <Notice>
+                  恢复原普通收款地址、协议身份和本机订单钥匙。网页需要重新授权。独立领取方仍自行保管私钥。
+                </Notice>
+                <button className="btn" disabled={busy || reading}>
+                  {busy ? '正在核验备份…' : '恢复钱包'}
+                  <ArrowRight />
+                </button>
+              </>
+            )}
+            {selectedLegacy && upgradeFields()}
           </form>
         )
       case 'unlock':
@@ -632,32 +933,36 @@ function App() {
         )
       case 'backup':
         return (
-          <div className="stack">
-            <div className="heroIcon">
-              <ShieldCheck />
-            </div>
-            <h2>保存加密备份</h2>
-            <p>换电脑或重装插件时，需要这份文件和备份时的密码。请分开保管。</p>
-            <div className="panel">
-              <span>你的收款地址</span>
-              <code>{address}</code>
-            </div>
-            <button className="btn" onClick={backup}>
+          <form className="upgrade" onSubmit={submit}>
+            <h2>保存通用钱包备份</h2>
+            <p>
+              一份加密文件保管普通收款、协议日常、备用、恢复和退款钥匙。独立领取方的私钥由对方保管，不在备份中。
+            </p>
+            <Addresses ordinary={bundle!.ordinary} protocol={bundle!.protocol} />
+            <Password label="钱包密码" name="pass" hint="输入钱包密码以确认下载" />
+            <small>请分开保存备份和钱包密码。旧版加密资料和旧备份仍可用原钱包密码解锁。</small>
+            <button className="btn" disabled={busy}>
               <Download />
-              下载加密备份
+              {busy ? '正在核验…' : '下载加密备份'}
             </button>
-            <button className="text" onClick={() => go('home')}>
+            <button type="button" disabled={busy} className="text" onClick={() => go('home')}>
               进入钱包
               <ArrowRight />
             </button>
-          </div>
+          </form>
         )
       case 'connection':
         return (
           <div className="stack">
             <div className="panel">
               <Server />
-              <b>{__LAB__ ? '本地隔离节点' : '团队钱包接口'}</b>
+              <b>
+                {__FOLLOWER__
+                  ? '团队测试链 · 本机跟随节点'
+                  : __LAB__
+                    ? '本地隔离节点'
+                    : '团队钱包接口'}
+              </b>
               <code>{__API__}</code>
               <Field label="同步状态">
                 {online ? '已同步 · ' + snap?.height : syncing ? '正在同步…' : '待刷新'}
@@ -665,7 +970,9 @@ function App() {
             </div>
             <Notice>
               解锁后自动同步，无需配置。钱包密码只在本机使用。
-              {__LAB__ ? '请保持本地测试服务运行。' : '领取测试币时，请在领取页使用独立密码。'}
+              {__LAB__ || __FOLLOWER__
+                ? '请保持本地测试服务运行。'
+                : '领取测试币时，请在领取页使用独立密码。'}
             </Notice>
             {issue && <Notice warning>{issue}</Notice>}
             <button className="btn" disabled={syncing} onClick={refresh}>
@@ -682,7 +989,7 @@ function App() {
                 <Mark size={21} />
               </i>
               <span>
-                <b>我的钱包</b>
+                <b>普通收款地址</b>
                 <span className="mono">{shorten(address, 14)}</span>
               </span>
               <CopyButton value={address} />
@@ -698,7 +1005,7 @@ function App() {
             </div>
             <section className="balance">
               <div className="cap">
-                总余额{' '}
+                {combinedEnabled() ? '可用余额' : '普通收款可用余额'}{' '}
                 <button className="icon" aria-label="隐藏或显示余额" onClick={() => mask(!masked)}>
                   {masked ? <EyeOff /> : <Eye />}
                 </button>
@@ -708,10 +1015,16 @@ function App() {
                 <span>测试币</span>
               </div>
               <div className="breakdown">
-                {(['available', 'pending', 'immature'] as const).map((k, i) => (
+                {(
+                  [
+                    ['已备款', reserved],
+                    ['订单锁定', snap?.locked],
+                    ['待确认', snap?.pending],
+                  ] as const
+                ).map(([k, v]) => (
                   <span key={k}>
-                    {['可用', '待确认', '未成熟'][i]}
-                    <b>{masked ? '••••' : !snap ? '—' : money(snap[k])}</b>
+                    {k}
+                    <b>{masked ? '••••' : !snap ? '—' : money(v!)}</b>
                   </span>
                 ))}
               </div>
@@ -730,6 +1043,56 @@ function App() {
                 收款
               </button>
             </nav>
+            <button
+              className="menu identity"
+              aria-label="网页授权"
+              onClick={() => link(chrome.runtime.getURL('protocol.html'))}
+            >
+              <ShieldCheck />
+              <span>
+                网页授权
+                <small>
+                  协议身份地址 · {shorten(identityAddress(bundle!.protocol.keys.account), 13)}
+                </small>
+              </span>
+              <ChevronRight />
+            </button>
+            {!!snap?.submitting && (
+              <Notice warning>
+                已签备款正在核对，已暂留{masked ? '相应资金' : money(snap.submitting) + ' 测试币'}
+                。请先回到原订单续办，勿取消订单或重复付款。若原单已关闭，请保留本机资料，核对原交易。
+              </Notice>
+            )}
+            <details className="funds">
+              <summary>资产明细</summary>
+              <small>
+                {combinedEnabled()
+                  ? '可用余额包含普通收款和已确认的应用收入。备款、锁款、待确认和未成熟资金暂不可用。'
+                  : '当前仅查询普通收款地址。合并余额请使用本机钱包服务。'}
+              </small>
+              {snap && !masked && (
+                <>
+                  <Field label="未成熟">{money(snap.immature)} 测试币</Field>
+                  {snap.reserved.map((c) => (
+                    <div className="panel" key={c.txid}>
+                      <Field label="订单备款">{money(c.amount)} 测试币</Field>
+                      <code>{c.txid}</code>
+                      <small>
+                        可回到原订单继续锁款。若决定放弃，转回后原备款将无法再锁款，需付网络手续费。
+                      </small>
+                      <button
+                        type="button"
+                        className="btn second"
+                        disabled={busy || !online || hold}
+                        onClick={() => release(c.txid)}
+                      >
+                        转回这笔备款
+                      </button>
+                    </div>
+                  ))}
+                </>
+              )}
+            </details>
             {!online ? (
               <button className="message" disabled={syncing} onClick={refresh}>
                 {syncing ? <RefreshCw className="rot" /> : <WifiOff />}
@@ -740,14 +1103,16 @@ function App() {
                 </span>
                 <ChevronRight />
               </button>
-            ) : (
+            ) : !__FAUCET__ ? null : (
               <>
                 <button className="message good" onClick={openFaucet}>
                   <ArrowDownToLine />
                   <span>领取测试币</span>
                   <ExternalLink />
                 </button>
-                {!__LAB__ && <small>点击会先复制收款地址。请用领取页独立密码登录，再粘贴并核对地址。</small>}
+                {!__LAB__ && (
+                  <small>点击会先复制收款地址。请用领取页独立密码登录，再粘贴并核对地址。</small>
+                )}
               </>
             )}
             {hold && <Notice warning>上一笔转账尚未确认，请查看原交易，勿重复付款。</Notice>}
@@ -764,22 +1129,27 @@ function App() {
       case 'receive':
         return (
           <div className="stack center">
-            <p>{__LAB__ ? '本机隔离链 · 与团队余额不互通' : '仅接收团队 xctest2 网络的原生测试币'}</p>
+            <b>普通收款地址</b>
+            <p>
+              {__LAB__ ? '本机隔离链 · 与团队余额不互通' : '仅接收团队 xctest2 网络的原生测试币'}
+            </p>
             <div className="qr">
               <QRCodeSVG size={166} value={address} level="M" />
             </div>
             <code className="address">{address}</code>
             <CopyButton text="复制地址" value={address} />
-            {!__LAB__ && (
+            {!!__FAUCET__ && !__LAB__ && (
               <small>
                 {manualCopy ? '自动复制失败，请手动复制上方地址。' : '点击领取会先复制收款地址。'}
                 请用领取页独立密码登录，再粘贴并核对地址。
               </small>
             )}
-            <button className="text" onClick={manualCopy ? () => link(__FAUCET__) : openFaucet}>
-              领取测试币
-              <ExternalLink />
-            </button>
+            {!!__FAUCET__ && (
+              <button className="text" onClick={manualCopy ? () => link(__FAUCET__) : openFaucet}>
+                领取测试币
+                <ExternalLink />
+              </button>
+            )}
           </div>
         )
       case 'send':
@@ -819,7 +1189,13 @@ function App() {
       case 'verify':
         return (
           draft && (
-            <div className="stack">
+            <form className="stack" onSubmit={send}>
+              {releaseId && (
+                <Notice warning>
+                  将这笔尚未锁定的备款转回自己的收款地址。确认后不能再用于原单锁款，已支付的费用不退。
+                  <code>{releaseId}</code>
+                </Notice>
+              )}
               <div className="big">
                 {money(draft.amount)} <small>测试币</small>
               </div>
@@ -828,27 +1204,52 @@ function App() {
                 <code>{draft.to}</code>
               </div>
               <div className="panel">
-                <Field label="网络">{__LAB__ ? '本机隔离链 · xctest2' : '团队测试链 · xctest2'}</Field>
+                <Field label="网络">
+                  {__LAB__ ? '本机隔离链 · xctest2' : '团队测试链 · xctest2'}
+                </Field>
                 <Field label="手续费">{money(draft.fee)}</Field>
                 <Field label="找零回本钱包">{money(draft.change)}</Field>
-                <Field label="总支出">{money(draft.amount + draft.fee)}</Field>
+                <Field label={releaseId ? '原备款金额' : '总支出'}>
+                  {money(draft.amount + draft.fee)} 测试币
+                </Field>
+                <Field label="使用资金">
+                  {dailyRequired
+                    ? draft.inputs.some((c) => c.script !== draft.inputs[0].script)
+                      ? '普通收款和协议账户'
+                      : '协议账户'
+                    : '普通收款'}
+                </Field>
               </div>
-              <button className="btn" disabled={busy} onClick={send}>
+              {dailyRequired && (
+                <Password name="approval" label="钱包密码" hint="本次需要协议日常钥匙签名" />
+              )}
+              <button className="btn" disabled={busy} type="submit">
                 <ShieldCheck />
                 {busy ? '正在核验…' : '确认签名并发送'}
               </button>
-              <button className="text" disabled={busy} onClick={() => go('send')}>
+              <button
+                className="text"
+                type="button"
+                disabled={busy}
+                onClick={() => go(releaseId ? 'home' : 'send')}
+              >
                 取消转账
               </button>
-            </div>
+            </form>
           )
         )
       case 'receipt':
         return (
           <div className="stack">
-            <div className="heroIcon">{received?.state === 'confirmed' ? <Check /> : <Clock3 />}</div>
+            <div className="heroIcon">
+              {received?.state === 'confirmed' ? <Check /> : <Clock3 />}
+            </div>
             <h2>
-              {received ? states[received.state] : receipt.ok ? '已提交，等待确认' : '提交结果待核查'}
+              {received
+                ? states[received.state]
+                : receipt.ok
+                  ? '已提交，等待确认'
+                  : '提交结果待核查'}
             </h2>
             <p>
               {received?.state === 'confirmed'
@@ -870,16 +1271,27 @@ function App() {
         return focused ? (
           <div className="stack">
             <div>
-              <small>{focused.delta < 0 ? '总支出（含手续费）' : '到账金额'}</small>
+              <small>
+                {focused.kind
+                  ? '钱包净变化'
+                  : focused.delta < 0
+                    ? '总支出（含手续费）'
+                    : '到账金额'}
+              </small>
               <div className="big">
                 {money(focused.delta)} <small>测试币</small>
               </div>
             </div>
             <div className="panel">
-              {focused.delta < 0 && focused.to && focused.fee != null && (
+              {focused.kind && (
+                <Field label={recordLabel(focused.kind)}>{money(focused.principal!)} 测试币</Field>
+              )}
+              {!focused.kind && focused.delta < 0 && focused.to && focused.fee != null && (
                 <Field label="转账金额">{money(-focused.delta - focused.fee)}</Field>
               )}
-              <Field label="交易状态">{states[focused.state]}</Field>
+              <Field label="交易状态">
+                {focused.superseded ? '原交易已被替代' : states[focused.state]}
+              </Field>
               <Field label="确认次数">{focused.confirmations}</Field>
               <Field label="区块高度">{focused.height ?? '—'}</Field>
               <Field label="记录时间">{date(focused.time)}</Field>
@@ -915,8 +1327,10 @@ function App() {
         return (
           <div className="stack">
             <div className="panel">
-              <Field label="网络">{__LAB__ ? '本机隔离链 · xctest2' : '团队测试链 · xctest2'}</Field>
-              <Field label="钱包版本">1.2.0</Field>
+              <Field label="网络">
+                {__LAB__ ? '本机隔离链 · xctest2' : '团队测试链 · xctest2'}
+              </Field>
+              <Field label="钱包版本">{chrome.runtime.getManifest().version}</Field>
               <Field label="自动锁定">闲置 5 分钟</Field>
             </div>
             <button className="menu" onClick={() => go('connection')}>
@@ -924,14 +1338,14 @@ function App() {
               网络信息 · 自动同步
               <ChevronRight />
             </button>
-            <button className="menu" onClick={backup}>
+            <button className="menu" onClick={() => go('backup')}>
               <Download />
               下载加密备份
               <ChevronRight />
             </button>
             <button className="menu" onClick={() => go('password')}>
               <KeyRound />
-              修改密码
+              修改钱包密码
               <ChevronRight />
             </button>
             <button
@@ -950,10 +1364,13 @@ function App() {
       case 'password':
         return (
           <form onSubmit={submit}>
-            <Password label="当前密码" name="old" hint="输入当前钱包密码" />
-            <NewPassword />
+            <Password label="当前钱包密码" name="old" hint="输入当前钱包密码" />
+            <NewPassword reset />
+            <Notice>
+              原地址和订单权限保持不变。旧版加密资料和旧备份仍可用原钱包密码解锁。修改后请重新备份，网页需要重新授权。
+            </Notice>
             <button className="btn" disabled={busy}>
-              保存新密码
+              {busy ? '正在更新…' : '保存新钱包密码'}
             </button>
           </form>
         )
@@ -965,7 +1382,7 @@ function App() {
         {topLevel ? (
           <div className="brand">
             <Mark />
-            xChain
+            xChain 通用钱包
           </div>
         ) : (
           <button className="icon" aria-label="返回" disabled={busy} onClick={() => go(back)}>
@@ -977,7 +1394,7 @@ function App() {
         ) : (
           <span className="badge">
             <i />
-            {__LAB__ ? '本地测试' : '团队测试'}
+            {__FOLLOWER__ ? '团队跟随节点' : __LAB__ ? '本地测试' : '团队测试'}
           </span>
         )}
         <div className="tools">
@@ -997,11 +1414,18 @@ function App() {
         </div>
       </header>
       <main key={page}>
+        {hint && page === 'backup' && (
+          <div role="status" className="success">
+            {hint}
+          </div>
+        )}
         {walletPage()}
         {!['home', 'connection'].includes(page) && issue && (
           <button className="message" disabled={syncing} onClick={refresh}>
             <RefreshCw />
-            <span>{issue} · {syncing ? '正在同步…' : '重试刷新'}</span>
+            <span>
+              {issue} · {syncing ? '正在同步…' : '重试刷新'}
+            </span>
           </button>
         )}
         {error && (
@@ -1009,7 +1433,7 @@ function App() {
             {error}
           </div>
         )}
-        {hint && (
+        {hint && page !== 'backup' && (
           <div role="status" className="success">
             {hint}
           </div>

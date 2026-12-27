@@ -11,7 +11,6 @@ import { permissionsView, sampleButton, tradeNotices } from './views.js';
 import { buyerTotal, settlementRangeIssue } from './community.js';
 import { disclosed, isConfirmed, nonblank } from './trade.js';
 import { batchDialog } from './batch-dialog.js';
-import { canFund, fundingProposal, fundWithExtension } from './extension-funding.js';
 import { deliveryEvidence } from './delivery-evidence.js';
 
 export function paymentNotice({ status, txId }, refund, payload) {
@@ -31,8 +30,8 @@ function session(service, host, order, signal) {
   const http = (timeout = 15000) => AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   async function submit(fields) {
     signal.throwIfAborted();
-    const settlement = rc2 && ['lock','refund','extensionQuote','extensionFund'].includes(fields.action);
-    const result = await host.advance({ actor, tradeId, ...fields }, http(settlement ? 60000 : 15000));
+    const settlement = rc2 && ['seal','lock','refund','extensionQuote','extensionFund'].includes(fields.action);
+    const result = await host.advance({ actor, tradeId, ...fields }, http(settlement ? 210000 : 15000));
     signal.throwIfAborted();
     return result;
   }
@@ -218,18 +217,24 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
         <small>以锁款块为起点，第 6 至 36 块可领取。第 37 块起如仍未领取，原退款方可签字退款。</small>
         ${expired ? '<p>上次锁款已错过指定区块。继续将重新核验并签字。</p>' : ''}`;
     }
-    if (state.chain?.team) {
+    if (state.chain?.plugin) {
+      const next = refund ? '请在钱包插件中核对并批准退款。' :
+        trade.fundingPending || expired ? '本次仅签署锁款交易，复用原备款。' :
+          '请先在钱包插件中备款，再单独确认锁款。备款后取消订单仍需支付备款费。';
+      steps.append(Object.assign(document.createElement('p'), {textContent:next}));
+    } else if (state.chain?.team) {
       const next = refund ? '由原退款账户签名退回本金，结算费用已包含在原锁款中。' :
         trade.fundingPending || expired ? '本次仅签署锁款交易，复用原备款。' :
           '确认后由当前本机账户签名并提交备款和锁款。备款待确认时，需回到原单继续。';
       steps.append(Object.assign(document.createElement('p'), {textContent:next}));
     }
     steps.insertAdjacentHTML('beforeend', permissionsView(trade) + tradeNotices(trade, state.chain?.height));
-    footer.innerHTML = cancelOrder + `<button type="button" class="primary" data-pay>${refund ? '确认申请退款' : expired ? '确认重新锁款' : '确认锁款'}</button>`;
+    footer.innerHTML = cancelOrder + `<button type="button" class="primary" data-pay>${refund ? '确认申请退款' : expired ? '确认重新锁款' : state.chain?.plugin && !trade.fundingPending ? '用插件备款' : '确认锁款'}</button>`;
     cancelButton();
     const pay = find('[data-pay]');
-    if (state.chain?.team && !refund && !expired && !trade.fundingPending && fields) {
-      canFund(signal).then(ready => {
+    if (!state.chain?.plugin && state.chain?.team && !refund && !expired && !trade.fundingPending && fields) {
+      import('./extension-funding.js').then(async ({ canFund, fundingProposal, fundWithExtension }) => {
+        const ready = await canFund(signal);
         if (!ready || signal.aborted || !footer.contains(pay)) return;
         const external = document.createElement('button');
         external.type = 'button';
@@ -268,16 +273,20 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
             };
           } catch (e) { failed(e); }
         };
-      });
+      }).catch(() => {}); // Archived team integration is optional.
     }
     pay.onclick = async () => {
       footer.replaceChildren();
-      status.textContent = '正在提交，请勿重复操作…';
+      status.textContent = state.chain?.plugin ? '请在钱包插件中核对金额和交易详情。' : '正在提交，请勿重复操作…';
       try {
         const result = await chain(refund ? 'refund' : 'lock', fields);
         status.textContent = paymentNotice(result, refund, payload);
         if (result.status === 'fundingPending') {
           footer.innerHTML = cancelOrder + back;
+          if (state.chain?.plugin) {
+            pay.textContent = '继续锁款';
+            status.textContent = '已备款，尚未锁款。请核对交易号后继续。' + result.txId;
+          }
           footer.append(pay);
           cancelButton();
           return;
@@ -450,7 +459,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       steps.innerHTML = `<p>核对域名后自行下载密文（${cloud.size} 字节），再选择下载的文件。请勿执行文件或向陌生网站提供密码。</p>
         <a href="${esc(cloud.url)}" target="_blank" rel="noopener noreferrer">${esc(cloud.url)}</a>
         <label>选择本单密文（.dsenc）<input required type="file"></label>
-        <small>请选择卖家从本单下载的社区密文。不能用数据提炼生成的 .mpenc 或原件 ZIP 替代。链接失效可请卖家重新发送。核验通过后还需手动确认锁款。</small>`;
+        <small>请选择卖家从本单下载的社区密文。不能用 MindPack 生成的 .mpenc 或原件 ZIP 替代。链接失效可请卖家重新发送。核验通过后还需手动确认锁款。</small>`;
     } else {
       objectURL = URL.createObjectURL(cloud.file);
       steps.innerHTML = `<p>仅将下方的 .dsenc 密文上传至自己的云盘，并授权本单买家下载。请勿上传原件。</p>

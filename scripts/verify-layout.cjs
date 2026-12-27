@@ -2,10 +2,12 @@ const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
 const widths = [320, 360, 390, 640, 641, 800, 840, 841, 900, 992, 1024, 1100, 1280, 1366, 1440, 1920];
-const market = 'http://127.0.0.1:' + (process.argv.includes('--isolated') ? '4178' : '4173');
+const lite = process.argv.includes('--lite');
+const market = 'http://127.0.0.1:' + (lite ? '4179' : process.argv.includes('--isolated') ? '4178' : '4173');
+const tool = 'http://127.0.0.1:' + (lite ? '4788' : '4789');
 
 async function run() {
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch(process.env.WALLET_QA_CHROME ? { executablePath: process.env.WALLET_QA_CHROME } : { channel: 'chrome' });
   const errors = [];
   try {
     const page = await browser.newPage();
@@ -17,14 +19,25 @@ async function run() {
         const issuesAtWidth = await page.evaluate(() => {
           const issues = [];
           const nav = document.querySelector('.workspace-bar');
-          const rail = nav.getBoundingClientRect();
-          const compact = innerWidth <= 840;
-          const toggle = document.querySelector('[data-ws-open]');
-          const content = document.querySelector('main').getBoundingClientRect();
-          if (!!toggle.clientWidth !== compact || !!rail.width === compact ||
-              rail.right > content.left + 1 || rail.left !== 0) issues.push('sidebar');
+          if (document.querySelector('.refine-head')) {
+            if (nav || !document.querySelector('.market-back')) issues.push('standalone navigation');
+          } else if (nav) {
+            const rail = nav.getBoundingClientRect();
+            const compact = innerWidth <= 840;
+            const toggle = document.querySelector('[data-ws-open]');
+            const content = document.querySelector('main').getBoundingClientRect();
+            if (!!toggle.clientWidth !== compact || !!rail.width === compact ||
+                rail.right > content.left + 1 || rail.left !== 0) issues.push('sidebar');
+          } else issues.push('missing sidebar');
+          const marketTitle = document.querySelector('.market-title');
+          if (marketTitle) {
+            const entry = marketTitle.querySelector('[data-mindpack-entry]');
+            const brand = marketTitle.querySelector('.brand').getBoundingClientRect();
+            if (!entry || entry.getBoundingClientRect().x < brand.right ||
+                Math.abs(entry.getBoundingClientRect().top - brand.top) > 10) issues.push('MindPack entry');
+          }
           if (document.documentElement.scrollWidth > innerWidth + 1) issues.push('page overflow');
-          for (const el of document.querySelectorAll('header button, .refine-head, .refine-nav, header .wrap, .grid .card, .workspace .setup, .chain-panel, .ws-group, .workspace-bar a')) {
+          for (const el of document.querySelectorAll('header button, .refine-head, .refine-nav, header .wrap, .grid .card, .market-title, .session, .market-back, .chain-panel, .workspace-bar a')) {
             if (!el.offsetWidth) continue;
             const rect = el.getBoundingClientRect();
             if (rect.right > innerWidth + 1 || rect.left < -1 || el.scrollWidth > el.clientWidth + 2) {
@@ -40,9 +53,7 @@ async function run() {
     }
 
     for (const [name, path, selector] of [
-      ['market', '/', '.ds header nav'], ['assessment', '/#assess', '.workspace'],
-      ['wallet', '/wallet.html', '#wallet-status[data-state=ready]'],
-      ['chain', '/chain.html', '#chain-mode'], ['distill', 'http://127.0.0.1:4789/', '.refine-head'],
+      ['market', '/', '.ds header nav'], ['chain', '/chain.html', '#chain-mode'], ['mindpack', tool+'/', '.refine-head'],
     ]) {
       await page.goto(new URL(path, market).href);
       await page.locator(selector).waitFor();

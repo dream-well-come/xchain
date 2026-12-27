@@ -17,6 +17,7 @@ async function verify() {
       models.push(r.request().url());
       return r.abort();
     });
+    await page.route('**/api/presence', route => route.fulfill({ json:{} }));
     await page.route('**/api/community', async route => {
       const request = route.request();
       const api = demo.forUser(request.headers()['x-demo-did']);
@@ -63,6 +64,12 @@ async function verify() {
     await click('取消', modal);
     assert.equal(await find('.card').count(), 6);
     await click('发布数据');
+    await modal.locator('[data-source-file]').setInputFiles({
+      name:'report.csv', mimeType:'text/csv', buffer:Buffer.from('region,amount\n1,10'),
+    });
+    await modal.locator('[data-source-hash]').waitFor();
+    await field('title').fill('跨境销售记录');
+    await field('summary').fill('测试用例');
     await field('tags').fill('华东,跨境');
     await field('price').fill('0.00045');
     await submit();

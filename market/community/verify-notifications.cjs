@@ -1,4 +1,4 @@
-const { openAssessment, marketTab } = require('./verify-workspace.cjs');
+const { marketTab } = require('./verify-workspace.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
@@ -125,17 +125,26 @@ async function verify() {
     await checkUpdates();
     assert.equal(await find('dialog [name=title]').inputValue(), '尚未提交');
     await find('dialog .close').click();
-    await openAssessment(page);
-    await find('.workspace [name=price]').fill('0.0000045');
+    await tab('数据广场', 'plaza');
+    await button('发布数据').click();
+    await find('dialog [data-source-file]').setInputFiles({
+      name:'report.txt', mimeType:'text/plain', buffer:Buffer.from('private data'),
+    });
+    await find('dialog [data-source-hash]').waitFor();
+    await find('dialog [name=price]').fill('0.0000045');
+    // 发布弹窗在编辑期间暂停轮询，关闭后应能恢复。
+    await checkUpdates();
+    assert.equal(await find('dialog [name=price]').inputValue(), '0.0000045');
+    assert.ok(await find('dialog footer .primary').isEnabled());
+    await find('dialog .close').click();
     const synced = page.waitForResponse(r => r.url().endsWith('/api/community'));
     await checkUpdates();
     await synced;
-    assert.equal(await find('.workspace [name=price]').inputValue(), '0.0000045');
     await button('大模型设置').click();
     await find('dialog [name=endpoint]').fill('https://model.example.org/v1');
     await find('dialog [name=modelId]').fill('test-model');
     await button('保存并选用').click();
-    await find('.llm-service').filter({ hasText: 'test-model · https://model.example.org' }).waitFor();
+    await find('.model-target').filter({ hasText: 'test-model · https://model.example.org' }).waitFor();
     unavailable = true;
     await page.reload();
     await button('重新加载').waitFor();

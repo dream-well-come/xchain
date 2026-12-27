@@ -13,7 +13,7 @@ from xchain.transaction import MAX_MONEY
 from custody import verified_key
 from cloud import exchange as cloud_exchange
 import listings as signed_listings
-from terms import MarketError, Policy, canonical, check_funding, check_terms, commitment, conditions, hashes, identity_state, require
+from terms import MarketError, Policy, approved, canonical, check_funding, check_terms, commitment, conditions, hashes, identity_state, require
 
 
 PRIVATE_RESULT = ('analysis','inputFingerprint','inputReceived','resultFingerprint')
@@ -131,6 +131,8 @@ class Market:
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS records(
               ref TEXT PRIMARY KEY, author TEXT, body BLOB, sample TEXT, published INTEGER);
+            CREATE TABLE IF NOT EXISTS web_notes(
+              ref TEXT PRIMARY KEY, author TEXT, body BLOB, sig BLOB);
             CREATE TABLE IF NOT EXISTS signed_listings(
               id TEXT PRIMARY KEY, ref TEXT, body BLOB, pubkey BLOB, signature BLOB, replaces TEXT UNIQUE);
             CREATE INDEX IF NOT EXISTS listing_request ON signed_listings(ref);
@@ -332,6 +334,7 @@ class Market:
                 if entry[1].parent == Reference(r['reviewId'],1):
                     reviews[r['reviewId']]['reply']=r['text']
         accounts={k:w.account.keys[0] for k,w in self.wallets.items() if states[k][0]=='active'}
+        self._merge_notes(accounts,active,statements,reviews)
         signed_listings.merge(self.db,listings,accounts,blocked,self._owner)
         # 挂单库损坏不应阻断原锁退款或已结清订单的交付。原快照只用于查单。
         for t in trades:
@@ -345,6 +348,65 @@ class Market:
                     trades=trades,pendingRecords=pending,chain=dict(height=self.chain.height,offchainListings=True,**self.policy.quote(),
                         identityStatus=user_state[0],identityNotice=user_state[1],
                         fundingFee=None if fee is None else str(fee)))
+
+    def _merge_notes(self, accounts, active, statements, reviews):
+        # 只展示仍可验签的链下记录。原成交撤块或尚未签收时，同时隐藏评价和回复。
+        for row in self.db.execute('SELECT * FROM web_notes ORDER BY rowid'):
+            author=row['author']
+            if author not in accounts:
+                continue
+            try:
+                body=json.loads(row['body'])
+                record=body['record']
+                kind=record['type']
+                pub=self.wallets[author].signer.pubkey
+                sig=row['sig']
+                if (kind not in ('review','reply','statement') or author!=record['author']
+                        or sha256(pub)!=accounts[author] or not isinstance(sig,bytes)
+                        or not sig.startswith(b'WEB1')):
+                    continue
+                digest=commitment(kind,body)
+                if not approved(pub,digest,sig,kind):
+                    continue
+                note=dict(record,id=digest.hex(),offchain=True)
+                if kind=='statement':
+                    statements.append(note)
+                elif kind=='review':
+                    trade=active.get(record['tradeId'])
+                    if (trade and author in (trade['buyer'],trade['seller'])
+                            and body['parent']==trade['txId']):
+                        reviews[note['id']]=note
+                else:
+                    review=reviews.get(record['reviewId'])
+                    if not review or review['author']==author or body['parent']!=review['id']:
+                        continue
+                    trade=active[review['tradeId']]
+                    if author in (trade['buyer'],trade['seller']) and 'reply' not in review:
+                        review.update(reply=record['text'],replyId=note['id'],replyOffchain=True)
+            except (KeyError,TypeError,ValueError,AttributeError):
+                continue
+
+    def _save_note(self, signer, record, ref, parent):
+        kind=record['type']
+        fields={'review':{'tradeId','score'},'reply':{'reviewId'},'statement':{'fingerprint'}}
+        require(set(record)=={'type','author','text'}|fields[kind]
+                and isinstance(record['text'],str) and record['text'].strip()
+                and len(record['text'].encode('utf-16-le'))<=1000,'社区记录字段或正文无效')
+        if kind=='review':
+            require(type(record['score']) is int and 1<=record['score']<=5,'评分须为 1 至 5 星')
+        body=dict(schema='community/note/1',record=record,parent=parent.txid if parent else None)
+        digest=commitment(kind,body)
+        data=canonical(body)
+        old=self.db.execute('SELECT * FROM web_notes WHERE ref=?',(ref,)).fetchone()
+        if old:
+            require(old['body']==data and old['author']==record['author'],'已存在不同内容的记录，请刷新核对')
+        sig=old['sig'] if old else signer.message(kind,digest)
+        require(isinstance(sig,bytes) and sig.startswith(b'WEB1') and approved(signer.pubkey,digest,sig,kind),
+                '社区记录签名无效')
+        if not old:
+            with self.db:
+                self.db.execute('INSERT INTO web_notes VALUES (?,?,?,?)',(ref,record['author'],data,sig))
+        return dict(status='saved',recordId=digest.hex())
 
     def import_record(self, did, txid, record, context):
         require(isinstance(txid,str) and re.fullmatch('[0-9a-f]{64}',txid), '外部交易编号无效')
@@ -409,6 +471,11 @@ class Market:
             ref = kind+'/'+did+'/'+(record.get('tradeId') or record['reviewId'])
         sample=canonical(context['sample']).decode() if kind=='list' and context.get('sample') else None
         prior=self.chain.status(ref)
+        if kind in ('review','reply','statement') and hasattr(w.signer,'message'):
+            require(not retry and not import_id and not prior,'请核对原链上记录，插件只保存本机社区签名')
+            if kind=='statement':
+                require(any(l['fingerprint']==record['fingerprint'] for l in state['listings']),'未找到对应挂单')
+            return self._save_note(w.signer,record,ref,parent)
         if kind=='list' and not import_id and not prior:
             require(not retry,'缺少原签名交易，请核对原发布记录')
             fields=record.copy()
@@ -503,6 +570,8 @@ class Market:
             if context.get('inputFingerprint') is not None:
                 require(_file_hash(context['inputFingerprint']), '买家文件指纹无效')
                 order.update(inputFingerprint=context['inputFingerprint'],inputReceived=False)
+        if hasattr(buyer.signer,'message'):
+            buyer.signer.message('buy',commitment('buy',dict(record=record,context=context)))
         with self.db:
             self.db.execute('INSERT INTO orders(id,body) VALUES(?,?)',(oid,canonical(order)))
         return dict(status='ordered',orderId=oid)
@@ -543,8 +612,12 @@ class Market:
             return dict(status=status,issueReported=True)
         if action=='refund':
             require(status=='refundable','请在到期后核对未领取的原锁款')
-            signer=self._wallet(did,reading=True).refund_signer(order)
+            buyer=self._wallet(did,reading=True)
+            signer=buyer.refund_signer(order)
             require(signer, '请使用原签退权限，退款地址不能更换')
+            if hasattr(buyer.signer,'payment'):
+                buyer.signer.payment(self,order,self.chain.payment(oid),
+                                     Coin.at(self.chain.tx(state['lockTxId'])),refund=True)
             txid=self.chain.refund('refund/'+oid,oid,signer)
             return dict(status='refundPending',txId=txid)
         if action in ('open','accept'):
@@ -588,7 +661,12 @@ class Market:
             order.update(fields)
             signed=_signed(order)
             self._check_offer(order)
-            signature=row['signature'] or self._wallet(did).signer.sign(commitment('order',signed),network='xctest2').hex()
+            signature=row['signature']
+            if not signature:
+                signer=self._wallet(did).signer
+                digest=commitment('order',signed)
+                signature=(signer.message('order',digest) if hasattr(signer,'message')
+                           else signer.sign(digest,network='xctest2')).hex()
             check_terms(self.chain,signed,signature,self.operator)
             proof=self.hold(order=signed,signature=signature,envelope=data['envelope'])['proof']
             require(verify(self.operator,commitment('custody',signed),bytes.fromhex(proof)), '保管回执无效')
@@ -651,6 +729,8 @@ class Market:
             coin=self.chain.funding(oid)
             require(coin, '原锁款资金待核实')
             txid,vout=coin.txid,coin.vout
+        elif hasattr(buyer.signer,'funding'):
+            return buyer.signer.funding(self,order,amount)
         else:
             if note and not separate:
                 require(buyer.supports_data,'当前钱包不支持本单备款方式')
@@ -719,5 +799,7 @@ class Market:
         check_terms(self.chain,order,self.db.execute('SELECT signature FROM orders WHERE id=?',(oid,)).fetchone()[0],
                     self.operator)
         pay=check_quote(coin)
+        if hasattr(buyer.signer,'payment'):
+            buyer.signer.payment(self,order,pay,coin)
         txid=self.chain.lock(oid,pay,coin,buyer.signer,p.fee,buyer.account,expected_tip=self.chain.tip)
         return dict(status='pending',txId=txid)

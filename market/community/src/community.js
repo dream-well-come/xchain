@@ -6,6 +6,10 @@ import { resale, resaleLookup } from './rights.js';
 import { canReview } from './reputation.js';
 
 export const licenses = { use: '下载使用', train: '用于训练', resell: '转售' };
+const feedbackLabels = { review:'评价', reply:'回复', statement:'来源声明' };
+export function localFeedback(state, type) {
+  return state.chain?.plugin === true && Object.hasOwn(feedbackLabels, type) ? feedbackLabels[type] : '';
+}
 export const modes = { bundle: '整包买断', perUse: '按次付费' };
 export const deliveries = { key: '原始数据（付款换钥匙）', link: '开放链接', result: '最终结果' };
 export function deliveryOptions(fingerprint) {
@@ -338,7 +342,7 @@ export function prepare(state, input, now = Date.now()) {
       const review = find(reviews, input.reviewId);
       const trade = find(trades, review.tradeId);
       check(canReview(trade) && peerOf(trade, review.author) === did, '仅结清货款且签收后的被评方可以回复');
-      check(review.reply == null, '只能公开回复一次');
+      check(review.reply == null, localFeedback(state, type) ? '只能回复一次' : '只能公开回复一次');
       return { record: { type, reviewId: review.id, author: did, text: text(input.text, '回复') } };
     }
     case 'statement': {
@@ -428,15 +432,15 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
     return {
       canEditListing, canEditDemand: typeof board.editDemand === 'function',
       did: s.did, canDeliver: typeof deliver === 'function', canSaveAsset: typeof saveAsset === 'function',
-      ...(s.chain ? { chain: project([s.chain], 'height minimum maximum lockFee settleFee fundingFee commission isolated team identityStatus identityNotice offchainListings')[0] }
+      ...(s.chain ? { chain: project([s.chain], 'height minimum maximum lockFee settleFee fundingFee commission isolated team plugin guest protocolBalance identityStatus identityNotice offchainListings')[0] }
         : { offchainListings: offchainListings(s) }),
       ...(s.pendingRecords && { pendingRecords: project(s.pendingRecords, 'txId type status') }),
       identities: project(s.identities, 'did name ownerDid status'),
       assets: project(s.assets.filter(a => a.owner === s.did), 'owner ' + metadata),
       listings, trades,
       ...(ads?.plan && { promotionPlan: ads.plan }),
-      reviews: project(s.reviews, 'id tradeId author score text reply'),
-      statements: project(s.statements, 'id fingerprint author text'),
+      reviews: project(s.reviews, 'id tradeId author score text reply offchain replyOffchain replyId'),
+      statements: project(s.statements, 'id fingerprint author text offchain'),
       demands: project(posts.demands, 'id buyer title summary budget maxTotal license publishedAt expiresAt deliveries tags revision'),
       offers: project(posts.offers, 'demandId listingId seller'),
     };
@@ -499,6 +503,11 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
       if (record.type === 'withdraw') {
         check(receipt?.status === 'withdrawn' && receipt.listingId === record.listingId, '撤销结果不符，请刷新核对');
         return { status:'withdrawn', listingId:record.listingId };
+      }
+      if (localFeedback(state, record.type)) {
+        check(receipt?.status === 'saved' && typeof receipt.recordId === 'string' &&
+          /^[a-f0-9]{64}$/.test(receipt.recordId) && receipt.txId == null, '链下记录凭证无效，请刷新核对');
+        return { status:'saved', recordId:receipt.recordId };
       }
       if (!importing && record.type === 'list' && receipt?.status === 'saved') {
         if (record.replaces && !offchainListings(state)) return { status:'saved' };

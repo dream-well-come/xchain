@@ -24,7 +24,7 @@ export function runtimeConfig(root, args, env = process.env) {
   return {
     demo: flag === '--demo',
     node: path(env.XCHAIN_BIN, config.node, '.runtime/node/src/bitcoind'),
-    python: path(env.XCHAIN_PYTHON, config.python, '.runtime/python/bin/python'),
+    python: path(env.XCHAIN_PYTHON, config.python, '.runtime/wallet-python/bin/python'),
     libcrypto: path(env.XCHAIN_OPENSSL_LIB, config.libcrypto, '.runtime/lib/' + library),
     explicitLibrary: Boolean(env.XCHAIN_OPENSSL_LIB || config.libcrypto),
   };

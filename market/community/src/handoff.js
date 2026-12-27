@@ -3,8 +3,9 @@ import { datasetFile, fingerprintOf, MAX_FILE_BYTES } from './fingerprint.js';
 import { isDatasetZip } from './dataset-members.js';
 import { identityIssue, prepare } from './community.js';
 import { MAX_READ_BYTES } from './source.js';
+import { mindPackOrigin } from './mindpack-entry.js';
 
-const fail = () => { throw new Error('数据提炼草稿无效，请检查原件、指纹和挂单字段后重新交接'); };
+const fail = () => { throw new Error('MindPack 草稿无效，请检查原件、指纹和挂单字段后重新交接'); };
 
 export async function mindPackDraft(state, data) {
   const { asset, listDraft = {}, sampleRate } = data ?? {};
@@ -44,9 +45,10 @@ export async function receiveMindPack(state) {
   const source = window.opener;
   window.opener = null;
   if (!source || !/^[a-f0-9]{32}$/.test(nonce)) fail();
-  const team = location.origin === 'http://127.0.0.1:4197';
-  if (team !== (state.chain?.team === true) || (team && state.chain.isolated !== false)) fail();
-  const origin = team ? 'http://127.0.0.1:4797' : 'http://127.0.0.1:4789';
+  const origin = mindPackOrigin(location.origin);
+  const team = state.chain?.team === true;
+  if (!origin || (location.port === '4197' && !team) ||
+      (team && (!['4197', '4179'].includes(location.port) || state.chain.isolated !== false))) fail();
   const { port1, port2 } = new MessageChannel();
   let done = false;
   function finish({ status, txId, listingId }) {
@@ -60,7 +62,7 @@ export async function receiveMindPack(state) {
   try {
     // 一次性端口只交给发起页，后续消息无需在 window 上监听。
     const data = await new Promise((resolve, reject) => {
-      timeout = setTimeout(() => reject(new Error('交接超时，请从本机数据提炼重新发起')), 60000);
+      timeout = setTimeout(() => reject(new Error('交接超时，请从本机 MindPack 重新发起')), 60000);
       port1.onmessage = e => {
         port1.onmessage = null;
         if (e.data?.nonce !== nonce) return reject(new Error('交接凭证无效'));

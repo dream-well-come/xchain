@@ -13,7 +13,7 @@ function display(area, sample, label) {
 async function original(did, fingerprint) {
   const id = sellerId(did, fingerprint);
   const local = await readLocal(id);
-  if (!local) throw new Error('本机没有此资产的原件，请从「数据评估」重新选择文件后发布。');
+  if (!local) throw new Error('本机没有此资产的原件，请在「发布数据」中重新选择文件后发布。');
   if ((local.cipher.size ?? local.cipher.byteLength) > MAX_READ_BYTES + 16) {
     throw new Error('该原件超过 32 MiB，请关闭抽样后直接发布。');
   }

@@ -132,10 +132,12 @@ test('不调用 AI 也允许保存个人资产，阻止未获授权的新挂单�
 test('既有资产、评估草稿及切换资产时使用同一上游授权提示，普通文件可直接发布', () => {
   const asset = { owner: actor, fingerprint, title: '转售测试', summary: '摘要' };
   const s = { ...fixtures(), ...state, assets: [asset] };
-  for (const html of [dialog(s, 'list'), dialog(s, 'list', '', '', '', { asset })]) {
-    assert.match(html, /未获转售许可/);
-    assert.match(html, /<button class="primary" disabled>确认发布/);
-  }
+  const blank = dialog(s, 'list');
+  assert.doesNotMatch(blank, /未获转售许可|转售测试/);
+  assert.match(blank, /<button class="primary" disabled>确认发布/);
+  const draft = dialog(s, 'list', '', '', '', { asset });
+  assert.match(draft, /未获转售许可/);
+  assert.match(draft, /<button class="primary" disabled>确认发布/);
   const notice = {}, button = {};
   const form = { elements: { fingerprint: { value: fingerprint } },
     querySelector: key => key === '[data-rights]' ? notice : button };

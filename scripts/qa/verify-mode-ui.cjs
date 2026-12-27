@@ -79,6 +79,12 @@ async function verify() {
     const s = await session(seller);
     for (const mode in modes) {
       await s.page.locator('.bar [data-action=list]').click();
+      await s.modal.locator('[data-source-file]').setInputFiles({
+        name:'visits.csv', mimeType:'text/csv', buffer:Buffer.from('week,visits\n1,500\n'),
+      });
+      await s.modal.locator('[data-source-hash]').waitFor();
+      await s.field('title').fill(title);
+      await s.field('summary').fill('合成的门店客流数据');
       await s.field('mode').selectOption(mode);
       await s.field('license').selectOption(license);
       await s.field('delivery').selectOption(delivery);

@@ -34,7 +34,7 @@ import type {
   ReviewStatus,
   UserLlmConfig,
 } from '../types/schema.js';
-import { renderWebUiHtml } from './ui.js';
+import { mindPackPort, renderWebUiHtml } from './ui.js';
 
 interface DistillJob {
   id: string;
@@ -192,9 +192,13 @@ async function communityPack(ids: unknown, res: http.ServerResponse) {
 }
 
 export function startWebServer(port = 4789): http.Server {
-  const team = process.env.WEB3AI_MARKET_PORT === '4197';
-  if (team !== (port === 4797)) throw new Error('团队数据提炼 4797 必须与团队市场 4197 配对');
-  const marketPort = team ? 4197 : process.env.WEB3AI_MARKET_PORT === '4178' ? 4178 : 4173;
+  const target = process.env.WEB3AI_MARKET_PORT;
+  const marketPort = target === '4197' ? 4197 : target === '4179' ? 4179 : target === '4178' ? 4178 : 4173;
+  const paired = port === mindPackPort(marketPort);
+  // Reserve the two dedicated ports even if a mismatched launcher omits its environment.
+  if ((target && target !== String(marketPort)) || (!paired && (target || port === 4788 || port === 4797))) {
+    throw new Error('请核对 MindPack 与本机市场端口配对');
+  }
   const host = `127.0.0.1:${port}`;
   const origin = 'http://' + host;
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
@@ -205,7 +209,7 @@ export function startWebServer(port = 4789): http.Server {
 
     try {
       const url = new URL(req.url ?? '/', origin);
-      if (team) {
+      if (target) {
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-Frame-Options', 'DENY');
         res.setHeader('Referrer-Policy', 'no-referrer');
@@ -214,7 +218,7 @@ export function startWebServer(port = 4789): http.Server {
         if (h.host !== host || url.origin !== origin ||
             (api && (h.origin != null || method !== 'GET') && h.origin !== origin) ||
             (api && h['sec-fetch-site'] && !['same-origin', 'none'].includes(h['sec-fetch-site']))) {
-          return sendJson(res, 403, { error: '请从本机团队数据提炼页面操作' });
+          return sendJson(res, 403, { error: '请从本机 MindPack 页面操作' });
         }
       }
       if (method === 'GET' && url.pathname === '/') {
@@ -853,9 +857,9 @@ export function startWebServer(port = 4789): http.Server {
       }
 
       if (url.pathname === '/api/xchain/community/pack') {
-        if ((!team && port !== 4789) || req.headers.host !== host || req.headers.origin !== origin ||
+        if (!paired || req.headers.host !== host || req.headers.origin !== origin ||
             method !== 'POST' || req.headers['content-type'] !== 'application/json') {
-          return sendJson(res, 403, { error: '请从本机「数据提炼」页面发起交接' });
+          return sendJson(res, 403, { error: '请从本机 MindPack 页面发起交接' });
         }
         if (!Number.isSafeInteger(Number(req.headers['content-length'])) || Number(req.headers['content-length']) > 2 ** 21) {
           return sendJson(res, 413, { error: '经验选择列表过长' });

@@ -1,43 +1,30 @@
-# xChain 钱包
+# xChain 通用钱包 2.1.0
 
-Chrome 插件 **1.2.0**，适用于 xChain RC2 团队测试链 `xctest2`。支持创建钱包、加密备份与恢复、查询余额、收付款、交易记录和测试币领取。插件在浏览器内完成签名。仅用于测试币。
+本目录是仅限 xctest2 测试币的开发候选。普通收发、网页授权和 R8 订单共用一个钱包密码与一份加密备份。扩展版本为 2.1.0，钱包服务继续使用随仓库提供的团队 Python SDK 1.0.0rc2。保留不同地址和独立的签名权限。独立领取方的私钥由其自行保管。
 
-> [!IMPORTANT]
-> **水龙头自动恢复（A 方案）**
->
-> A 方案的密文和解密能力保存在同一服务器，适合当前团队测试链，尚不能替代异机灾备。
->
-> 此处指水龙头的测试币储备私钥。个人钱包的私钥由用户在浏览器内保管，服务器没有个人钱包的解密能力。详见[钥匙保管与恢复边界](docs/恢复与灾备.md)。
+2.1 在专用本机服务上合并显示可支配的普通资金与协议资金，预留、锁定和待确认金额单列。买家可用两种资金备款，卖家结算后可直接转账。备款、锁款分别确认。R8 新单余额支付仅在隔离链验证和启用，团队链仍受原测试分配限制。仓库不含 R8 市场应用和节点程序。
 
-## 给使用者
+- [网页钱包接口、连接示例与错误处理](通用网页钱包接口.md)
+- [钱包后端与本机节点配置](backend/README.md)
+- [安装与旧资料升级](docs/安装与升级.md)
+- [授权、交易核对与复测](extension/PROTOCOL.md)
+- [配套 SDK](sdk/README.md)
+- [本地开发和历史网关说明](docs/开发与验证.md)
 
-[安装及原目录升级](docs/安装与升级.md) · [钱包状态](https://wallet.xchain-team.workers.dev/v1/status) · [测试币领取页](https://faucet.xchain-team.workers.dev/)
+## 构建
 
-钱包不需要团队服务访问码。自己设置的个人密码用于解锁和恢复钱包，领取页使用单独的领币密码。升级前先保存加密备份并确认自己知道密码，保留原插件和原目录。
-
-## 从源码构建团队插件
-
-使用 Node.js 22 和 npm 10。在仓库根目录执行以下命令。插件已包含所需图标和第三方声明，构建前端无需运行节点或安装 Python SDK。
+在 extension 目录使用 Node.js 22 及锁定的 npm 依赖。源码仓库不含构建产物。运行下列命令后，Chrome 可加载隔离版 `extension/dist` 或团队跟随版 `extension/dist-team`。两个环境请使用各自的专用浏览器资料。只有受允许的本机来源可申请网页授权。服务端开发说明中的历史 HTTPS 入口不用于本轮验收。
 
 ```sh
 cd extension
 npm ci --ignore-scripts --no-audit --no-fund
-WALLET_ORIGIN=https://wallet.xchain-team.workers.dev \
-FAUCET_ORIGIN=https://faucet.xchain-team.workers.dev \
-npm run build
+npm run build:isolated
+npm run build:team
 ```
 
-在 Chrome 120 或更高版本打开 `chrome://extensions/`，开启开发者模式，选择「加载已解压的扩展程序」，加载生成的 `extension/dist/`。GitHub 的源码 ZIP 需要先构建。已安装的用户请按升级说明保留原目录。
+## 后端
 
-直接运行 `npm run build` 会生成本地测试版，默认连接回环地址。构建参数只能是公开入口，不要传入密钥或密码。
-
-## 钱包后端开发
-
-后端依赖带有 `xchain.team` 的团队版 Python SDK。只安装或构建 Chrome 插件可以跳过这一步。已下载钱包 `v1.2.0` 源码的同事可以单独下载下方安装包，无需升级插件。
-
-[SDK 安装与验证](sdk/README.md) · [Python 源码](sdk/xchain/) · [下载团队版 wheel](https://raw.githubusercontent.com/cokechen1108-source/xchain-wallet/main/sdk/packages/xchain_sdk_python-1.0.0rc2-py3-none-any.whl) · [SHA-256](sdk/SHA256SUMS)
-
-多个 RC2 安装包版本号相同，请核对完整 SHA-256。遇到 `No module named 'xchain.team'` 时，请按 [SDK 说明](sdk/README.md) 在新环境中安装并验证。
+使用本目录内置的 SDK、独立测试节点和相应的本机服务。普通钱包的个人备份与服务端水龙头灾备分开管理，后者的历史说明见[恢复与灾备](docs/恢复与灾备.md)。本机隔离验收在 R8 页面为每个身份提供一次测试币领取。团队模式不提供这项操作。请勿向扩展、仓库或前端构建注入服务凭据。
 
 ## 仓库内容
 

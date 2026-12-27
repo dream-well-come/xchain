@@ -77,7 +77,7 @@ header {
   min-height: 60px;
   padding: 0 21px;
   border-bottom: 1px solid #243035;
-  gap: 14px;
+  gap: 10px;
 }
 header > b {
   font-size: 16px;
@@ -85,8 +85,9 @@ header > b {
 }
 .brand {
   color: #f4fafa;
-  font-size: 20px;
-  letter-spacing: -0.055em;
+  font-size: 17px;
+  letter-spacing: -0.025em;
+  white-space: nowrap;
   font-weight: 740;
   gap: 6px;
 }
@@ -662,3 +663,87 @@ nav {
     animation: none;
   }
 }
+.success:first-child {
+  margin: 0 0 16px;
+}
+.upgrade {
+  gap: 14px;
+}
+.period {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px;
+  font-size: 13px;
+}
+.period span {
+  color: var(--green);
+  text-align: right;
+}
+.period small,
+.period details {
+  grid-column: 1 / -1;
+}
+.period summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--green);
+  padding: 3px 0;
+}
+.period label {
+  margin-top: 8px;
+}
+.choices {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  margin: 0;
+  min-width: 0;
+}
+.choices legend {
+  padding: 0 5px;
+}
+.consent,
+.choices label:has(input[type='radio']) {
+  display: flex;
+  gap: 10px;
+  cursor: pointer;
+}
+input[type='checkbox']:focus-visible,
+input[type='radio']:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 3px;
+}
+input[type='checkbox'],
+input[type='radio'] {
+  cursor: pointer;
+  flex: 0 0 17px;
+  width: 17px;
+  height: 17px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--green);
+}
+.divider {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--green);
+}
+.identity {
+  background: var(--card);
+  padding: 10px 14px;
+}
+.identity small,
+.scope {
+  display: block;
+  font-size: 11px;
+}
+.scope {
+  margin: 6px 0 12px;
+}
+.funds {margin: 10px 0 12px; font-size: 13px; line-height: 1.6}
+.funds summary {cursor:pointer; padding: 4px 2px; font-weight: 600}
+.funds small {display:block; margin:6px 0 10px; line-height:1.6}
+.funds .panel {margin-top:8px; gap:8px}
+.funds code, .stack code {overflow-wrap:anywhere}

@@ -1,19 +1,19 @@
 import { render, browseRows, showNotices, statusOf } from './views.js';
 import { createNotifications } from './notifications.js';
 import { isConfirmed } from './trade.js';
-import { dialog, updateDelivery } from './dialogs.js';
+import { dialog } from './dialogs.js';
 import { marketCoins, parseCoins } from './coins.js';
 import { action, esc, coinHint } from './ui.js';
-import { available, recentTags, semanticTags, tagLibrary } from './tags.js';
+import { available, directTags, recentTags, semanticTags, tagLibrary } from './tags.js';
 import { tagKey, splitTags, uniqueTags } from './tag-names.js';
 import { autoMatch, languageModels, models, semanticMatch, candidates } from './match.js';
 import { configureModel, destination } from './model-settings.js';
-import { checkQuote, demandOpen, fits, fitsAsset, identityIssue } from './community.js';
-import { updateRights } from './rights-view.js';
+import { checkQuote, demandOpen, fits, fitsAsset, identityIssue, localFeedback } from './community.js';
+import { mountSourcePicker } from './publish-source.js';
 import { fileProgress } from './file-progress.js';
 import { updateSample, showSample } from './sample-view.js';
 
-export function mountCommunity(root, service, { switchDemoIdentity, matcher, readSummarySource, saveLocalFile, transfer, receiveDraft, catalog = [], ai = true, workspace } = {}) {
+export function mountCommunity(root, service, { switchDemoIdentity, matcher, readSummarySource, saveLocalFile, transfer, receiveDraft, ai = true, workspace } = {}) {
   root.classList.add('ds');
   root.innerHTML = '<div class="page"></div><dialog aria-labelledby="dialog-title"></dialog><output role="status"></output>';
   const page = root.querySelector('.page');
@@ -21,31 +21,19 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   const toast = root.querySelector('output');
   const demo = Boolean(switchDemoIdentity);
   const filters = { tab: workspace?.startTab() ?? 'plaza', owner: 'all', selected: [], query: '', model: ai ? 'auto' : null };
+  if (!['plaza', 'demands', 'trades'].includes(filters.tab)) filters.tab = 'plaza';
   workspace?.show(filters.tab);
   const parents = [];
   const notifications = createNotifications();
   let counts, latest, polling = false;
   let state, timer, encoder, busy = false, draftVersion = 0, searchVersion = 0;
-  let assessment, searchRequest, connection, tagVersion = 0;
-  // 个人草稿与最近一次指定挂单/需求的评估分别保留，避免从报价页返回后覆盖个人文件。
-  const paused = new Map();
-  let marketBack, pendingRoute, lastContext = false;
+  let searchRequest, connection, pendingRoute, tagVersion = 0;
 
   function settings() {
     if (!ai || modal.open) return;
     configureModel(modal, connection, value => {
       connection = value;
-      for (const { panel } of paused.values()) panel.connectionChanged();
-      const selector = page.querySelector('.workspace [name=llm]');
-      if (selector) {
-        selector.value = value ? 'user-llm' : '';
-        selector.dispatchEvent(new Event('input', { bubbles: true }));
-        if (!value && filters.model === 'user-llm') filters.model = 'auto';
-        const back = filters.focus?.back;
-        if (back?.model === 'user-llm') resetSearchMode(back, value ? 'user-llm' : 'auto');
-      } else {
-        setSearchMode(value ? 'user-llm' : 'auto');
-      }
+      setSearchMode(value ? 'user-llm' : 'auto');
       message(value ? '已选用 ' + value.modelId + '，仅本页有效' : '已清除大模型配置');
     });
   }
@@ -136,7 +124,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     const { elements: f } = form;
     const tags = splitTags(f.tags.value);
     const original = synonym && tags.at(-1);
-    const title = f.title?.value || form.draft?.asset.title || (f.fingerprint && selectedAsset().title);
+    const title = f.title?.value || form.draft?.asset.title || '';
     const out = form.querySelector('.suggestions');
     const version = ++tagVersion;
     const model = filters.model;
@@ -157,12 +145,19 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         const ranked = await semanticTags(choices, original, model, texts => encode(model, texts, 'search'));
         return show(ranked.map(t => t.name));
       }
-      const { assess } = await import('./assessment.js');
+      // 标签只匹配用户当前填写的公开字段，无需挂载数据评估或读取原件。
+      const { redact, sensitiveField } = await import('./summary.js');
       if (!current()) return;
-      const asset = { title: title ?? '', summary: f.summary.value };
-      const report = await assess(state, { asset, checks: new Set(['tags']), model }, encode,
-        basic => show(basic.tags, '正在本机补充语义建议…'));
-      show(report.tags, report.fallback ? '模型不可用，已保留关键词建议。' : '');
+      const library = tagLibrary(state).filter(({ name }) =>
+        name.length <= 20 && redact(name) === name && !sensitiveField.test(name));
+      const topic = redact([title, f.summary.value].join(' ')).replaceAll('***', ' ');
+      const names = directTags(library, topic).map(t => t.name).slice(0, 5);
+      if (!Object.hasOwn(models, model)) return show(names);
+      show(names, '正在本机补充语义建议…');
+      try {
+        const more = await semanticTags(library, topic, model, texts => encode(model, texts, 'search'));
+        show([...new Set([...names, ...more.map(t => t.name)])].slice(0, 5));
+      } catch { show(names, '模型不可用，已保留关键词建议。'); }
     } catch { show([], '推荐不可用，可手动填写。'); }
   }
 
@@ -210,13 +205,14 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   }
 
   function navigate(tab, replace = false) {
+    if (!['plaza', 'demands', 'trades'].includes(tab)) tab = 'plaza';
     workspace?.show(tab, replace);
     filters.owner = 'all';
     filters.sort = 'default';
     searchVersion++;
     searchRequest?.abort();
     encoder?.cancel();
-    Object.assign(filters, { tab, selected: [], page: 0, query: '', ranking: null, scores: null, explanations: null, asset: null, notice: '', focus: null });
+    Object.assign(filters, { tab, selected: [], page: 0, query: '', ranking: null, scores: null, explanations: null, asset: null, notice: '' });
   }
 
   async function search(query, asset = null, owner) {
@@ -296,7 +292,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   }
 
   async function generateSummary() {
-    const asset = selectedAsset();
+    const { file, asset } = modal.querySelector('form').draft;
     const select = modal.querySelector('.model');
     const model = select?.value;
     const source = modal.querySelector('.source');
@@ -306,14 +302,16 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     const stale = () => current !== draftVersion || !modal.open || !modal.contains(status);
     status.textContent = '正在本机提取摘要…';
     try {
-      if (!source.value.trim() && readSummarySource && !asset.fingerprint.startsWith('link-v1:')) {
-        const text = await readSummarySource(asset.fingerprint);
+      if (!source.value.trim() && !asset.fingerprint.startsWith('link-v1:')) {
+        const text = /[.](txt|md|csv|tsv|json|jsonl|ndjson|log)$/i.test(file.name)
+          ? (await file.slice(0, 48000).text()).slice(0, 12000)
+          : await readSummarySource?.(asset.fingerprint);
         if (stale()) return;
         source.value = text ?? '';
       }
       const { summarize } = await import('./summary.js');
       if (stale()) return;
-      const input = { title: asset.title, tags: asset.tags ?? [], text: source.value };
+      const input = { title: modal.querySelector('[name=title]').value, tags: splitTags(modal.querySelector('[name=tags]').value), text: source.value };
       let draft = await summarize(input);
       let label = '基础摘录';
       if (model) {
@@ -377,7 +375,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     }
   }
 
-  // 只读窗口随快照更新。表单草稿、传输连接及评估任务拥有各自的生命周期。
+  // 只读窗口随快照更新。表单草稿、传输连接拥有各自的生命周期。
   function refreshDialog() {
     const form = modal.firstElementChild;
     const id = form?.dataset.waitFor;
@@ -413,10 +411,13 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   // 自动更新不重建搜索区，不重复调用模型，不把新到的消息标记为已读。
   function refreshRows() {
     const main = page.querySelector('main');
-    if (!main || filters.tab === 'assess') return;
+    if (!main) return;
     const fresh = document.createElement('template');
     fresh.innerHTML = render(state, filters, demo, Boolean(matcher));
     const content = fresh.content.querySelector('main');
+    const balance = page.querySelector('[data-wallet-connect]');
+    const updated = fresh.content.querySelector('[data-wallet-connect]');
+    if (balance && updated && balance.innerHTML !== updated.innerHTML) balance.replaceChildren(...updated.childNodes);
     const hero = main.querySelector('.hero');
     const focus = document.activeElement;
     if (hero) {
@@ -510,12 +511,9 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     filters.notice = '';
     busy = true;
     page.inert = true;
-    assessment?.dispose();
-    assessment = null;
     try {
       const next = await service.read();
       if (state && state.did !== next.did) {
-        forgetAssessment();
         navigate(filters.tab);
         connection = null;
         if (filters.model === 'user-llm') filters.model = 'auto';
@@ -533,7 +531,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         receiveDraft = null;
         const progress = document.createElement('p');
         progress.className = 'notice';
-        progress.textContent = '正在本机接收并核对数据提炼经验包…';
+        progress.textContent = '正在本机接收并核对 MindPack 经验包…';
         page.prepend(progress);
         try {
           const draft = await receive(state);
@@ -544,25 +542,6 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         }
       }
       resumeOffer();
-      if (filters.tab === 'assess') {
-        const { mountAssessment } = await import('./assessment-page.js');
-        const container = page.querySelector('.assessment');
-        const key = Boolean(filters.focus);
-        const cached = paused.get(key);
-        paused.delete(key);
-        if (cached && cached.focus === filters.focus && cached.panel.resume(state)) {
-          assessment = cached.panel;
-          container.replaceWith(cached.node);
-          window.scrollTo(0, cached.scroll);
-        } else {
-          cached?.panel.dispose();
-          assessment = mountAssessment(container, state, {
-            model: filters.model, catalog, focus: filters.focus, encode, cancel: () => { if (container.isConnected) encoder?.cancel(); }, publish: showPublish,
-            getConnection: () => connection, settings,
-          });
-          if (workspace) window.scrollTo(0, 0);
-        }
-      }
     } catch (error) {
       failures++;
       page.innerHTML = `<div class="empty">加载失败，${esc(error.message)} <button data-action="refresh" class="link">重新加载</button></div>`;
@@ -579,6 +558,17 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   }
 
   async function execute(form) {
+    if (state.chain?.guest && service.connect) {
+      // Keep the selected file or one-time MindPack message port in this document.
+      // Review and submit again as the newly authorized DID.
+      return service.connect(async () => {
+        await load();
+        if (!state.chain?.guest && modal.contains(form)) {
+          const notice = form.querySelector('.error');
+          if (notice) notice.textContent = '已连接钱包。请核对内容并再次确认提交。';
+        }
+      });
+    }
     const data = new FormData(form);
     const input = { ...Object.fromEntries(data), type: form.dataset.type, actor: state.did };
     const listing = input.type === 'list' || input.type === 'editListing';
@@ -613,6 +603,9 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         if (field.required || input[field.name] !== '') input[field.name] = parseCoins(input[field.name]);
       }
       const draft = form.draft;
+      if (input.type === 'list' && (!draft?.file || draft.asset.fingerprint !== input.fingerprint || draft.blocked)) {
+        throw new Error('请先选择数据来源并核对发布授权');
+      }
       if (draft?.importTxId) input.importTxId = draft.importTxId;
       if (draft?.file || form.elements.buyerFile?.files.length) {
         pending.textContent = '正在本机核对文件指纹，请保持页面打开…';
@@ -656,19 +649,28 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       }
       if (draft?.file) {
         if (draft.handoff && (await service.read()).did !== input.actor) throw new Error('发布身份已变化，请重新交接');
-        const { title, tags, level, fingerprint } = draft.asset;
+        const { fingerprint } = draft.asset;
+        const { title, tags, level } = draft.fromPicker
+          ? { title: input.title, tags: input.listingTags, level: form.querySelector('[data-source-level]').value }
+          : draft.asset;
         const metadata = { type: 'asset', actor: state.did, fingerprint, title, tags, level, summary: input.summary };
         pending.textContent = '正在核对原件并保存本机加密副本，请保持页面打开…';
         await saveLocalFile?.(draft.file, fingerprint, state.did, undefined, undefined, meter);
         meter.update(draft.importTxId ? '正在核对已上链挂单' : '正在提交挂单');
-        if (!draft.existing) await service.execute(metadata);
+        if (!draft.existing) {
+          await service.execute(metadata);
+          draft.existing = true;
+          if (draft.fromPicker) form.querySelector('[data-source-level]').disabled = true;
+        }
       }
       const receipt = await service.execute(input);
       draft?.handoff?.finish(receipt);
+      const feedback = receipt.status === 'saved' && localFeedback(state, input.type);
       const notices = {
         ordered: '订单已创建，请双方在「我的交易」连接并传输文件。',
         delivered: demo ? '已模拟交付，未传输真实数据' : '交付已确认',
-        saved: editing ? '修改已保存' : listing ? '挂单已发布' : input.type === 'offer' ? '已提交响应，等待买家确认' : '需求已发布',
+        saved: feedback ? feedback + '已在本机保存 · 链下记录 ' + receipt.recordId.slice(0, 10) + '…' :
+          editing ? '修改已保存' : listing ? '挂单已发布' : input.type === 'offer' ? '已提交响应，等待买家确认' : '需求已发布',
         withdrawn: '挂单已撤销',
         pending: input.type === 'promote' ? '推广付款待确认，请稍后刷新核对' : '已提交，等待链上确认',
         promoted: '推广已生效，符合条件的挂单在综合排序中优先展示',
@@ -715,7 +717,12 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (modal.open) parents.push({ form: modal.firstElementChild, top: modal.scrollTop, button });
     const markup = dialog(state, type, id, demand, filters.model);
     modal.innerHTML = markup;
-    if (type === 'list' && demand) modal.firstElementChild.dataset.demand = demand;
+    if (type === 'list') {
+      if (demand) modal.firstElementChild.dataset.demand = demand;
+      if (modal.querySelector('[data-source-picker]')) {
+        mountSourcePicker(modal.firstElementChild, state, resetDraft);
+      }
+    }
     if (['details', 'trade', 'reputation'].includes(type) ||
         (type === 'respond' && state.demands.some(d => d.id === id && d.buyer === state.did))) {
       modal.firstElementChild.live = { type, key: id, markup };
@@ -742,17 +749,6 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     refreshDialog();
   }
 
-  function forgetAssessment() {
-    for (const { panel } of paused.values()) panel.dispose();
-    paused.clear();
-    marketBack = null;
-    lastContext = false;
-  }
-
-  function marketPosition() {
-    return { back: { ...filters }, scroll: window.scrollY, typed: page.querySelector('[name=q]')?.value };
-  }
-
   function switchSection(section, history) {
     if (!page.isConnected) return listeners.abort();
     if (busy) {
@@ -761,46 +757,9 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     }
     if (history && modal.open && modal.firstElementChild?.live) modal.close();
     if (modal.open) return workspace.show(filters.tab, true);
-    if (section === 'assess') {
-      if (filters.tab === 'assess') return;
-      const cached = paused.get(history && lastContext);
-      marketBack = cached?.focus || marketPosition();
-      navigate('assess');
-      if (cached) filters.focus = cached.focus;
-      return load();
-    }
-    if (filters.tab === 'assess') return returnFromAssessment(history ? 'history' : 'sidebar');
     if (!history && filters.tab !== 'plaza') {
       navigate('plaza');
       return load();
-    }
-  }
-
-  async function returnFromAssessment(source = 'context') {
-    const position = source === 'context' ? filters.focus : marketBack;
-    const { back, listing, demand, scroll, modalScroll, typed } = position ?? { back: { tab: 'plaza' } };
-    if (workspace && assessment) {
-      lastContext = Boolean(filters.focus);
-      paused.get(lastContext)?.panel.dispose();
-      assessment.pause();
-      paused.set(lastContext, { panel: assessment, node: page.querySelector('.assessment'), focus: filters.focus, scroll: window.scrollY });
-      assessment = null;
-    }
-    if (source === 'sidebar' && back.tab !== 'plaza') {
-      navigate('plaza');
-      await load();
-      return window.scrollTo(0, 0);
-    }
-    navigate(back.tab);
-    Object.assign(filters, back);
-    if (filters.model === 'user-llm' && !connection) setSearchMode('auto');
-    await load();
-    const input = page.querySelector('[name=q]');
-    if (input && typed != null) input.value = typed;
-    window.scrollTo(0, scroll ?? 0);
-    if (listing && demand && page.querySelector('.grid') && !modal.open) {
-      openDialog('respond', demand);
-      modal.scrollTop = modalScroll;
     }
   }
 
@@ -829,7 +788,6 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         openDialog(action, id, demand, button);
         return showSample(modal.querySelector('.sample-preview'), service, state.listings.find(l => l.id === id));
       case 'tab': navigate(id); return load();
-      case 'assessment-back': return returnFromAssessment();
       case 'inspectCopy':
       case 'refundTicket': {
         button.disabled = true;
@@ -848,18 +806,6 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       }
       case 'batch-transfer':
       case 'transfer': return transfer({ modal, service, state, id, batch: action === 'batch-transfer', reload: load });
-      case 'assess-listing':
-      case 'assess-demand':
-      case 'assess-data': {
-        const position = filters.tab === 'assess' ? { back: { tab: 'demands' } } : marketPosition();
-        const focus = { ...position, modalScroll: modal.scrollTop,
-          listing: action === 'assess-listing' ? id : null, demand: action === 'assess-demand' ? id : demand };
-        if (workspace) marketBack = focus;
-        modal.close();
-        navigate('assess');
-        filters.focus = focus;
-        return load().then(() => window.scrollTo(0, 0));
-      }
       case 'owner':
         if (id === filters.owner) return;
         return search(filters.asset ? '' : filters.query, null, id);
@@ -925,7 +871,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       page.querySelector('[name=sort]').focus({ preventScroll: true });
       return;
     }
-    if (e.target.matches('[data-sample], form[data-type=list] [name=fingerprint]')) updateSample(e.target, state.did);
+    if (e.target.matches('[data-sample]')) updateSample(e.target, state.did);
     if (e.target.matches('.model')) {
       if (modal.contains(e.target)) {
         resetDraft();
@@ -944,23 +890,11 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       return search(query, query === filters.query ? filters.asset : null);
     }
     if (e.target.closest('.switch')) {
-      forgetAssessment();
       connection = null;
       if (filters.model === 'user-llm') filters.model = 'auto';
       switchDemoIdentity(e.target.value);
       navigate(filters.tab);
       load();
-    }
-    if (e.target.name === 'fingerprint' && e.target.form.dataset.type === 'list') {
-      updateRights(e.target.form, state);
-      updateDelivery(e.target.form);
-      e.target.form.elements.title.value = selectedAsset().title;
-      e.target.form.elements.summary.value = selectedAsset().summary ?? '';
-      e.target.form.elements.tags.value = selectedAsset().tags?.join('、') ?? '';
-      tagVersion++;
-      modal.querySelector('.suggestions').replaceChildren();
-      modal.querySelector('.source').value = '';
-      resetDraft();
     }
   };
 

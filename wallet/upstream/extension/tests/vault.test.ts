@@ -27,7 +27,7 @@ test('exported JSON restores the same wallet and rejects a wrong password or cha
 })
 
 test('signed draft binds the destination and totals without network access', async () => {
-  Object.assign(globalThis, {chrome: {runtime: {id: 'a'.repeat(32)}}, __LAB__: false, __API__: 'https://wallet.example'})
+  Object.assign(globalThis, {chrome: {runtime: {id: 'a'.repeat(32)}}, __LAB__: false, __FOLLOWER__: false, __API__: 'https://wallet.example'})
   const seed = crypto.getRandomValues(new Uint8Array(32))
   try {
     const payment = {txid: 'a'.repeat(64), to: addressFor(seed), amount: 10000, fee: 4000, time: Date.now()}

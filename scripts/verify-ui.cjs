@@ -3,13 +3,15 @@ const assert = require('node:assert/strict');
 const { mkdir } = require('node:fs/promises');
 const { resolve } = require('node:path');
 
-const isolated = process.argv.includes('--isolated');
-const market = 'http://127.0.0.1:' + (isolated ? '4178' : '4173');
-const screenshots = resolve(__dirname, '..', 'screenshots');
+const isolated = process.argv.includes('--isolated') || process.argv.includes('--lite');
+const lite = process.argv.includes('--lite');
+const market = 'http://127.0.0.1:' + (lite ? '4179' : isolated ? '4178' : '4173');
+const tool = 'http://127.0.0.1:' + (lite ? '4788' : '4789');
+const screenshots = resolve(__dirname, '..', '.stage', 'screenshots');
 
 async function main() {
   await mkdir(screenshots, { recursive: true });
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch(process.env.WALLET_QA_CHROME ? { executablePath: process.env.WALLET_QA_CHROME } : { channel: 'chrome' });
   try {
     for (const [name, viewport] of Object.entries({
       desktop: { width: 1440, height: 1000 },
@@ -45,20 +47,15 @@ async function main() {
         await shot(file);
         await reveal();
         assert.equal(await nav.locator('[aria-current=page]').textContent(), label);
-        assert.deepEqual(await nav.locator('#ws-tools a').allTextContents(), ['数据提炼','数据评估']);
-        assert.deepEqual(await nav.locator(':scope > a').allTextContents(), ['数据市场','我的钱包','xChain']);
+        assert.equal(await nav.locator('#ws-tools,[data-ws=assess],[data-ws=wallet]').count(), 0);
+        assert.deepEqual(await nav.locator(':scope > a').allTextContents(), ['数据市场','xChain']);
         const panel = await nav.boundingBox();
         assert.equal(panel.x, 0);
         assert.equal(panel.y, 0);
         assert.equal(panel.height, viewport.height);
         assert.equal(await nav.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(22, 38, 64)');
-        const group = nav.getByRole('button', { name: '数据工具' });
-        await group.click();
-        assert.equal(await nav.locator('#ws-tools').isVisible(), false);
-        await group.click();
-        assert.equal(await nav.locator('#ws-tools').isVisible(), true);
         if (narrow) {
-          if (file === 'mindpack') await shot('drawer');
+          if (file === 'market') await shot('drawer');
           await page.keyboard.press('Escape');
           assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
           assert.ok(await toggle.evaluate(el => document.activeElement === el));
@@ -69,64 +66,55 @@ async function main() {
         assert.ok(overflow <= 1, label + ' horizontal overflow at ' + viewport.width + 'px: ' + overflow);
       }
 
-      await page.goto(market);
+      await page.goto(market + '/#assess');
       const marketTabs = page.locator('.page:not([inert]) nav [data-action=tab]');
-      const assessment = page.locator('.page:not([inert]) .workspace');
-      const title = assessment.locator('[name=title]');
       await marketTabs.first().waitFor();
       assert.deepEqual(await marketTabs.evaluateAll(tabs => tabs.map(t => t.dataset.id)), ['plaza','demands','trades']);
+      assert.equal(new URL(page.url()).hash, '');
+      assert.equal(await page.locator('.assessment,[data-action^=assess]').count(), 0);
       await inspect('数据市场', 'market');
-      await go('数据评估');
-      await assessment.waitFor();
-      assert.equal(new URL(page.url()).hash, '#assess');
-      assert.equal(await marketTabs.count(), 0);
-      await inspect('数据评估', 'assess');
-      await assessment.locator('[name=kind]').selectOption('file');
-      await assessment.locator('[name=files]').setInputFiles({
-        name: 'sample.csv', mimeType: 'text/csv', buffer: Buffer.from('region,count\nA,1\nB,2'),
-      });
-      await assessment.locator('.file-info').filter({ hasText: /sha256/ }).waitFor();
-      await title.fill('侧栏切换测试');
-      await go('数据市场');
-      await marketTabs.first().waitFor();
-      await page.goBack();
-      await assessment.waitFor();
-      assert.equal(await title.inputValue(), '侧栏切换测试');
-      assert.equal(await assessment.locator('[name=files]').evaluate(el => el.files[0].name), 'sample.csv');
-      await page.goForward();
-      await marketTabs.first().waitFor();
-      await go('数据评估');
-      await assessment.waitFor();
-      assert.equal(await title.inputValue(), '侧栏切换测试');
-      await page.reload();
-      await assessment.waitFor();
-      assert.equal(await page.title(), '数据评估 · Web3AI');
-      await go('数据提炼');
-      await page.locator('#app main').waitFor();
-      assert.equal(new URL(page.url()).port, '4789');
-      assert.equal(await page.title(), '数据提炼 · Web3AI');
-      assert.doesNotMatch(await page.locator('#app').innerText(), /经验库|MindPack/);
-      await inspect('数据提炼', 'mindpack');
+      if (lite) {
+        assert.equal(await page.locator('.session select').count(),0);
+        await page.locator('[data-wallet-connect]').click();
+        const panel=page.locator('[data-plugin-panel]');
+        assert.equal(await panel.locator('a[download]').getAttribute('href'),'/wallet-extension.zip');
+        await panel.locator('[data-connect-now]').click();
+        await panel.locator('[role=status]').filter({hasText:'Chrome'}).waitFor();
+        await panel.getByRole('button',{name:'关闭'}).click();
+        await panel.waitFor({state:'hidden'});
+        await page.getByRole('button',{name:'发布数据',exact:true}).click();
+        const publish=page.locator('dialog[open] [data-source-picker]');
+        assert.deepEqual(await publish.locator('[data-source]').allTextContents(),['本地文件或文件夹','开放链接']);
+        await page.keyboard.press('Escape');
+      }
+      const link = page.locator('.market-title a[data-mindpack-entry]');
+      assert.equal(await link.getAttribute('href'), tool + '/');
+      assert.equal(await link.textContent(), 'MindPack');
+      const [pack] = await Promise.all([page.waitForEvent('popup'),link.click()]);
+      pack.on('pageerror', error => errors.push(error.message));
+      await pack.locator('.refine-head').waitFor();
+      assert.equal(new URL(pack.url()).origin, tool);
+      assert.equal(await pack.title(), 'MindPack');
+      assert.equal(await pack.evaluate(() => window.opener === null), true);
+      assert.equal(await pack.locator('.workspace-bar').count(),0);
+      assert.equal(await pack.locator('.market-back').getAttribute('href'),market+'/');
+      assert.equal(await pack.evaluate(() => performance.getEntriesByType('resource').some(e => e.name.endsWith('/api/onboarding/checkup'))), false);
+      await pack.screenshot({ path:resolve(screenshots, name + '-mindpack.png') });
       for (const key of ['library','sessions','connect','discover']) {
-        await page.locator('.refine-nav [data-v=' + key + ']').click();
-        await page.locator('.refine-nav .current[data-v=' + key + ']').waitFor();
-        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), key + ' overflow');
+        await pack.locator('.refine-nav [data-v=' + key + ']').click();
+        await pack.locator('.refine-nav .current[data-v=' + key + ']').waitFor();
+        assert.ok(await pack.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), key + ' overflow');
       }
       for (const key of ['search','openSettings','openVaultMgr']) {
-        await page.locator('header [data-a=' + key + ']').click();
-        await page.locator('dialog[open]').waitFor();
-        await page.keyboard.press('Escape');
-        await page.locator('dialog[open]').waitFor({state:'hidden'});
+        await pack.locator('header [data-a=' + key + ']').click();
+        await pack.locator('dialog[open]').waitFor();
+        await pack.keyboard.press('Escape');
+        await pack.locator('dialog[open]').waitFor({state:'hidden'});
       }
-      await go('数据评估');
-      await assessment.waitFor();
-      assert.equal(page.url(), market + '/#assess');
-      await go('数据提炼');
-      await page.locator('#app main').waitFor();
-      await go('我的钱包');
-      await page.locator('#wallet-status[data-state=ready]').waitFor();
-      assert.equal(new URL(page.url()).origin, market);
-      await inspect('我的钱包', 'wallet');
+      await pack.locator('.market-back').click();
+      await pack.locator('.market-title').waitFor();
+      assert.equal(pack.url(),market+'/');
+      await pack.close();
       const before = snapshots;
       const response = page.waitForResponse(market + '/api/chain-status');
       await go('xChain');
@@ -134,7 +122,7 @@ async function main() {
       assert.deepEqual(Object.keys(status).sort(), ['height', 'mode']);
       assert.equal(status.mode, isolated ? 'isolated' : 'demo');
       const statusUrl = market + '/api/chain-status';
-      assert.equal((await page.request.post(statusUrl)).status(), 405);
+      assert.equal((await page.request.post(statusUrl)).status(), lite ? 403 : 405);
       const foreign = await page.request.get(statusUrl, { headers: { Origin: 'https://example.org' } });
       assert.equal(foreign.status(), 403);
       await page.waitForFunction(() => document.querySelector('#chain-mode')?.textContent !== '—');
@@ -173,7 +161,7 @@ async function main() {
       await page.locator('.ds header').waitFor();
       assert.deepEqual(errors, []);
       await page.close();
-      console.log(name + ' sidebar, nested tools, history, draft, refinement tabs, dialogs, layout, status only, settings, 503, invalid height and automatic recovery passed');
+      console.log(name + ' sidebar, standalone MindPack, disabled assessment route, dialogs, layout, status only, settings, 503, invalid height and automatic recovery passed');
     }
   } finally {
     await browser.close();

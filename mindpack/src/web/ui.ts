@@ -1,7 +1,14 @@
-export function renderWebUiHtml(marketPort: 4173 | 4178 | 4197 = 4173, autoCheckup = true): string {
+export type MarketPort = 4173 | 4178 | 4179 | 4197;
+
+export function mindPackPort(market: MarketPort) {
+  return market === 4197 ? 4797 : market === 4179 ? 4788 : 4789;
+}
+
+export function renderWebUiHtml(marketPort: MarketPort = 4173, autoCheckup = true): string {
   const team = marketPort === 4197;
-  const source = team ? 'http://127.0.0.1:4797' : 'http://127.0.0.1:4789';
-  const targets = team ? ['http://127.0.0.1:4197'] : ['http://127.0.0.1:4178','http://127.0.0.1:4173'];
+  const marketOrigin = 'http://127.0.0.1:' + marketPort;
+  const source = 'http://127.0.0.1:' + mindPackPort(marketPort);
+  const targets = team || marketPort === 4179 ? [marketOrigin] : ['http://127.0.0.1:4178','http://127.0.0.1:4173'];
   const options = targets.map(url => `<option${url.endsWith(':' + marketPort) ? ' selected' : ''}>${url}</option>`).join('');
   return `<!doctype html>
 <html lang="zh-CN">
@@ -9,7 +16,7 @@ export function renderWebUiHtml(marketPort: 4173 | 4178 | 4197 = 4173, autoCheck
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/favicon.ico" type="image/x-icon">
-<title>数据提炼 · Web3AI</title>
+<title>MindPack</title>
 <link rel="stylesheet" href="/workspace.css">
 <style>
 :root{
@@ -55,13 +62,19 @@ h3{font-size:15px;font-weight:600}
 .danger{background:#fcecef;color:#b12642;border-color:#f8d4dc}
 .danger:hover:not(:disabled){background:#f9dce2}
 
-/* The workspace rail is shared. These controls stay local to data refinement. */
-.stage{min-height:calc(100vh - var(--ws-bar-height));overflow-wrap:anywhere}
-header{position:sticky;top:var(--ws-bar-height);background:#fff;border-bottom:1px solid var(--line);z-index:2}
+/* MindPack uses the shared palette but owns its navigation. */
+.stage{min-height:100vh;overflow-wrap:anywhere}
+header{position:sticky;top:0;background:#fff;border-bottom:1px solid var(--line);z-index:2}
 .refine-head,.refine-links,.refine-nav,.projects{display:flex;align-items:center}
 .refine-head,.refine-links{gap:12px;width:min(1184px,92%);margin:auto}
 .refine-head{min-height:66px}
-.refine-head strong{font-size:19px;font-weight:700;white-space:nowrap;letter-spacing:-.5px}
+.refine-brand,.refine-head strong,.market-back{display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.refine-brand{gap:16px}
+.refine-head strong{font-size:20px;font-weight:700;letter-spacing:-.55px}
+.refine-head strong .ic{color:var(--p)}
+.market-back{border-left:1px solid var(--line);padding-left:16px;min-height:26px;font-size:13px;color:var(--dim);text-decoration:none}
+.market-back:hover{color:var(--p)}
+.market-back:focus-visible{outline:2px solid var(--p);outline-offset:4px}
 .refine-links{justify-content:space-between;flex-wrap:wrap}
 .refine-nav{gap:clamp(14px,2.4vw,34px)}
 .refine-nav button{height:46px;border-bottom:3px solid transparent;padding:3px 2px 0;color:var(--dim);font-weight:500;white-space:nowrap}
@@ -213,10 +226,16 @@ summary{cursor:pointer;font-weight:500}
   .globalSearch{width:175px}
   .globalSearch kbd{display:none}
 }
+@media(max-width:800px){
+  .refine-head{flex-wrap:wrap;padding:12px 0 5px;gap:8px}
+  .refine-brand{width:100%;justify-content:space-between}
+  .market-back{border:0;padding-left:0;color:var(--p)}
+  .globalSearch{margin-left:0;margin-right:auto}
+}
 @media(max-width:640px){
   .refine-head,.refine-links{gap:6px}
   .refine-head{min-height:56px}
-  .refine-head strong{font-size:16px}
+  .refine-head strong{font-size:18px}
   .refine-head .btn{padding:6px 8px}
   .refine-nav{justify-content:space-between;width:100%;gap:6px}
   .refine-nav button{font-size:13px;height:40px;gap:2px;padding-inline:0}
@@ -243,9 +262,7 @@ summary{cursor:pointer;font-weight:500}
 }
 </style>
 </head>
-<body>
-<div data-ws-page="distill" data-market-port="${marketPort}"></div>
-<script src="/workspace.js"></script>
+<body data-market-port="${marketPort}">
 <div id="app"></div>
 <dialog id="sheet" aria-labelledby="sheetTitle"></dialog>
 <dialog id="modal" aria-labelledby="modalTitle"></dialog>
@@ -505,13 +522,14 @@ function headerHtml(){
   const pendingCount=S.units.filter(u=>u.review_status==='pending').length;
   const enabledMcp=(S.mcp.tools||[]).filter(t=>t.enabled).length;
   const vault=esc(S.config?.vaultDir||'');
-  return '<header><div class="refine-head"><strong>数据提炼</strong>'
+  return '<header><div class="refine-head"><div class="refine-brand"><strong>'+icon('Layers',24)+'MindPack</strong>'
+    +'<a class="market-back" data-ws="market" href="${marketOrigin}/" rel="noreferrer">'+icon('ArrowLeft',16)+'返回数据市场</a></div>'
     +'<button class="globalSearch" data-a="search" aria-label="全局搜索">'+icon('Search',16)+'<span>搜索经验、报错、红线…</span><kbd>Ctrl K</kbd></button>'
     +'<button class="btn secondary sm" data-a="openCheckup">'+icon('ScanSearch',15)+'<span>资产体检</span></button>'
     +'<button class="btn primary sm" data-a="go" data-v="sessions">'+icon('Upload',15)+'<span>扫描提炼</span></button>'
     +'<button class="mini" data-a="openVaultMgr" aria-label="本机资产库" title="本机资产库 '+vault+'">'+icon('Laptop',18)+'</button>'
     +'<button class="mini" data-a="openSettings" aria-label="模型与隐私设置" title="模型与隐私设置">'+icon('Settings',18)+'</button>'
-    +'</div><div class="refine-links"><nav class="refine-nav" aria-label="数据提炼">'
+    +'</div><div class="refine-links"><nav class="refine-nav" aria-label="MindPack">'
     +Object.entries(NAVS).map(([k,[ic,label]])=>{
       const count={discover:pendingCount,library:S.units.length,connect:enabledMcp}[k];
       const current=S.page===k?'class="current" aria-current="true"':'';
@@ -756,7 +774,7 @@ function connectPageHtml(){
   const usage=S.mcp.usage||[];
   return '<div class="intro"><div><div class="kicker">跨工具自动复用 · 标准资产包导出</div>'
     +'<h1>连接我的 AI 工具与外发打包</h1>'
-    +'<p>将数据提炼服务写入 Cursor / Antigravity / Claude Code / Codex 的 MCP 配置（自动备份原文件），让换号或换工具后的 AI 立刻继承你沉淀的经验与避坑红线。</p></div>'
+    +'<p>将 MindPack 服务写入 Cursor / Antigravity / Claude Code / Codex 的 MCP 配置（自动备份原文件），让换号或换工具后的 AI 立刻继承你沉淀的经验与避坑红线。</p></div>'
     +'<button class="btn secondary" data-a="refreshMcp">'+icon('RefreshCw',15)+'刷新本机检测</button></div>'
 
     +'<section class="box">'
@@ -1178,7 +1196,7 @@ function sendMarket(button){
   const group=$('#marketGroup').value.trim(), out=$('#marketStatus');
   if(!ids.length) return notify('请先选择经验');
   if(/[,，、]/.test(group)) return notify('请只填一个合集名称');
-  if(location.origin!=='${source}') return notify('请通过 ${source} 打开「数据提炼」');
+  if(location.origin!=='${source}') return notify('请通过 ${source} 打开 MindPack');
   const origin=$('#marketHost').value;
   if(!${JSON.stringify(targets)}.includes(origin)) return notify('请核对本机社区地址');
   const nonce=crypto.randomUUID().replaceAll('-','');
@@ -1205,7 +1223,7 @@ function sendMarket(button){
       const first=JSON.parse(await pack.get('units/'+ids[0]+'/unit.json').text());
       const title=ids.length===1?(first.title.trim()||'提炼经验'):'提炼经验合集 · '+ids.length+' 份';
       const summary=ids.length===1?(first.public_preview.summary.trim()||'包含经验、技能和脱敏轨迹。'):'包含 '+ids.length+' 份已审核经验、技能和脱敏轨迹。';
-      const tags=['数据提炼',ids.length===1?'单份经验':'经验合集'];
+      const tags=['MindPack',ids.length===1?'单份经验':'经验合集'];
       if(group) tags.push('合集·'+group);
       port.postMessage({nonce,members,asset:{title:title.slice(0,80).toWellFormed(),summary:summary.slice(0,500).toWellFormed(),tags}});
       out.textContent='请在社区窗口复核并确认发布。';
@@ -1492,7 +1510,7 @@ async function onAction(a, v){
         const [toolId, enStr]=v.split(':');
         const r=await api('/api/mcp/toggle',{method:'POST',body:{toolId,enable:enStr==='true'}});
         S.mcp=await api('/api/mcp/tools'); render();
-        notify((enStr==='true'?'已写入 MCP 配置：':'已移除数据提炼服务：')+r.configPath);
+        notify((enStr==='true'?'已写入 MCP 配置：':'已移除 MindPack 服务：')+r.configPath);
         break;
       }
       case 'openMarket': openMarket(); break;
@@ -1529,7 +1547,6 @@ document.addEventListener('click',e=>{
   if(b) onAction(b.dataset.a, b.dataset.v||'');
 });
 document.addEventListener('keydown',e=>{
-  if(document.querySelector('.ws-open')) return;
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!sheet.open&&!modal.open){
     e.preventDefault();openSearchModal();
   }
