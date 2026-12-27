@@ -82,7 +82,9 @@ export function serveDemo(demo = createDemo()) {
       }
       if (['/api/community', '/api/sample', '/api/signals', '/api/transfer', '/api/ice', '/api/presence'].includes(file)) {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        const service = demo.forRequest ? await demo.forRequest(req.headers) : demo.forUser(req.headers['x-demo-did']);
+        // Signal and transfer routes need a fresh order, not a second wallet index scan.
+        const options = {withBalance: !['/api/signals','/api/transfer','/api/presence'].includes(file)};
+        const service = demo.forRequest ? await demo.forRequest(req.headers,options) : demo.forUser(req.headers['x-demo-did']);
         if (req.method === 'GET' && file === '/api/ice') return res.end(JSON.stringify(iceServers));
         if (req.method === 'GET' && file === '/api/community') {
           const state = await service.read();
@@ -138,7 +140,7 @@ export function serveDemo(demo = createDemo()) {
       }
       if (file === '/wallet-extension.zip') {
         if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end();
-        const zip = plugin ? walletBuilds.isolated.file : 'Web3AI-xChain-Chrome-1.2.0.zip';
+        const zip = plugin ? walletBuilds[plugin.mode].file : 'Web3AI-xChain-Chrome-1.2.0.zip';
         const archive = await readFile(new URL('../../../wallet/'+zip, import.meta.url));
         res.setHeader('Content-Type', 'application/zip');
         res.setHeader('Content-Disposition', 'attachment; filename="'+zip+'"');

@@ -15,9 +15,9 @@ bash scripts/build-wallet.sh
 | 环境 | 选择目录 | 网页入口 | 钱包服务 | 扩展 ID |
 | --- | --- | --- | --- | --- |
 | 本机隔离链 | `wallet/dist` | `http://127.0.0.1:4179` | `127.0.0.1:24971` | `pcnmfgknapokdcdgdciikipbpceecjhh` |
-| 团队跟随节点 | `wallet/dist-team` | 预留 `http://127.0.0.1:4178` | `127.0.0.1:24972` | `bpapooifejpapdoniekijamckafeijom` |
+| 团队跟随节点 | `wallet/dist-team` | `http://127.0.0.1:4178` | `127.0.0.1:24972` | `bpapooifejpapdoniekijamckafeijom` |
 
-Lite 目前在 4179 提供隔离链社区。编译团队版不会启动 4178 的服务。两个扩展的上游清单均允许上述两个网页来源，各来源需要独立授权。构建脚本将 [公钥](extension-keys.json) 加入清单以固定各自的扩展 ID。公钥不包含钱包资料。ZIP、SHA-256 校验文件和解压后的目录均由本地构建生成，社区使用 [wallet-release.js](../market/community/src/wallet-release.js) 中的 `walletBuilds` 选择对应版本。直接运行上游的默认 `npm run build` 会指向历史端口 24961，无法代替本项目构建。
+Lite 在 4179 提供隔离链社区，在 4178 提供[团队链社区](../scripts/team/LITE.md)。编译团队版不会自动启动 4178 的服务。两个扩展的上游清单均允许上述两个网页来源，各来源需要独立授权。构建脚本将 [公钥](extension-keys.json) 加入清单以固定各自的扩展 ID。公钥不包含钱包资料。ZIP、SHA-256 校验文件和解压后的目录均由本地构建生成，社区使用 [wallet-release.js](../market/community/src/wallet-release.js) 中的 `walletBuilds` 选择对应版本。直接运行上游的默认 `npm run build` 会指向历史端口 24961，无法代替本项目构建。
 
 ## 连接与交易
 
@@ -25,7 +25,7 @@ Lite 目前在 4179 提供隔离链社区。编译团队版不会启动 4178 的
 
 社区显示“协议余额”，对应 DID 的协议账户。钱包首页的“可用余额”还包含普通收款地址上的可支配测试币，并将待确认、已备款和已锁定的金额单独显示。这两个数字可能不同。
 
-上游仅在隔离链开放新订单的余额支付。团队版需要本机跟随节点、配套服务及团队检查点。两个环境的资料、索引和测试币应分开管理。详见 [网页钱包协议](upstream/extension/PROTOCOL.md)、[本机服务配置](upstream/backend/README.md) 和 [备份及升级](upstream/docs/安装与升级.md)。
+上游仅在隔离链开放新订单的余额支付（`fundOrder`）。团队链新订单采用专门预分配的输入，走 `signFunding`，待确认后在原订单走 `signLock`。团队版需要本机跟随节点、配套服务及团队检查点。两个环境的资料、索引和测试币应分开管理。详见 [网页钱包协议](upstream/extension/PROTOCOL.md)、[本机服务配置](upstream/backend/README.md) 和 [备份及升级](upstream/docs/安装与升级.md)。
 
 ## 在隔离链复验
 

@@ -220,7 +220,8 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     if (state.chain?.plugin) {
       const next = refund ? '请在钱包插件中核对并批准退款。' :
         trade.fundingPending || expired ? '本次仅签署锁款交易，复用原备款。' :
-          '请先在钱包插件中备款，再单独确认锁款。备款后取消订单仍需支付备款费。';
+          state.chain.team ? '团队订单仅使用预分配资金。请在插件中签署备款，等待出块确认后单独签署锁款。取消订单不退备款费。' :
+            '请先在钱包插件中备款，再单独确认锁款。备款后取消订单仍需支付备款费。';
       steps.append(Object.assign(document.createElement('p'), {textContent:next}));
     } else if (state.chain?.team) {
       const next = refund ? '由原退款账户签名退回本金，结算费用已包含在原锁款中。' :
@@ -285,13 +286,18 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
           footer.innerHTML = cancelOrder + back;
           if (state.chain?.plugin) {
             pay.textContent = '继续锁款';
-            status.textContent = '已备款，尚未锁款。请核对交易号后继续。' + result.txId;
+            status.textContent = state.chain.team
+              ? '备款已提交，等待团队链出块。确认后点击「继续锁款」，无需重复备款。备款交易号 ' + result.txId
+              : '已备款，尚未锁款。请核对交易号后继续。' + result.txId;
           }
           footer.append(pay);
           cancelButton();
           return;
         }
-        if (!['confirmed','refunded'].includes(result.status)) form.dataset.waitFor = trade.id;
+        if (!['confirmed','refunded'].includes(result.status)) {
+          form.dataset.waitFor = trade.id;
+          if (state.chain?.plugin && state.chain.team) status.textContent += ' 交易号 ' + result.txId;
+        }
         steps.replaceChildren();
         footer.innerHTML = action('close', '', '返回交易', 'primary');
       } catch (e) {
@@ -556,7 +562,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       ${!buyer && link ? '<p>仅加密传输链接，不下载远端文件。解密后由买家自行核实并签收。</p>' : ''}
       ${!buyer && result ? '<p>仅交付本单结果文件，不传输卖家原件。</p>' : ''}
       ${buyer ? deliveryEvidence(listing, { chain: rc2 }) +
-        (rc2 ? '<p>接收后请核对验包结果及费用。仅在你确认锁款后提交付款。</p>' : link ? '' : '<p>解密并核对指纹后自动签收。</p>') :
+        (rc2 ? '<p>接收后请核对验包结果及费用。备款和锁款需分别确认。</p>' : link ? '' : '<p>解密并核对指纹后自动签收。</p>') :
         (local ? '' : associate) +
         (rc2 ? permissionsView(trade) + '<small>发送时将为本单签名，并向领款服务加密提交一次性秘密。请核对订单和买家。</small>' : '<small>请核对买家。交付后，明文无法收回。</small>')}`;
     footer.innerHTML = cancelOrder + primary(buyer ? '开始接收' : '连接并发送');

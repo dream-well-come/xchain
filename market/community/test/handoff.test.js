@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mindPackDraft } from '../src/handoff.js';
+import { mindPackDraft, receiveMindPack } from '../src/handoff.js';
 import { datasetFile, fingerprintOf } from '../src/fingerprint.js';
 import { dialog } from '../src/dialogs.js';
 
@@ -63,4 +63,43 @@ test('已上链的交接须显示原交易编号和确认导入，不能回退�
   assert.doesNotMatch(html,/确认发布<|链上手续费/);
   await assert.rejects(mindPackDraft(rc2,{...original,listDraft:{ ...listDraft, importTxId:null }}));
   await assert.rejects(mindPackDraft(rc2,{asset,members,listDraft}));
+});
+
+test('团队插件仅可在 4178 接收本机配对的 MindPack，拒绝错网与旧团队身份',async t => {
+  const old = Object.getOwnPropertyDescriptors(globalThis);
+  t.after(()=>{
+    for (const name of ['location','window','history','MessageChannel']) {
+      if (old[name]) Object.defineProperty(globalThis,name,old[name]);
+      else delete globalThis[name];
+    }
+  });
+  const team = {plugin:true,team:true,isolated:false};
+  // Node's structured clone turns File into Blob. Pass the same browser-style
+  // File fixture to the channel so this test exercises the origin checks.
+  globalThis.MessageChannel = class {
+    port1 = {postMessage(){},close(){}};
+    port2 = {postMessage:data=>queueMicrotask(()=>this.port1.onmessage({data})),close(){}};
+  };
+  const nonce = '5'.repeat(32);
+  let contacted=0;
+  async function receive(port, chain) {
+    globalThis.location = new URL('http://127.0.0.1:'+port+'/#handoff='+nonce);
+    globalThis.history = {replaceState(){}};
+    globalThis.window = {opener:{postMessage(msg,target,[channel]){
+      contacted++;
+      assert.deepEqual(msg,{type:'ds-ready/1',nonce});
+      assert.equal(target,'http://127.0.0.1:4789');
+      channel.postMessage({nonce,...original});
+      channel.close();
+    }}};
+    return receiveMindPack({...state,chain});
+  }
+  const draft=await receive(4178,team);
+  assert.equal(draft.asset.fingerprint,fingerprint);
+  draft.handoff.finish({status:'cancelled'});
+  for (const [port,chain] of [[4179,team],[4197,team],[4178,{...team,plugin:false}],
+    [4178,{...team,isolated:true}], [4178,{...team,team:false,isolated:true}]]) {
+    await assert.rejects(receive(port,chain), /MindPack/);
+  }
+  assert.equal(contacted,1);
 });

@@ -43,6 +43,11 @@ export function amountField(key, label, units, placeholder) {
 }
 export function walletIdentity(state) {
   if (!state.chain?.team) return '';
+  if (state.chain.plugin) {
+    const identity = state.chain.guest ? '提交时请连接插件并授权 DID' :
+      '插件 DID ' + esc(state.did.slice(0,10)) + '…' + esc(state.did.slice(-8));
+    return '<small class="wallet-identity">团队测试链 · ' + identity + '</small>';
+  }
   return '<small class="wallet-identity">团队测试链 · 本机授权账户 ' + nameOf(state,state.did) +
     ' · ' + esc(state.did.slice(0,10)) + '…' + esc(state.did.slice(-8)) + '</small>';
 }

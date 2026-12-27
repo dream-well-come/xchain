@@ -121,9 +121,9 @@ def gateway(market, database, session, sandbox=None, portal=None):
             if op=='snapshot':
                 if portal:
                     state=portal.snapshot(did)
-                    if did!='visitor':
+                    if did!='visitor' and args.get('withBalance',True):
                         from wallet_summary import isolated_summary
-                        state['chain']['protocolBalance']=isolated_summary(market,did)['available']
+                        state['chain']['protocolBalance']=isolated_summary(market,did,synced=True)['available']
                     return state
                 state=market.snapshot(did)
                 state['chain']['isolated']=bool(sandbox)
@@ -142,7 +142,7 @@ def gateway(market, database, session, sandbox=None, portal=None):
 
     def handle(op, did=None, approval=None, **args):
         if portal and op in ('submit','transfer'):
-            require(did in market.wallets and did not in portal.hidden and portal.lab, '请用隔离链插件登录')
+            require(did in market.wallets and did not in portal.hidden and (portal.lab or portal.team_home), '请先用插件登录')
             with market.wallets[did].signer.operation(did,dict(op=op,**args),approval):
                 return dispatch(op,did,**args)
         return dispatch(op,did,**args)
@@ -183,4 +183,9 @@ if __name__=='__main__':
         # 由宿主提供已授权钱包、节点、保管服务和会话解析器，禁止回退到演示签名器。
         provider=runpy.run_path(str(args.provider.resolve(strict=True)))
         with provider['connect']() as (market,database,session):
-            gateway(market,database,session)
+            portal=None
+            if os.getenv('WEB3AI_PLUGIN')=='team':
+                from plugin import Portal
+                require(os.environ['PORT']=='4178' and session is None, '团队插件入口不匹配')
+                portal=Portal(market,None,'http://127.0.0.1:4178',team_home=Path(os.environ['WEB3AI_LITE_HOME']))
+            gateway(market,database,session,portal=portal)

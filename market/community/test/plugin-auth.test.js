@@ -60,3 +60,66 @@ test('拒绝畸形和过大授权，过期挑战失效',async t => {
   t.mock.method(Date,'now',()=>now+180000);
   await assert.rejects(request(service,'plugin/authorize',start.cookie.split(';')[0],{id:'login'}),{code:403});
 });
+
+const teamHeaders = {host:'127.0.0.1:4178',origin:'http://127.0.0.1:4178'};
+function pluginFor(mode,result) {
+  return pluginAuth(async ({action}) => action === 'connect' ? {prompt:{id:'login'}} : result,
+    mode === 'team' ? 4178 : 4179,mode);
+}
+async function start(service) {
+  const h = service.mode === 'team' ? teamHeaders : {};
+  const challenge=await request(service,'plugin/connect','',{snapshot:{}},h);
+  assert.equal(challenge.code,200);
+  const cookie=challenge.cookie.split(';')[0];
+  return {cookie,authorize:()=>request(service,'plugin/authorize',cookie,{id:'login',result:{}},h)};
+}
+
+test('团队与隔离钱包各自绑定唯一端口，不能共享登录会话或退出状态',async () => {
+  for (const [port, mode] of [[4178,'isolated'],[4179,'team'],[4197,'team'],[4178,'unknown']]) {
+    assert.throws(()=>pluginAuth(()=>{},port,mode));
+  }
+  const team = pluginFor('team',{did});
+  const isolated = pluginFor('isolated',{did:'b'.repeat(64)});
+  await assert.rejects(request(team,'plugin/connect','',{snapshot:{}}),{code:403});
+  await assert.rejects(request(isolated,'plugin/connect','',{snapshot:{}},teamHeaders),{code:403});
+  const teamCookie=(await (await start(team)).authorize()).cookie.split(';')[0];
+  const localCookie=(await (await start(isolated)).authorize()).cookie.split(';')[0];
+  assert.notEqual(teamCookie.split('=')[0],localCookie.split('=')[0]);
+  const cookie = localCookie+'; '+teamCookie;
+  assert.equal(team.requireDid({cookie}),did);
+  assert.equal(isolated.requireDid({cookie}),'b'.repeat(64));
+  await request(team,'plugin/logout',cookie,{},teamHeaders);
+  assert.equal(team.requireDid({cookie}),'visitor');
+  assert.equal(isolated.requireDid({cookie}),'b'.repeat(64));
+});
+
+test('待登记交易仅返回回执，清除原授权挑战且不能访问私有 API',async () => {
+  const pending = {pending:true,txId:'c'.repeat(64)};
+  const service = pluginFor('team',pending);
+  const challenge = await start(service);
+  const result = await challenge.authorize();
+  assert.equal(result.code,200);
+  assert.deepEqual(result.result,pending);
+  assert.match(result.cookie,/^web3ai_plugin_team=; Path=\/api; Max-Age=0; SameSite=Strict; HttpOnly/);
+  assert.equal(service.requireDid({cookie:challenge.cookie}),'visitor');
+  await assert.rejects(challenge.authorize(),{code:403});
+  await assert.rejects(request(service,'wallet',challenge.cookie,null,teamHeaders),{code:401});
+  await assert.rejects(request(service,'community',challenge.cookie,{type:'buy'},teamHeaders),{code:401});
+});
+
+test('拒绝跨环境、非交易号、附带身份及错误阶段的待确认回执',async () => {
+  const pending = {pending:true,txId:'e'.repeat(64)};
+  for (const [mode,value] of [
+    ['isolated',pending], ['team',{...pending,did}], ['team',{...pending,pending:false}],
+    ['team',{...pending,txId:'x'.repeat(64)}], ['team',{pending:true}], ['team',{...pending,txId:[did]}]
+  ]) {
+    const service = pluginFor(mode,value);
+    const challenge = await start(service);
+    await assert.rejects(challenge.authorize(),{code:403});
+    assert.equal(service.requireDid({cookie:challenge.cookie}),'visitor');
+  }
+  for (const value of [{did},pending]) {
+    const service = pluginAuth(async ()=>value,4178,'team');
+    await assert.rejects(start(service),{code:403});
+  }
+});

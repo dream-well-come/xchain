@@ -2,7 +2,7 @@
 
 [合版 V0.8](https://github.com/dream-well-come/xchain/releases/tag/V0.8) 保留原工作台。本分支 `feature/web3ai-lite` 以数据市场为首页，接入独立 MindPack 与 xChain Wallet 2.1.0。仅供本地测试，重启隔离链会清空本轮登记、测试币、挂单与订单。
 
-[从源码构建](00-SOURCE.md) · [插件安装](wallet/README.md) · [导航和交接](NAVIGATION.md) · [实测记录](LITE-TESTS.md) · [组件和许可](SOURCES.md)
+[从源码构建](00-SOURCE.md) · [插件安装](wallet/README.md) · [导航和交接](NAVIGATION.md) · [隔离链实测](LITE-TESTS.md) · [团队链验收](TEAM-LITE-TESTS.md) · [组件和许可](SOURCES.md)
 
 ## 打开市场
 
@@ -27,4 +27,10 @@
 
 市场、MindPack 和隔离钱包服务分别监听本机 4179、4788、24971。测试节点关闭外部网络，发生交易时自动出块。MindPack 的本地资料位于 `.runtime/mindpack-home`，插件资料由各自 Chrome 用户配置保存。请使用独立测试资料和无敏感内容的文件。
 
-[官方 2.1.0 协议](wallet/upstream/extension/PROTOCOL.md)仅开放隔离链的新订单余额支付。构建会另生成团队版插件，当前启动器只接入隔离版。沿用原团队工作台时请使用 [V0.8 分支](https://github.com/dream-well-come/xchain/tree/release/web3ai-v0.8) 的原目录和原用户资料。这里不会升级或迁移其账户。
+## 团队链插件
+
+在团队跟随节点已就绪的原测试机上，使用[团队接入说明](scripts/team/LITE.md)启动服务。打开 [Lite 团队市场](http://127.0.0.1:4178/)，使用 `wallet/dist-team` 或本页连接面板提供的团队版 ZIP。团队版插件后端为 24972，[MindPack](http://127.0.0.1:4789/) 为 4789。DID 登记提交后请等区块确认再登录。市场只展示协议可用余额。
+
+[官方 2.1.0 协议](wallet/upstream/extension/PROTOCOL.md)仅在隔离链开放自动选择余额的新单备款。团队版使用预分配给本人日常公钥的精确输入。未分配时可以浏览，不能凭协议账户总余额自动登记或备款。新单依次确认备款和锁款，每步都需要钱包审批。团队网络自然出块。
+
+沿用原团队工作台时请使用 [V0.8 分支](https://github.com/dream-well-come/xchain/tree/release/web3ai-v0.8) 的原目录和原用户资料。这里不会升级或迁移其账户。

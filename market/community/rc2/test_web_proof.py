@@ -103,7 +103,7 @@ class PortalTests(unittest.TestCase):
                                 register_descriptors=lambda **kw: None, sync=lambda: None)
         db = sqlite3.connect(':memory:')
         self.addCleanup(db.close)
-        self.market = SimpleNamespace(db=db, chain=chain, wallets={'internal': None})
+        self.market = SimpleNamespace(db=db, chain=chain, operator=EphemeralKey().pub, wallets={'internal': None})
         self.portal = Portal(self.market, object(), LOCAL)
         self.snapshot = dict(network='xctest2', walletFunding=True, status='active', did=BUYER,
                              account=dict(keys=[k.hex() for k in self.account.keys], delay=self.account.delay),

@@ -61,7 +61,7 @@ function header(s, tab, demo) {
   const tabs = Object.entries(titles);
   const brand = s.workspace ? '数据市场' : 'DataSovereign';
   const wallet = s.chain?.plugin
-    ? `<button class="soft" data-wallet-connect title="xChain Wallet · 隔离链">${s.chain.guest ? '连接钱包' :
+    ? `<button class="soft" data-wallet-connect title="xChain Wallet · ${s.chain.team ? '团队测试链' : '本机隔离链'}">${s.chain.guest ? '连接钱包' :
       `<span>DID ${esc(s.did.slice(0,6))}</span>协议余额 ${coinText(s.chain.protocolBalance)}`}</button>` : '';
   return `<header><div class="wrap row">
     <div class="market-title"><div class="brand"><span></span>${brand}</div>${s.workspace ? mindPackLink() : ''}</div>
@@ -176,7 +176,7 @@ function browse(s, filters, useMatcher) {
   const firstVisit = s.chain?.plugin && !query && !selected.length && (!filters.owner || filters.owner === 'all') &&
     (demand ? !s.demands.length : !s.listings.length);
   const noRows = firstVisit
-    ? `<div class="empty market-start"><b>本机隔离链暂无${kind}</b><p>${s.chain.guest ? '连接钱包后，' : ''}${demand
+    ? `<div class="empty market-start"><b>${s.chain.team ? '团队测试链' : '本机隔离链'}暂无${kind}</b><p>${s.chain.guest ? '连接钱包后，' : ''}${demand
         ? '可发布需求，说明需要的数据、预算和交付期限。' : '可从本地文件、文件夹或开放链接发布第一份数据。'}</p></div>`
     : `<div class="empty">${empty} ${action('clear', '', '清除筛选')}</div>`;
   const { items, choices } = tagStats(browseRows(s, filters), selected);

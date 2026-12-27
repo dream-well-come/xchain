@@ -85,10 +85,12 @@ export async function createHost({ isolated, provider, store }) {
     throw new Error('请指定 --isolated 和节点程序，或 --provider 和宿主模块并配置 XCHAIN_STORE');
   }
   process.umask(0o077);
-  const team = provider && process.env.WEB3AI_TEAM === '1'
+  const pluginMode = process.env.WEB3AI_PLUGIN;
+  if (pluginMode && pluginMode !== (isolated ? 'isolated' : 'team')) throw Error('插件环境与社区节点不符');
+  const team = !pluginMode && provider && process.env.WEB3AI_TEAM === '1'
     ? teamAuth(process.env.WEB3AI_HOME,Number(process.env.PORT || 4173)) : null;
-  const plugin = isolated && process.env.WEB3AI_PLUGIN === 'isolated'
-    ? pluginAuth((...args) => call(...args), Number(process.env.PORT)) : null;
+  const plugin = pluginMode
+    ? pluginAuth((...args) => call(...args), Number(process.env.PORT), pluginMode) : null;
   const guard = plugin || team;
   const db = new DatabaseSync(isolated ? ':memory:' : resolve(store));
   const board = createBoard(db);
@@ -104,7 +106,7 @@ export async function createHost({ isolated, provider, store }) {
   // Only the offline mode has a block producer. The command uses the same
   // serial gateway as funding and locking, with at most one queued poll.
   let ticking = false;
-  const producer = plugin && setInterval(async () => {
+  const producer = isolated && plugin?.mode === 'isolated' && setInterval(async () => {
     if (closed || ticking) return;
     ticking = true;
     try { await call({op:'confirmTransfers'}); }
@@ -125,7 +127,7 @@ export async function createHost({ isolated, provider, store }) {
       return healthRead;
     } } : {}),
     label: isolated ? 'RC2 隔离测试链' : 'RC2 · xctest2',
-    async forRequest(headers, { strictIdentity = false } = {}) {
+    async forRequest(headers, { strictIdentity = false, withBalance = true } = {}) {
       let approval;
       const expected = guard?.requireDid(headers);
       const did = await call({ op:'session', ...(plugin ? {pluginDid:expected} : team ? {teamDid:expected} : isolated
@@ -143,7 +145,10 @@ export async function createHost({ isolated, provider, store }) {
       const community = createCommunity({
         board:guardedBoard, canEditListing:true,
         snapshot: async () => {
-          const snapshot = await authorized({ op:'snapshot' });
+          const snapshot = await authorized({ op:'snapshot', ...(plugin?.mode==='team' && !withBalance ? {withBalance:false} : {}) });
+          if (plugin && (snapshot.did !== did || snapshot.chain?.plugin !== true ||
+              snapshot.chain.isolated !== (plugin.mode === 'isolated') ||
+              snapshot.chain.team !== (plugin.mode === 'team'))) throw new TeamError('插件网络与当前社区身份不符',503);
           if (team && (snapshot.did !== did || snapshot.chain?.team !== true)) throw new TeamError('社区身份待核实',503);
           return { ...snapshot,assets:assets(did) };
         },

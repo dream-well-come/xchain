@@ -6,6 +6,8 @@ const interval = document.querySelector('#chain-interval');
 const lastSuccess = document.querySelector('#chain-time');
 const note = document.querySelector('#chain-note');
 const teamEntry = location.origin === 'http://127.0.0.1:4197';
+const sharedEntry = location.origin === 'http://127.0.0.1:4178';
+let teamPlugin = false;
 if (teamEntry) document.getElementById('chain-profile').hidden = false;
 const preference = 'web3ai.chain.refreshSeconds';
 let timer;
@@ -21,7 +23,7 @@ function schedule() {
   clearTimeout(timer);
   const seconds = Number(interval.value);
   if (failed) {
-    const hint = teamEntry ? '请检查团队测试链连接及本机登录状态。' : '请检查本机社区服务和节点。';
+    const hint = teamPlugin ? '请检查团队测试链连接和钱包服务。' : teamEntry ? '请检查团队测试链连接及本机登录状态。' : '请检查本机社区服务和节点。';
     note.textContent = hint + (seconds ? '将在 ' + seconds + ' 秒后自动重试。' : '恢复后点击「刷新状态」。');
   }
   if (!busy && !document.hidden && seconds) timer = setTimeout(loadStatus, seconds * 1000);
@@ -38,14 +40,16 @@ async function loadStatus() {
   }
   try {
     const response = await fetch('/api/chain-status', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
-    if (response.status === 401) location.replace('/login.html');
+    if (response.status === 401 && teamEntry) location.replace('/login.html');
     if (!response.ok) throw new Error();
     const status = await response.json();
-    if (teamEntry && status.mode !== 'xctest2') throw new Error();
+    if (sharedEntry && status.mode === 'xctest2') teamPlugin = true;
+    if ((teamEntry || teamPlugin) && status.mode !== 'xctest2') throw new Error();
+    if (teamPlugin && status.height < 2073) throw new Error();
     const demo = status.mode === 'demo';
     if (demo ? status.height !== null : !['isolated', 'xctest2'].includes(status.mode) ||
         !Number.isSafeInteger(status.height) || status.height < 0) throw new Error();
-    mode.textContent = teamEntry ? '团队测试链 xctest2' : demo ? '本地演示' : status.mode === 'isolated' ? '本机隔离链' : 'xctest2 测试链';
+    mode.textContent = teamEntry || teamPlugin ? '团队测试链 xctest2' : demo ? '本地演示' : status.mode === 'isolated' ? '本机隔离链' : 'xctest2 测试链';
     height.textContent = demo ? '—' : status.height.toLocaleString('zh-CN');
     message.dataset.state = demo ? 'demo' : 'online';
     message.textContent = demo ? '演示服务可用，未连接节点。' : failed ? '节点连接已恢复' : '节点已连接';

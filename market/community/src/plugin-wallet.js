@@ -2,14 +2,21 @@ import { walletBuilds } from './wallet-release.js';
 import { coinText } from './coins.js';
 import { esc } from './ui.js';
 
-const build = walletBuilds.isolated;
-export const pluginEntry = location.origin === 'http://127.0.0.1:4179';
+// The old local fixture also uses 4178. Do not enable its team extension
+// until the market confirms plugin mode and the corresponding network.
+export const teamPluginOrigin = location.origin === 'http://127.0.0.1:4178';
+const isolatedOrigin = location.origin === 'http://127.0.0.1:4179';
+export let pluginEntry = isolatedOrigin;
+const build = teamPluginOrigin ? walletBuilds.team : walletBuilds.isolated;
+const network = teamPluginOrigin ? '团队测试链' : '本机隔离链';
+const funding = teamPluginOrigin ? 'signFunding' : 'fundOrder';
+const actions = new Set(['connect','signMessage',funding,'signLock','signRefund']);
+const missing = '请使用 Chrome 打开此页面，加载解压后的' + network + '插件 2.1.0，再重新连接。';
 let current, busy = false;
-const actions = new Set(['connect','signMessage','fundOrder','signLock','signRefund']);
-const missing = '请使用 Chrome 打开此页面，加载解压后的隔离链插件 2.1.0，再重新连接。';
 
 async function wallet(action, params) {
-  if (!pluginEntry || !actions.has(action) || self !== top) throw Error('请从本机数据市场打开插件');
+  if (!pluginEntry || !current?.chain?.plugin || !actions.has(action) || self !== top)
+    throw Error('请从本机数据市场打开对应网络的插件');
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) throw Error(missing);
   const id = crypto.randomUUID().replaceAll('-','');
@@ -28,9 +35,12 @@ async function wallet(action, params) {
   return response.result;
 }
 
-export async function approve(prompt, actor) {
+export async function approve(prompt, actor, transferAction) {
+  const allowed = transferAction === 'lock' ? [funding,'signLock'] :
+    transferAction === 'refund' ? ['signRefund'] :
+    transferAction === 'seal' || !transferAction ? ['signMessage'] : [];
   if (busy || !current || current.chain.guest || actor !== current.did || !prompt ||
-      !['signMessage','fundOrder','signLock','signRefund'].includes(prompt.action) ||
+      !allowed.includes(prompt.action) ||
       (prompt.action === 'signMessage' && prompt.params?.purpose === 'session'))
     throw Error('请核对当前身份和待确认请求');
   busy = true;
@@ -60,14 +70,22 @@ async function login(status) {
   if (next.prompt) {
     const create = next.prompt;
     if (snapshot.did || create.action !== 'connect' || !create.params.registration) throw Error('身份登记请求无效');
-    status.textContent = '请确认在隔离链登记 DID。凭证和手续费由测试环境提供。';
+    status.textContent = teamPluginOrigin
+      ? '请在团队版插件中核对登记。身份凭证 0.001 测试币，手续费 0.0005 测试币。'
+      : '请确认在隔离链登记 DID。凭证和手续费由测试环境提供。';
     next = await post('authorize',{id:create.id,result:await wallet(create.action,create.params)});
+  }
+  if (next.pending === true) {
+    if (!teamPluginOrigin || !/^[0-9a-f]{64}$/.test(next.txId)) throw Error('登记状态待核实，请勿重复签名');
+    status.textContent = 'DID 登记已提交，等待团队链出块。确认后请重新连接，无需重复登记。登记交易号 ' + next.txId;
+    return false;
   }
   const connected = await wallet('connect',{});
   if (!next.did || next.did !== connected.did || snapshot.address !== connected.address) {
     await post('logout',{});
     throw Error('钱包身份已变化，请重新连接');
   }
+  return true;
 }
 
 export function showWallet(preserveDraft) {
@@ -79,13 +97,16 @@ export function showWallet(preserveDraft) {
   const label = guest ? '连接钱包' : '我的钱包';
   modal.innerHTML = '<form method="dialog"><div class="row"><h2 id="plugin-title">'+label+
     '</h2><button type="submit" class="outline" aria-label="关闭">关闭</button></div>'+
-    '<small>xChain Wallet 2.1.0 · 本机隔离链</small>' +
+    '<small>xChain Wallet 2.1.0 · '+network+'</small>' +
     (guest ? '<p>使用 Chrome 插件授权 DID。私钥和口令留在插件中，每笔交易由你单独确认。</p>'+
-      '<p>首次登记可领取 1 测试币。隔离链重启后，身份、订单和余额会清空。</p>'+
+      (teamPluginOrigin
+        ? '<p>团队链首次登记需要预分配 0.0015 测试币。已登记的钱包只需验证登录。订单备款另用团队预分配资金。</p>'
+        : '<p>首次登记可领取 1 测试币。隔离链重启后，身份、订单和余额会清空。</p>')+
       '<details><summary>安装插件</summary><p>下载并解压插件。在 Chrome 的扩展程序管理页开启开发者模式，选择「加载已解压的扩展程序」，选中含 manifest.json 的目录。</p>'+
       '<p>插件 ID<br><code>'+build.id+'</code></p><p>SHA-256<br><code>'+build.sha256+'</code></p></details>' :
       '<h3>协议可用余额 · '+coinText(current.chain.protocolBalance)+'</h3><div>当前 DID</div><code>'+esc(current.did)+'</code>'+
-      '<p>完整余额、转账和收款码请在 Chrome 工具栏的 xChain Wallet 中查看。断开社区登录后，插件中的网站权限仍可单独管理。</p>')+
+      (teamPluginOrigin ? '<p>本页仅显示协议账户可用金额。团队订单需单独预分配，普通地址余额不能直接用于新单备款。</p>' : '')+
+      '<p>总余额、转账和收款码请在 Chrome 工具栏的 xChain Wallet 中查看。断开社区登录后，插件中的网站权限仍可单独管理。</p>')+
     '<p role="status" aria-live="polite"></p><footer class="row">'+
     (guest ? '<a class="soft" href="/wallet-extension.zip" download>下载插件</a><button type="button" class="primary" data-connect-now>连接并授权 DID</button>' :
       '<button type="button" class="outline" data-disconnect>断开连接</button>')+'</footer></form>';
@@ -101,7 +122,12 @@ export function showWallet(preserveDraft) {
     if (busy) return;
     busy = button.disabled = true;
     try {
-      if (guest) await login(status); else await post('logout',{});
+      if (guest) {
+        if (!await login(status)) {
+          button.textContent = '确认后重新连接';
+          return;
+        }
+      } else await post('logout',{});
       if (guest && preserveDraft) {
         await preserveDraft();
         modal.close();
@@ -114,7 +140,12 @@ export function showWallet(preserveDraft) {
   modal.showModal();
 }
 export function useWallet(state) {
-  if (!state.chain?.plugin || !pluginEntry) throw Error('请核对隔离链插件服务');
+  const chain = state.chain;
+  if (chain?.plugin !== true || !(teamPluginOrigin || isolatedOrigin) ||
+      chain.team !== teamPluginOrigin || chain.isolated !== isolatedOrigin ||
+      (teamPluginOrigin && (!Number.isSafeInteger(chain.height) || chain.height < 2073)))
+    throw Error('数据市场和插件网络不匹配，请核对本机服务');
+  pluginEntry = true;
   if (current && current.did !== state.did && !busy) {
     location.reload();
     throw Error('钱包身份已变更');
@@ -125,6 +156,6 @@ export function useWallet(state) {
     showWallet();
   }
 }
-if (pluginEntry) document.addEventListener('click',event => {
+if (teamPluginOrigin || isolatedOrigin) document.addEventListener('click',event => {
   if (event.target.closest('[data-wallet-connect]')) showWallet();
 });

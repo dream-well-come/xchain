@@ -47,11 +47,12 @@ def _confirmed(chain, script):
     return candidates
 
 
-def isolated_summary(market, did):
+def isolated_summary(market, did, *, synced=False):
     """available 与 reserved 均为已确认、已成熟且含交易池视图仍未花费的聪数，彼此不重叠。"""
     require(did in market.wallets, '身份不可用')
     chain = market.chain
-    chain.sync()
+    if not synced:
+        chain.sync()
     require(chain.index.complete and chain.index.tip == (chain.height, chain.tip), '链上记录不完整')
     require(market._identity(did)[0] == 'active', '当前身份待核实')
     account = market.wallets[did].account

@@ -1,4 +1,4 @@
-import { pluginEntry, useWallet, showWallet, approve } from '../src/plugin-wallet.js';
+import { pluginEntry, teamPluginOrigin, useWallet, showWallet, approve } from '../src/plugin-wallet.js';
 import { catalog } from './catalog.js';
 import { mountCommunity } from '../src/app.js';
 import { saveLocalFile, hasLocal, sellerId } from '../src/vault.js';
@@ -8,7 +8,9 @@ import { transferDialog } from '../src/transfer-dialog.js';
 import { marketRoute } from '../src/market-route.js';
 
 const teamEntry = location.origin === 'http://127.0.0.1:4197';
-let did = teamEntry || pluginEntry ? null : sessionStorage.getItem('demo-did');
+// Probe the mode before sending a saved demo identity on the shared 4178 port.
+let probe = teamPluginOrigin;
+let did = teamEntry || pluginEntry || probe ? null : sessionStorage.getItem('demo-did');
 let teamDid;
 export async function request(input, endpoint = '/api/community', signal) {
   const headers = did ? { 'X-Demo-Did': did } : {};
@@ -17,13 +19,14 @@ export async function request(input, endpoint = '/api/community', signal) {
     : { headers, signal });
   if (response.status === 401) {
     if (pluginEntry) { showWallet(); throw Error('请先连接钱包并授权 DID'); }
+    if (teamPluginOrigin) throw Error('请刷新并在团队版钱包中确认当前 DID');
     location.replace('/login.html');
     throw new Error('请重新登录');
   }
   const result = await response.json();
   if (response.status === 428 && pluginEntry && input && !input._approval &&
       ['/api/community','/api/transfer'].includes(endpoint)) {
-    const approval = await approve(result.prompt,input.actor);
+    const approval = await approve(result.prompt,input.actor,endpoint === '/api/transfer' ? input.action : undefined);
     return request({...input,_approval:approval}, endpoint, signal);
   }
   if (!response.ok) throw new Error(result.error);
@@ -33,12 +36,23 @@ export async function request(input, endpoint = '/api/community', signal) {
 // 仅报告有本机副本的公开挂单编号。断开或切换身份后自动过期。
 let heartbeat, previous;
 async function read(poll = false) {
-  const state = await request(null, '/api/community', poll ? AbortSignal.timeout(8000) : undefined);
-  if (pluginEntry || state.chain?.plugin) useWallet(state);
+  const signal = poll ? AbortSignal.timeout(8000) : undefined;
+  let state = await request(null,'/api/community',signal);
+  if (probe) {
+    if (!state.chain?.plugin && !state.chain?.team) {
+      did = sessionStorage.getItem('demo-did');
+      if (did && did !== state.did) state = await request(null,'/api/community',signal);
+    }
+    probe = false;
+  }
+  if (pluginEntry || state.chain?.plugin || (teamPluginOrigin && state.chain?.team)) {
+    did = null;
+    useWallet(state);
+  }
   if ((teamEntry || teamDid) && (state.chain?.team !== true || state.chain.isolated !== false)) {
     throw new Error('当前社区未连接团队测试链，请核对本机服务');
   }
-  if (state.chain?.team) {
+  if (state.chain?.team && !pluginEntry) {
     did = null;
     sessionStorage.removeItem('demo-did');
     if (teamDid && teamDid !== state.did) {
@@ -70,7 +84,7 @@ mountCommunity(document.querySelector('#community'), {
   read,
   poll: () => read(true),
   execute: request,
-  connect: pluginEntry ? showWallet : undefined,
+  connect: pluginEntry || teamPluginOrigin ? showWallet : undefined,
   readSample: listingId => request({ listingId }, '/api/sample'),
 }, {
   workspace: marketRoute(document, window),

@@ -1,12 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { TeamError, reply } from './team-auth.mjs';
 
-const name = 'web3ai_plugin';
 const visitor = 'visitor';
-function token(headers) {
-  const parts = (headers.cookie || '').split(';').map(v => v.trim()).filter(v => v.startsWith(name+'='));
-  return parts.length === 1 ? parts[0].slice(name.length+1) : '';
-}
 function deny(message, code = 403) { throw new TeamError(message, code); }
 async function body(req) {
   if (req.headers['content-type'] !== 'application/json') deny('只接受 JSON',415);
@@ -22,9 +17,17 @@ async function body(req) {
   return data;
 }
 
-export function pluginAuth(call, port) {
-  if (port !== 4179) throw Error('请在隔离钱包允许的来源启动');
+export function pluginAuth(call, port, mode = 'isolated') {
+  if (!(mode === 'isolated' && port === 4179 || mode === 'team' && port === 4178))
+    throw Error('请在当前钱包允许的来源启动');
   const origin = 'http://127.0.0.1:' + port;
+  // HTTP cookies are not port-scoped. A logout in one network must not
+  // clobber the other network's session or its pending login challenge.
+  const name = 'web3ai_plugin_' + mode;
+  function token(headers) {
+    const parts = (headers.cookie || '').split(';').map(v => v.trim()).filter(v => v.startsWith(name+'='));
+    return parts.length === 1 ? parts[0].slice(name.length+1) : '';
+  }
   const sessions = new Map();
   function session(headers) {
     const key = token(headers);
@@ -46,7 +49,7 @@ export function pluginAuth(call, port) {
     res.setHeader('Set-Cookie', name+'='+key+'; Path=/api; Max-Age='+seconds+'; SameSite=Strict; HttpOnly');
   }
   return {
-    requireDid, checkQueued:requireDid, close:() => sessions.clear(),
+    mode, requireDid, checkQueued:requireDid, close:() => sessions.clear(),
     async guard(req,res,path) {
       const h = req.headers;
       if ('http://' + h.host !== origin || h['x-demo-did'] !== undefined ||
@@ -67,8 +70,14 @@ export function pluginAuth(call, port) {
           sessions.delete(token(h));
         } else if (action !== 'connect' || requireDid(h) !== visitor) deny('请先断开当前连接');
         const result = await call({ op:'plugin', action, data });
-        if (result.prompt?.id) rotate(req,res,{pending:result.prompt.id},180);
-        else if (/^[a-f0-9]{64}$/.test(result.did)) rotate(req,res,{did:result.did},3600);
+        if (Object.hasOwn(result,'pending')) {
+          if (mode !== 'team' || action !== 'authorize' || result.pending !== true ||
+              typeof result.txId !== 'string' || !/^[a-f0-9]{64}$/.test(result.txId) ||
+              Object.keys(result).length !== 2) deny('登记回执不符，请核对原交易');
+          rotate(req,res,null,0);
+        } else if (result.prompt?.id) rotate(req,res,{pending:result.prompt.id},180);
+        else if (action === 'authorize' && typeof result.did === 'string' && /^[a-f0-9]{64}$/.test(result.did))
+          rotate(req,res,{did:result.did},3600);
         else deny('未能确认插件身份');
         reply(res,200,result);
         return true;

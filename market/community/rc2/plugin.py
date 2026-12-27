@@ -4,14 +4,15 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from urllib.request import build_opener, ProxyHandler, Request
 
-from xchain import CScript, Transaction, TxOutput, p2pqh, script_address, sha256, verify
-from xchain.protocol import Account, CREDENTIAL, Coin, fund
+from xchain import address, CScript, Transaction, TxOutput, p2pqh, script_address, sha256, verify
+from xchain.protocol import Account, CREDENTIAL, Coin, fund, Record
 from market import Wallet
 from terms import canonical, commitment, identity_state, require, MarketError
 from web_proof import check_message, ORIGINS
@@ -121,8 +122,8 @@ class BrowserSigner(WebKey):
         return b'WEB1'+bytes([ORIGINS.index(origin)])+sig
 
     def payment(self, market, order, payment, coin, *, refund=False):
-        require(self.portal.lab and payment.fee==FEE and not int(order['commission']),
-                '仅在隔离链支持此付款方式')
+        require((self.portal.lab or getattr(self.portal,'team_home',None)) and payment.fee==FEE and not int(order['commission']),
+                '当前网络或费用不支持此付款方式')
         buyer = market.wallets[order['buyer']].account
         seller = market.wallets[order['seller']].account
         details = dict(block=payment.block, claimant=payment.claimant.hex(), refundKey=payment.refund_key.hex(),
@@ -142,6 +143,22 @@ class BrowserSigner(WebKey):
         key.prepared = checked_tx(receipt,key.pubkey,tx,coin,redeem)
 
     def funding(self, market, order, amount):
+        if getattr(self.portal, 'team_home', None):
+            terms = commitment('order',order)
+            account = market.wallets[order['buyer']].account
+            coin = self.portal.preallocated(self.pubkey,'order',amount+FEE)
+            tx = Transaction((coin.input(),),(TxOutput(amount,account.lock),TxOutput(0,Record.data_hash(terms).script)))
+            reply = self.ask('signFunding',dict(**unsigned(tx,coin),termsHash=terms.hex()))
+            _,signature = checked_tx(reply,self.pubkey,tx,coin)
+            signed = tx.with_script(0,CScript([signature,self.pubkey]))
+            client = market.chain.client
+            require(client.preflight(signed)['allowed'] and client.call('getbestblockhash')==market.chain.tip,
+                    '备款预检未通过，请重新核对')
+            # Never sign a second debit if the broadcast response was lost.
+            with market.db:
+                market.db.execute('INSERT INTO order_funding VALUES (?,?,0)',(order['id'],signed.txid))
+            require(client.broadcast(signed)==signed.txid, '广播待核实，请核对原交易号')
+            return dict(status='fundingPending',txId=signed.txid)
         require(self.portal.lab, '团队链未开放插件新单余额支付')
         terms = commitment('order',order)
         result = self.ask('fundOrder',dict(amount=amount,termsHash=terms.hex()))
@@ -192,7 +209,9 @@ def checked_tx(result, pub, tx, coin, redeem=None):
 
 
 class Portal:
-    def __init__(self, market, lab, origin):
+    def __init__(self, market, lab, origin, *, team_home=None):
+        require(team_home is None or lab is None and team_home.is_absolute(), '插件模式冲突')
+        self.team_home = team_home
         self.market, self.lab, self.origin = market, lab, origin.encode()
         require(self.origin==ORIGINS[0 if lab else 1], '插件接入来源无效')
         self.actions, self.sessions = Intents(), Intents()
@@ -201,6 +220,48 @@ class Portal:
         self.market.db.execute('CREATE TABLE IF NOT EXISTS web_notes(ref TEXT PRIMARY KEY,author TEXT,body BLOB,sig BLOB)')
         self.guest = next(iter(market.wallets))
         self.hidden = set(market.wallets)
+        if team_home:
+            db = market.db
+            db.execute('CREATE TABLE IF NOT EXISTS web_accounts(did TEXT PRIMARY KEY,account TEXT,pub BLOB,refund BLOB)')
+            for did,account,pub,refund in db.execute('SELECT * FROM web_accounts'):
+                self.remember(did,descriptor(json.loads(account)),pub,refund,restore=True)
+
+    def preallocated(self, pub, purpose, amount):
+        require(self.team_home and purpose in ('registration','order'), '团队预分配未启用')
+        path = self.team_home/'allocations.json'
+        wallet = address(pub,'xctest2')
+        data = {}
+        try:
+            with open(path,'rb',opener=lambda p,f:os.open(p,f|os.O_NOFOLLOW|os.O_NONBLOCK)) as stream:
+                st = os.fstat(stream.fileno())
+                require(stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and not st.st_mode & 0o077
+                        and st.st_nlink==1 and st.st_size<=1024**2, '预分配文件权限或大小异常')
+                data = json.load(stream)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            raise MarketError('预分配文件不可用，请核对测试配置') from None
+        require(isinstance(data,dict) and all(isinstance(r,dict) for r in data.values()), '预分配格式错误')
+        rows = []
+        for allocations in data.values():
+            if purpose not in allocations:
+                continue
+            entry = allocations[purpose]
+            require(isinstance(entry,dict) and type(entry.get('amount')) is int
+                    and type(entry.get('vout')) is int, '预分配字段错误')
+            if entry.get('address')==wallet and entry['amount']==amount and entry.get('status')=='confirmed':
+                binary(entry.get('txid'),32)
+                rows.append(entry)
+        require(len(rows)==1, f'请先为日常地址 {wallet} 确认一笔 {amount/100_000_000:.8f} 测试币专用预分配。')
+        row = rows[0]
+        point = row['txid'],row['vout']
+        tx = self.chain.tx(point[0])
+        require(tx and tx.txid==point[0] and point[1]==0, '预分配未在当前链确认')
+        coin = Coin.at(tx,0)
+        coin.require(p2pqh(pub),amount)
+        require(self.chain.index.output_evidence(*point)['status']=='unspent'
+                and self.chain.client.get_output(*point)==coin.prevout, '专用预分配已使用或暂不可用，请核对原交易')
+        return coin
 
     def snapshot(self, did):
         state = self.market.snapshot(self.guest if did==GUEST else did)
@@ -211,7 +272,9 @@ class Portal:
             state['chain']['fundingFee']=str(FEE)
             state['identities'].append(dict(did=GUEST,name='访客',status='active'))
         state['chain'].update(plugin=True, guest=did==GUEST, isolated=bool(self.lab), team=not self.lab)
-        if not self.lab:
+        if self.team_home and did==GUEST:
+            state['chain'].update(identityStatus='active',identityNotice='')
+        if not self.lab and not self.team_home:
             state['chain'].update(identityStatus='pending',identityNotice='团队模式仅供钱包授权和查账，隔离链可体验完整交易。')
         return state
 
@@ -231,7 +294,7 @@ class Portal:
                 '钱包与社区链尖不同，请重新连接')
         did = snapshot.get('did')
         if snapshot['status']=='unregistered':
-            require(self.lab and did is None and self.chain.index.check_identity(None,a,'register')['status']=='ok',
+            require((self.lab or self.team_home) and did is None and self.chain.index.check_identity(None,a,'register')['status']=='ok',
                     '团队链需使用已登记的钱包身份')
         else:
             binary(did,32)
@@ -274,26 +337,43 @@ class Portal:
                     '登录签名无效，未建立会话')
             if did is None:
                 require(self.chain.index.check_identity(None,a,'register')['status']=='ok', '身份已变更，请重新连接')
-                coin=self.allocate(a,pub)
+                if self.team_home:
+                    require(not self.chain.status('register/'+sha256(a.identity_lock).hex()),'身份已提交，请等待确认')
+                    coin=self.preallocated(pub,'registration',CREDENTIAL+FEE)
+                else:
+                    coin=self.allocate(a,pub)
                 tx=Transaction((coin.input(),),(TxOutput(CREDENTIAL,a.identity_lock),TxOutput(0,a.registration.script)))
                 return dict(prompt=self.sessions.issue('connect',dict(registration=unsigned(tx,coin)),
                     dict(item,tx=tx,coin=coin)))
         else:
-            require(self.lab and self.chain.index.check_identity(None,a,'register')['status']=='ok','身份登记已变化')
+            require((self.lab or self.team_home) and self.chain.index.check_identity(None,a,'register')['status']=='ok','身份登记已变化')
             tx,coin=item['tx'],item['coin']
+            if self.team_home:
+                require(coin==self.preallocated(pub,'registration',CREDENTIAL+FEE), '登记预分配已变化')
             _,sig=checked_tx(result,pub,tx,coin)
             signed=tx.with_script(0,CScript([sig,pub]))
             did=self.chain.submit('register/'+sha256(a.identity_lock).hex(),signed)
+            if self.team_home:
+                return dict(pending=True,txId=did)
             self.lab.mine()
             self.chain.sync()
         require(did not in self.hidden and identity_state(self.chain.index,did,a)[0]=='active','登记待确认，请重新连接')
+        self.remember(did,a,pub,refund)
+        return dict(did=did)
+
+    def remember(self,did,a,pub,refund,*,restore=False):
+        require(did not in self.hidden and sha256(pub)==a.keys[0] and sha256(refund) not in a.keys
+                and sha256(self.market.operator) not in a.keys, '钱包权限不符')
         existing=self.market.wallets.get(did)
         require(not existing or (existing.account==a and existing.signer.refund.pubkey==refund),
                 '此 DID 的原退款权限已发生变化')
+        if self.team_home and not restore:
+            with self.market.db:
+                self.market.db.execute('INSERT OR IGNORE INTO web_accounts VALUES(?,?,?,?)',
+                                       (did,json.dumps(describe(a)),pub,refund))
         signer=BrowserSigner(self,pub,refund)
         self.market.wallets[did]=Wallet('DID '+did[:6],a,signer,None,funding_fee=FEE,refund_key=sha256(refund),
                                             old_signers=(signer.refund,),supports_data=True)
-        return dict(did=did)
 
 
 @contextmanager

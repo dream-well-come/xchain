@@ -47,8 +47,10 @@ export async function receiveMindPack(state) {
   if (!source || !/^[a-f0-9]{32}$/.test(nonce)) fail();
   const origin = mindPackOrigin(location.origin);
   const team = state.chain?.team === true;
+  const teamPort = state.chain?.plugin === true ? '4178' : '4197';
   if (!origin || (location.port === '4197' && !team) ||
-      (team && (!['4197', '4179'].includes(location.port) || state.chain.isolated !== false))) fail();
+      (team && (location.port !== teamPort || state.chain.isolated !== false)) ||
+      (!team && state.chain?.plugin === true && (location.port !== '4179' || state.chain.isolated !== true))) fail();
   const { port1, port2 } = new MessageChannel();
   let done = false;
   function finish({ status, txId, listingId }) {
