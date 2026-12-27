@@ -11,15 +11,66 @@ import type {
   UnitMetadata,
 } from '../types/schema.js';
 import {
-  computeCanonicalHash,
   computeMerkleRoot,
-  computeSimHash64,
+  computeUnitFingerprints,
   encryptBufferWithPassphrase,
   simHashHammingDistance,
   tokenizeCjkAndLatin,
 } from '../pipeline/fingerprint.js';
-import { redactText } from '../pipeline/redactor.js';
+import { mergeRedactionReports, redactText } from '../pipeline/redactor.js';
 import type { TopicHandbook } from '../pipeline/topic-synthesizer.js';
+
+export class InvalidUnitIdError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidUnitIdError';
+  }
+}
+
+export function isSafeUnitId(unitId: string): boolean {
+  if (!unitId || typeof unitId !== 'string') return false;
+  if (unitId === '.' || unitId === '..') return false;
+  if (/[\0/\\:]/.test(unitId) || unitId.includes('..')) return false;
+  if (/[\x00-\x1f\x7f]/.test(unitId)) return false;
+  return true;
+}
+
+export function resolveSafeSubdir(baseDir: string, childId: string, label = 'unitId'): string {
+  if (!isSafeUnitId(childId)) {
+    throw new InvalidUnitIdError(`Invalid ${label}: ${JSON.stringify(childId)}`);
+  }
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, childId);
+  const rel = path.relative(resolvedBase, resolvedTarget);
+  if (
+    !rel ||
+    rel === '.' ||
+    rel === '..' ||
+    rel.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(rel) ||
+    path.dirname(resolvedTarget) !== resolvedBase
+  ) {
+    throw new InvalidUnitIdError(`Path traversal detected for ${label}: ${JSON.stringify(childId)}`);
+  }
+  return resolvedTarget;
+}
+
+function mapStringLeaves<T>(value: T, transform: (leaf: string) => string): T {
+  if (typeof value === 'string') {
+    return transform(value) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => mapStringLeaves(item, transform)) as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = mapStringLeaves(v, transform);
+    }
+    return out as T;
+  }
+  return value;
+}
 
 export interface PrivacyFlagItem {
   raw: string;
@@ -56,9 +107,13 @@ export class ExperienceVault {
     fs.mkdirSync(this.topicsDir, { recursive: true });
   }
 
+  resolveUnitDir(unitId: string): string {
+    return resolveSafeSubdir(this.unitsDir, unitId, 'unitId');
+  }
+
   saveUnit(bundle: ExperienceUnitBundle): { unitDir: string; duplicate?: DuplicateMatch } {
     const duplicate = this.findDuplicate(bundle.metadata);
-    const unitDir = path.join(this.unitsDir, bundle.metadata.unit_id);
+    const unitDir = this.resolveUnitDir(bundle.metadata.unit_id);
     fs.mkdirSync(unitDir, { recursive: true });
 
     fs.writeFileSync(path.join(unitDir, 'unit.json'), JSON.stringify(bundle.metadata, null, 2), 'utf8');
@@ -108,7 +163,7 @@ export class ExperienceVault {
     if (!fs.existsSync(this.unitsDir)) return [];
     const results: UnitMetadata[] = [];
     for (const entry of fs.readdirSync(this.unitsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || !isSafeUnitId(entry.name)) continue;
       const metaPath = path.join(this.unitsDir, entry.name, 'unit.json');
       if (!fs.existsSync(metaPath)) continue;
       try {
@@ -121,7 +176,7 @@ export class ExperienceVault {
   }
 
   getUnitBundle(unitId: string): ExperienceUnitBundle | null {
-    const unitDir = path.join(this.unitsDir, unitId);
+    const unitDir = this.resolveUnitDir(unitId);
     const metaPath = path.join(unitDir, 'unit.json');
     if (!fs.existsSync(metaPath)) return null;
 
@@ -175,11 +230,24 @@ export class ExperienceVault {
       bundle.metadata.privacy.user_approved = patch.user_approved;
       bundle.redactionReport.user_reviewed = patch.user_approved;
     }
+    const contentChanged =
+      typeof patch.experienceMarkdown === 'string' || typeof patch.skillMarkdown === 'string';
     if (typeof patch.experienceMarkdown === 'string') {
       bundle.experienceMarkdown = patch.experienceMarkdown;
     }
     if (typeof patch.skillMarkdown === 'string') {
       bundle.skillMarkdown = patch.skillMarkdown;
+    }
+    if (contentChanged) {
+      const fp = computeUnitFingerprints({
+        title: bundle.metadata.title,
+        summary: bundle.metadata.public_preview.summary,
+        experienceMarkdown: bundle.experienceMarkdown,
+        skillMarkdown: bundle.skillMarkdown,
+        trajectory: bundle.trajectory,
+      });
+      bundle.metadata.fingerprints.canonical_content_hash = fp.canonical_content_hash;
+      bundle.metadata.fingerprints.simhash64 = fp.simhash64;
     }
     bundle.metadata.updated_at = new Date().toISOString();
 
@@ -188,7 +256,7 @@ export class ExperienceVault {
   }
 
   deleteUnit(unitId: string): boolean {
-    const unitDir = path.join(this.unitsDir, unitId);
+    const unitDir = this.resolveUnitDir(unitId);
     if (!fs.existsSync(unitDir)) return false;
     fs.rmSync(unitDir, { recursive: true, force: true });
     this.rebuildManifest();
@@ -306,7 +374,7 @@ export class ExperienceVault {
       if (onlyApproved && u.review_status !== 'approved') continue;
       const bundle = this.getUnitBundle(u.unit_id);
       if (!bundle?.skillMarkdown) continue;
-      const skillFolder = path.join(outDir, u.unit_id);
+      const skillFolder = resolveSafeSubdir(outDir, u.unit_id, 'unitId');
       fs.mkdirSync(skillFolder, { recursive: true });
       const target = path.join(skillFolder, 'SKILL.md');
       fs.writeFileSync(target, bundle.skillMarkdown, 'utf8');
@@ -353,13 +421,24 @@ export class ExperienceVault {
         };
         const expRes = redactText(rawBundle.experienceMarkdown, redactOpts);
         const skillRes = redactText(rawBundle.skillMarkdown, redactOpts);
-        const trajRes = redactText(JSON.stringify(rawBundle.trajectory), redactOpts);
         const sumRes = redactText(rawBundle.metadata.public_preview.summary, redactOpts);
         const titleRes = redactText(rawBundle.metadata.title, redactOpts);
-        const extraRedactions =
-          expRes.report.summary.total_redactions +
-          skillRes.report.summary.total_redactions +
-          trajRes.report.summary.total_redactions;
+        const trajReports: RedactionReport[] = [];
+        const redactedTrajectory = mapStringLeaves(rawBundle.trajectory, (leaf) => {
+          const leafRes = redactText(leaf, redactOpts);
+          if (leafRes.report.summary.total_redactions > 0) {
+            trajReports.push(leafRes.report);
+          }
+          return leafRes.redactedText;
+        });
+
+        const { report: mergedReport } = mergeRedactionReports(rawBundle.redactionReport, [
+          titleRes.report,
+          sumRes.report,
+          expRes.report,
+          skillRes.report,
+          ...trajReports,
+        ]);
 
         bundle = {
           ...rawBundle,
@@ -372,34 +451,26 @@ export class ExperienceVault {
             },
             privacy: {
               ...rawBundle.metadata.privacy,
-              redactions_count: rawBundle.metadata.privacy.redactions_count + extraRedactions,
+              redactions_count: mergedReport.summary.total_redactions,
             },
           },
           experienceMarkdown: expRes.redactedText,
           skillMarkdown: skillRes.redactedText,
-          trajectory: JSON.parse(trajRes.redactedText) as TrajectoryAsset,
-          redactionReport: {
-            ...rawBundle.redactionReport,
-            summary: {
-              total_redactions: rawBundle.redactionReport.summary.total_redactions + extraRedactions,
-              by_category: {
-                ...rawBundle.redactionReport.summary.by_category,
-                ...expRes.report.summary.by_category,
-              },
-            },
-            rules_triggered: [
-              ...rawBundle.redactionReport.rules_triggered,
-              ...expRes.report.rules_triggered,
-            ],
-          },
+          trajectory: redactedTrajectory,
+          redactionReport: mergedReport,
         };
       }
 
-      if (options?.selected) {
-        // 与手工脱敏使用同一套内容指纹，避免把脱敏前的摘要当作导出内容摘要。
+      // 选中导出旧单元时也按实际导出的内容重算指纹。
+      if (shouldGeneralize || options?.selected) {
         bundle.metadata.fingerprints = {
-          canonical_content_hash: computeCanonicalHash([bundle.metadata.title, bundle.experienceMarkdown, bundle.skillMarkdown]),
-          simhash64: computeSimHash64(bundle.metadata.title + '\n' + bundle.experienceMarkdown),
+          ...computeUnitFingerprints({
+            title: bundle.metadata.title,
+            summary: bundle.metadata.public_preview.summary,
+            experienceMarkdown: bundle.experienceMarkdown,
+            skillMarkdown: bundle.skillMarkdown,
+            trajectory: bundle.trajectory,
+          }),
           encrypted_blob_hash: null,
         };
       }
@@ -413,7 +484,7 @@ export class ExperienceVault {
           'utf8',
         );
         const { envelope, encryptedBlobHash } = encryptBufferWithPassphrase(plainPayload, options.passphrase);
-        const encUnitDir = path.join(outDir, 'units', u.unit_id);
+        const encUnitDir = outVault.resolveUnitDir(u.unit_id);
         fs.mkdirSync(encUnitDir, { recursive: true });
         const metaCopy: UnitMetadata = {
           ...bundle.metadata,
@@ -526,28 +597,41 @@ export class ExperienceVault {
     bundle.skillMarkdown = replaceStr(bundle.skillMarkdown);
     bundle.metadata.title = replaceStr(bundle.metadata.title);
     bundle.metadata.public_preview.summary = replaceStr(bundle.metadata.public_preview.summary);
-    bundle.trajectory = JSON.parse(replaceStr(JSON.stringify(bundle.trajectory))) as TrajectoryAsset;
+    bundle.trajectory = mapStringLeaves(bundle.trajectory, replaceStr);
 
     if (count > 0) {
-      bundle.metadata.privacy.redactions_count += count;
-      bundle.redactionReport.summary.total_redactions += count;
-      bundle.redactionReport.summary.by_category.inline_manual =
-        (bundle.redactionReport.summary.by_category.inline_manual ?? 0) + count;
-      bundle.redactionReport.rules_triggered.push({
-        rule_id: 'INLINE_USER_REDACT',
-        category: 'inline_manual',
-        placeholder,
-        count,
-        action: 'masked',
+      const inlineAddition: RedactionReport = {
+        schema_version: '0.1',
+        unit_id: bundle.metadata.unit_id,
+        privacy_gate_passed: bundle.redactionReport.privacy_gate_passed,
+        user_reviewed: bundle.redactionReport.user_reviewed,
+        summary: {
+          total_redactions: count,
+          by_category: { inline_manual: count },
+        },
+        rules_triggered: [
+          {
+            rule_id: 'INLINE_USER_REDACT',
+            category: 'inline_manual',
+            placeholder,
+            count,
+            action: 'masked',
+          },
+        ],
+      };
+      const { report: mergedReport } = mergeRedactionReports(bundle.redactionReport, [inlineAddition]);
+      bundle.redactionReport = mergedReport;
+      bundle.metadata.privacy.redactions_count = mergedReport.summary.total_redactions;
+
+      const fp = computeUnitFingerprints({
+        title: bundle.metadata.title,
+        summary: bundle.metadata.public_preview.summary,
+        experienceMarkdown: bundle.experienceMarkdown,
+        skillMarkdown: bundle.skillMarkdown,
+        trajectory: bundle.trajectory,
       });
-      bundle.metadata.fingerprints.canonical_content_hash = computeCanonicalHash([
-        bundle.metadata.title,
-        bundle.experienceMarkdown,
-        bundle.skillMarkdown,
-      ]);
-      bundle.metadata.fingerprints.simhash64 = computeSimHash64(
-        `${bundle.metadata.title}\n${bundle.experienceMarkdown}`,
-      );
+      bundle.metadata.fingerprints.canonical_content_hash = fp.canonical_content_hash;
+      bundle.metadata.fingerprints.simhash64 = fp.simhash64;
       bundle.metadata.updated_at = new Date().toISOString();
       this.saveUnit(bundle);
     }
@@ -555,7 +639,7 @@ export class ExperienceVault {
   }
 
   saveTopicHandbook(handbook: TopicHandbook): string {
-    const dir = path.join(this.topicsDir, handbook.topic_id);
+    const dir = resolveSafeSubdir(this.topicsDir, handbook.topic_id, 'topic_id');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'topic.json'), JSON.stringify(handbook, null, 2), 'utf8');
     fs.writeFileSync(path.join(dir, 'handbook.md'), handbook.handbook_markdown, 'utf8');

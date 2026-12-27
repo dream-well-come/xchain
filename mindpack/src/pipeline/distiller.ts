@@ -9,7 +9,7 @@ import {
   type UserLlmConfig,
 } from '../types/schema.js';
 import type { PreparedSession } from './cleaner.js';
-import { computeCanonicalHash, computeSimHash64 } from './fingerprint.js';
+import { computeUnitFingerprints } from './fingerprint.js';
 
 const SYSTEM_PROMPT = `You are MindPack, an expert AI engineering & knowledge-asset distiller.
 Your job is to transform a redacted human-AI problem-solving session into TWO high-value, reusable asset tracks:
@@ -178,16 +178,13 @@ export function buildBundleFromDistilled(
     unit_id: unitId,
   };
 
-  const canonicalContentHash = computeCanonicalHash([
-    distilled.title,
-    distilled.experience.symptoms_or_context,
-    distilled.experience.root_cause_or_rationale,
-    distilled.experience.solution_steps,
-    distilled.skill.rules_markdown,
-  ]);
-  const simhash64 = computeSimHash64(
-    `${distilled.title}\n${distilled.public_summary}\n${distilled.experience.root_cause_or_rationale}\n${distilled.experience.solution_steps}`,
-  );
+  const { canonical_content_hash: canonicalContentHash, simhash64 } = computeUnitFingerprints({
+    title: distilled.title,
+    summary: distilled.public_summary,
+    experienceMarkdown,
+    skillMarkdown,
+    trajectory,
+  });
 
   const now = new Date().toISOString();
   const metadata: UnitMetadata = {

@@ -327,3 +327,59 @@ export function redactText(input: string, options?: RedactOptions): RedactResult
     },
   };
 }
+
+/**
+ * Merge a base RedactionReport with one or more incremental RedactionReports.
+ * Accumulates by_category counts, merges rules_triggered by (rule_id, placeholder),
+ * and guarantees total_redactions stays consistent with the merged breakdown.
+ */
+export function mergeRedactionReports(
+  base: RedactionReport,
+  additions: RedactionReport[],
+): { report: RedactionReport; addedRedactions: number } {
+  const mergedRules = new Map<string, RedactionRuleHit>();
+  const byCategory: Record<string, number> = {};
+
+  const absorbReport = (rep: RedactionReport): number => {
+    let repTotal = 0;
+    if (rep.rules_triggered.length > 0) {
+      for (const hit of rep.rules_triggered) {
+        if (hit.count <= 0) continue;
+        const key = `${hit.rule_id}\0${hit.placeholder}`;
+        const existing = mergedRules.get(key);
+        if (existing) {
+          existing.count += hit.count;
+        } else {
+          mergedRules.set(key, { ...hit });
+        }
+        byCategory[hit.category] = (byCategory[hit.category] ?? 0) + hit.count;
+        repTotal += hit.count;
+      }
+    } else {
+      for (const [cat, cnt] of Object.entries(rep.summary.by_category)) {
+        if (cnt <= 0) continue;
+        byCategory[cat] = (byCategory[cat] ?? 0) + cnt;
+        repTotal += cnt;
+      }
+    }
+    return repTotal;
+  };
+
+  const baseTotal = absorbReport(base);
+  let addedRedactions = 0;
+  for (const addition of additions) {
+    addedRedactions += absorbReport(addition);
+  }
+
+  return {
+    addedRedactions,
+    report: {
+      ...base,
+      summary: {
+        total_redactions: baseTotal + addedRedactions,
+        by_category: byCategory,
+      },
+      rules_triggered: Array.from(mergedRules.values()),
+    },
+  };
+}

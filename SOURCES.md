@@ -2,7 +2,7 @@
 
 | 组件 | 拉取来源 | 固定提交 |
 | --- | --- | --- |
-| MindPack | chocolateJL/mindpack 的「接入数据市场和区块链」 | `165b8388117e04ec29b676864f500c740f4de903` |
+| MindPack | chocolateJL/mindpack 的「接入数据市场和区块链」 | `708c46477568b0c2f688d81551fbccb0d32edc47` |
 | xChain RC2 节点、协议与 SDK | cokechen1108-source/xchain 默认分支 | `d6642aa87381c775d3226ee3a56fcdad9eaa52be` |
 | DataSovereign 社区 | dream-well-come/xchain 的 V1.1.6 标签 | `7440e180581f072083a61e738f0807eefc2d1ff12373656f01d0e93a4c65715a` |
 | 钱包与团队 SDK | cokechen1108-source/xchain-wallet 的 main 快照 | `bceb2660d9304720208a170a6c16805ee3bf13cd` |
@@ -20,4 +20,6 @@
 
 钱包 SDK wheel 的 SHA-256 为 `9a914cea11ce60469f3587c975258839d93d78cf2118d6abd96aba68d61113c7`。[校验脚本](scripts/check-wallet-sdk.py) 核对源码、wheel 与安装后的模块。简化版隔离市场和钱包后端使用这套 SDK，公开 RC2 SDK 保留独立解释器与回归用例。详见 [源码说明](00-SOURCE.md) 和 [验证记录](LITE-TESTS.md)。
 
-MindPack 应用了社区发布版自带的适配补丁，后续改动集中在共用导航、主题和首访行为。本地 xChain 演练脚本的 RPC 预热修正见[补丁](xchain-rpc-warmup.patch)。xChain 的公开范围与第三方归属以 [xchain/NOTICE.md](xchain/NOTICE.md) 为准。本次合版按项目方确认的授权发布，保留上游声明。本次发布不另行授予下游商业使用或再发布许可。
+MindPack 从 `165b838` 更新至 [`708c464`](https://github.com/chocolateJL/mindpack/commit/708c46477568b0c2f688d81551fbccb0d32edc47)，保留本版的导航、主题和选中导出适配。已核对上游至 `1c238a6`，仅合入脱敏、内容指纹、经验库和本地网页校验的核心更新。
+
+本地 xChain 演练脚本的 RPC 预热修正见[补丁](xchain-rpc-warmup.patch)。xChain 的公开范围与第三方归属以 [xchain/NOTICE.md](xchain/NOTICE.md) 为准。本次合版按项目方确认的授权发布，保留上游声明。本次发布不另行授予下游商业使用或再发布许可。

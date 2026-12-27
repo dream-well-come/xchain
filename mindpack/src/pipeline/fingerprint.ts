@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { TrajectoryAsset } from '../types/schema.js';
 
 export function canonicalizeText(text: string): string {
   return text
@@ -13,6 +14,55 @@ export function computeCanonicalHash(parts: string[]): string {
   const joined = parts.map(canonicalizeText).join('\n---\n');
   const hex = crypto.createHash('sha256').update(joined, 'utf8').digest('hex');
   return `sha256:${hex}`;
+}
+
+export interface UnitFingerprintInput {
+  title: string;
+  summary?: string;
+  experienceMarkdown: string;
+  skillMarkdown: string;
+  trajectory?: Pick<TrajectoryAsset, 'outcome' | 'pruned_trajectory' | 'correction_pairs'>;
+}
+
+function stripFrontmatterUnitId(markdown: string): string {
+  return markdown.replace(
+    /^(---\r?\n[\s\S]*?)^id:[ \t]*[^\r\n]*\r?\n([\s\S]*?---(?:\r?\n|$))/m,
+    '$1$2',
+  );
+}
+
+/**
+ * Unified fingerprint formula shared across distillation, editing, inline redaction,
+ * and shareable pack export so canonical_content_hash and simhash64 always stay consistent.
+ */
+export function computeUnitFingerprints(input: UnitFingerprintInput): {
+  canonical_content_hash: string;
+  simhash64: string;
+} {
+  const normalizedExperience = stripFrontmatterUnitId(input.experienceMarkdown);
+  const trajectoryCanonical = input.trajectory
+    ? JSON.stringify({
+        outcome: input.trajectory.outcome,
+        pruned_trajectory: input.trajectory.pruned_trajectory,
+        correction_pairs: input.trajectory.correction_pairs,
+      })
+    : '';
+
+  const canonical_content_hash = computeCanonicalHash([
+    input.title,
+    input.summary ?? '',
+    normalizedExperience,
+    input.skillMarkdown,
+    trajectoryCanonical,
+  ]);
+
+  const simhash64 = computeSimHash64(
+    [input.title, input.summary ?? '', normalizedExperience, input.skillMarkdown]
+      .filter((part) => part.trim().length > 0)
+      .join('\n'),
+  );
+
+  return { canonical_content_hash, simhash64 };
 }
 
 export function tokenizeCjkAndLatin(text: string): string[] {

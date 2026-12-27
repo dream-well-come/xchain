@@ -26,7 +26,7 @@ import {
 import { buildCostEstimateItem, prepareSessionForDistillation } from '../pipeline/cleaner.js';
 import { distillSessionWithLlm, dryRunDistillSession } from '../pipeline/distiller.js';
 import { detectTopicClusters, synthesizeTopicHandbook } from '../pipeline/topic-synthesizer.js';
-import { ExperienceVault } from '../storage/vault.js';
+import { ExperienceVault, InvalidUnitIdError, isSafeUnitId } from '../storage/vault.js';
 import type {
   PrivacyLevel,
   ProviderId,
@@ -191,6 +191,89 @@ async function communityPack(ids: unknown, res: http.ServerResponse) {
   }
 }
 
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function decodePathParam(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedLocalHost(hostHeader: string | undefined, expectedPort?: number): boolean {
+  if (!hostHeader || /[\s/@\\]/.test(hostHeader)) return false;
+  try {
+    const parsed = new URL(`http://${hostHeader}`);
+    if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+      return false;
+    }
+    if (!LOCAL_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
+      return false;
+    }
+    if (expectedPort && expectedPort > 0) {
+      const hostPort = parsed.port ? Number(parsed.port) : 80;
+      if (hostPort !== expectedPort) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedLocalOrigin(originOrReferer: string, expectedPort?: number): boolean {
+  if (!originOrReferer || originOrReferer === 'null') return false;
+  try {
+    const parsed = new URL(originOrReferer);
+    if (parsed.protocol !== 'http:') return false;
+    if (!LOCAL_HOSTNAMES.has(parsed.hostname.toLowerCase())) return false;
+    if (expectedPort && expectedPort > 0) {
+      const originPort = parsed.port ? Number(parsed.port) : 80;
+      if (originPort !== expectedPort) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function validateLocalRequest(
+  req: http.IncomingMessage,
+  method: string,
+  expectedPort?: number,
+): { ok: true } | { ok: false; error: string } {
+  if (!isAllowedLocalHost(req.headers.host, expectedPort)) {
+    return { ok: false, error: 'Forbidden: invalid local Host header' };
+  }
+
+  if (!WRITE_METHODS.has(method.toUpperCase())) {
+    return { ok: true };
+  }
+
+  const fetchSite = req.headers['sec-fetch-site'];
+  if (typeof fetchSite === 'string' && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    return { ok: false, error: 'Forbidden: cross-site write request blocked' };
+  }
+
+  const origin = req.headers.origin;
+  if (typeof origin === 'string') {
+    if (!isAllowedLocalOrigin(origin, expectedPort)) {
+      return { ok: false, error: 'Forbidden: cross-origin write request blocked' };
+    }
+    return { ok: true };
+  }
+
+  const referer = req.headers.referer;
+  if (typeof referer === 'string' && referer.trim() !== '') {
+    if (!isAllowedLocalOrigin(referer, expectedPort)) {
+      return { ok: false, error: 'Forbidden: cross-origin referer blocked' };
+    }
+  }
+
+  return { ok: true };
+}
+
 export function startWebServer(port = 4789): http.Server {
   const target = process.env.WEB3AI_MARKET_PORT;
   const marketPort = target === '4197' ? 4197 : target === '4179' ? 4179 : target === '4178' ? 4178 : 4173;
@@ -205,10 +288,12 @@ export function startWebServer(port = 4789): http.Server {
   const mcpEntryPath = path.resolve(thisDir, '..', 'cli.js');
 
   const server = http.createServer(async (req, res) => {
-    const method = req.method ?? 'GET';
+    const addr = server.address();
+    const listeningPort = addr && typeof addr === 'object' ? addr.port : port;
+    const method = (req.method ?? 'GET').toUpperCase();
 
     try {
-      const url = new URL(req.url ?? '/', origin);
+      const url = new URL(req.url ?? '/', `http://127.0.0.1:${listeningPort}`);
       if (target) {
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-Frame-Options', 'DENY');
@@ -220,6 +305,10 @@ export function startWebServer(port = 4789): http.Server {
             (api && h['sec-fetch-site'] && !['same-origin', 'none'].includes(h['sec-fetch-site']))) {
           return sendJson(res, 403, { error: '请从本机 MindPack 页面操作' });
         }
+      }
+      const guard = validateLocalRequest(req, method, listeningPort);
+      if (!guard.ok) {
+        return sendJson(res, 403, { error: guard.error });
       }
       if (method === 'GET' && url.pathname === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -665,6 +754,9 @@ export function startWebServer(port = 4789): http.Server {
       if (method === 'POST' && url.pathname === '/api/inbox/batch-approve') {
         const body = await readJsonBody(req);
         const unitIds = Array.isArray(body.unitIds) ? body.unitIds.map(String) : [];
+        if (unitIds.some((id) => !isSafeUnitId(id))) {
+          return sendJson(res, 400, { error: 'Invalid unitId' });
+        }
         const config = loadConfig();
         const vault = new ExperienceVault(config.vaultDir);
 
@@ -689,9 +781,12 @@ export function startWebServer(port = 4789): http.Server {
       }
 
       if (method === 'POST' && url.pathname.startsWith('/api/inbox/') && url.pathname.endsWith('/redact-term')) {
-        const unitId = decodeURIComponent(
-          url.pathname.replace('/api/inbox/', '').replace(/\/redact-term$/, ''),
+        const unitId = decodePathParam(
+          url.pathname.slice('/api/inbox/'.length, -'/redact-term'.length),
         );
+        if (!unitId || !isSafeUnitId(unitId)) {
+          return sendJson(res, 400, { error: 'Invalid unitId' });
+        }
         const body = await readJsonBody(req);
         const rawTerm = String(body.rawTerm ?? '').trim();
         const placeholder = String(body.placeholder ?? '<REDACTED_CUSTOM>').trim();
@@ -725,6 +820,9 @@ export function startWebServer(port = 4789): http.Server {
       if (method === 'POST' && url.pathname === '/api/topics/synthesize') {
         const body = await readJsonBody(req);
         const unitIds = Array.isArray(body.unitIds) ? body.unitIds.map(String) : [];
+        if (unitIds.some((id) => !isSafeUnitId(id))) {
+          return sendJson(res, 400, { error: 'Invalid unitId' });
+        }
         const title = String(body.title ?? '').trim() || '专题实战手册';
         const useLlm = body.useLlm !== false;
 
@@ -778,11 +876,15 @@ export function startWebServer(port = 4789): http.Server {
       }
 
       if (method === 'GET' && url.pathname.startsWith('/api/vault/') && url.pathname.endsWith('/files')) {
-        const unitId = decodeURIComponent(
-          url.pathname.replace('/api/vault/', '').replace(/\/files$/, ''),
+        const unitId = decodePathParam(
+          url.pathname.slice('/api/vault/'.length, -'/files'.length),
         );
+        if (!unitId || !isSafeUnitId(unitId)) {
+          return sendJson(res, 400, { error: 'Invalid unitId' });
+        }
         const config = loadConfig();
-        const unitDir = path.join(config.vaultDir, 'units', unitId);
+        const vault = new ExperienceVault(config.vaultDir);
+        const unitDir = vault.resolveUnitDir(unitId);
         if (!fs.existsSync(unitDir)) return sendJson(res, 404, { error: 'Unit directory not found' });
 
         const fileNames = ['experience.md', 'skill.md', 'trajectory.json', 'unit.json', 'redaction_report.json'];
@@ -795,7 +897,10 @@ export function startWebServer(port = 4789): http.Server {
       }
 
       if (url.pathname.startsWith('/api/vault/')) {
-        const unitId = decodeURIComponent(url.pathname.replace('/api/vault/', ''));
+        const unitId = decodePathParam(url.pathname.slice('/api/vault/'.length));
+        if (!unitId || !isSafeUnitId(unitId)) {
+          return sendJson(res, 400, { error: 'Invalid unitId' });
+        }
         const config = loadConfig();
         const vault = new ExperienceVault(config.vaultDir);
 
@@ -898,12 +1003,18 @@ export function startWebServer(port = 4789): http.Server {
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (err) {
+      if (err instanceof InvalidUnitIdError) {
+        sendJson(res, 400, { error: err.message });
+        return;
+      }
       sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
     }
   });
 
   server.listen(port, '127.0.0.1', () => {
-    console.log(`\nMindPack Local Web UI running at http://127.0.0.1:${port}\n`);
+    const bound = server.address();
+    const actualPort = bound && typeof bound === 'object' ? bound.port : port;
+    console.log(`\nMindPack Local Web UI running at http://127.0.0.1:${actualPort}\n`);
   });
 
   return server;
