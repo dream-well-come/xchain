@@ -7,7 +7,7 @@ const manifest = {
   manifest_version: 3,
   minimum_chrome_version: '120',
   name: 'xChain 通用钱包 · Web3AI 团队版',
-  version: '2.2.0',
+  version: '2.2.1',
   description: '团队测试币收发、领币、社区余额、DID 授权和订单签名。仅供 xctest2 测试。',
   permissions: ['storage'],
   host_permissions: [market + '/*', remote + '/*'],

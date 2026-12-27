@@ -3,13 +3,13 @@ import { createNotifications } from './notifications.js';
 import { isConfirmed } from './trade.js';
 import { dialog } from './dialogs.js';
 import { marketCoins, parseCoins } from './coins.js';
-import { action, esc, coinHint } from './ui.js';
+import { action, esc, coinHint, walletIdentity } from './ui.js';
 import { available, directTags, recentTags, semanticTags, tagLibrary } from './tags.js';
 import { tagKey, splitTags, uniqueTags } from './tag-names.js';
 import { autoMatch, languageModels, models, semanticMatch, candidates } from './match.js';
 import { configureModel, destination } from './model-settings.js';
 import { checkQuote, demandOpen, fits, fitsAsset, identityIssue, localFeedback } from './community.js';
-import { mountSourcePicker } from './publish-source.js';
+import { mountSourcePicker, reviewSource, applyReview } from './publish-source.js';
 import { fileProgress } from './file-progress.js';
 import { updateSample, showSample } from './sample-view.js';
 
@@ -189,7 +189,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     for (const [key, value] of Object.entries(draft.terms)) {
       form.elements[key].value = key === 'price' && value ? marketCoins(value) : value;
     }
-    form.draft = draft;
+    form.draft = { ...draft, checkedDid: state.did };
     const backup = form.querySelector('[data-backup-zip]');
     if (backup) {
       const url = URL.createObjectURL(draft.file);
@@ -563,10 +563,35 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       // Review and submit again as the newly authorized DID.
       return service.connect(async () => {
         await load();
-        if (!state.chain?.guest && modal.contains(form)) {
-          const notice = form.querySelector('.error');
-          if (notice) notice.textContent = '已连接钱包。请核对内容并再次确认提交。';
+        if (!modal.contains(form)) return;
+        const notice = form.querySelector('.error');
+        if (state.chain?.guest) {
+          notice.textContent = '暂未同步登录身份，草稿已保留。请核对钱包连接。';
+          return;
         }
+        const identity = form.querySelector('.wallet-identity');
+        if (identity) identity.outerHTML = walletIdentity(state);
+        const owner = form.querySelector('[data-handoff-owner]');
+        if (owner) owner.textContent = state.did;
+        if (form.dataset.type === 'list' && form.draft?.file) {
+          const previous = form.draft;
+          const submit = form.querySelector('footer .primary');
+          submit.disabled = true;
+          notice.textContent = '正在核对当前身份的发布授权…';
+          try {
+            const checked = await reviewSource(state, previous);
+            if (!modal.contains(form) || form.draft !== previous) return;
+            applyReview(form, checked);
+            if (checked.blocked) {
+              notice.textContent = '此身份没有转售许可，请核对上游授权。';
+              return;
+            }
+          } catch (error) {
+            notice.textContent = error.message;
+            return;
+          }
+        }
+        notice.textContent = '已连接钱包。请核对内容并再次确认提交。';
       });
     }
     const data = new FormData(form);
@@ -603,7 +628,8 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         if (field.required || input[field.name] !== '') input[field.name] = parseCoins(input[field.name]);
       }
       const draft = form.draft;
-      if (input.type === 'list' && (!draft?.file || draft.asset.fingerprint !== input.fingerprint || draft.blocked)) {
+      if (input.type === 'list' && (!draft?.file || draft.asset.fingerprint !== input.fingerprint ||
+          draft.checkedDid !== state.did || draft.blocked)) {
         throw new Error('请先选择数据来源并核对发布授权');
       }
       if (draft?.importTxId) input.importTxId = draft.importTxId;
@@ -720,7 +746,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (type === 'list') {
       if (demand) modal.firstElementChild.dataset.demand = demand;
       if (modal.querySelector('[data-source-picker]')) {
-        mountSourcePicker(modal.firstElementChild, state, resetDraft);
+        mountSourcePicker(modal.firstElementChild, () => state, resetDraft);
       }
     }
     if (['details', 'trade', 'reputation'].includes(type) ||

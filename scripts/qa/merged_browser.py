@@ -4,6 +4,7 @@ All pages and wallet responses are local fixtures served by Playwright. The sole
 allowed POST is a simulated identity lookup. No connection, signing or transaction
 approval is granted. The temporary browser profile and clipboard are disposable.
 """
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -35,7 +36,7 @@ STATUS = dict(
 
 def check_manifest():
     manifest = json.loads((DIST / 'manifest.json').read_text())
-    assert manifest['version'] == '2.2.0' and manifest['manifest_version'] == 3
+    assert manifest['version'] == '2.2.1' and manifest['manifest_version'] == 3
     assert manifest['action']['default_popup'] == 'index.html'
     assert manifest['externally_connectable']['matches'] == [SITE + '/*']
     assert set(manifest['host_permissions']) == {
@@ -59,6 +60,7 @@ class Offline:
         self.password = password
         self.bad_network = {}
         self.bad_status = False
+        self.registration = None
         self.events = []
         self.violations = []
 
@@ -98,13 +100,25 @@ class Offline:
             assert params.pop('action') == 'connect' and params.pop('params') == {}
             assert params['account']['keys'][0] == self.daily and self.ordinary not in payload
             self.events.append('identity')
+            state = {'registered':'active', 'pending-id':'pending'}.get(self.registration, 'unregistered')
             return route.fulfill(json=dict(
                 **params, network='xctest2', height=STATUS['height'], tip=STATUS['tip'],
-                address=self.protocol, did=None, status='unregistered'))
+                address=self.protocol, did='ed' * 32 if state == 'active' else None, status=state))
         prefix = (COMMUNITY if local else REMOTE) + 'wallet/'
         assert rq.method == 'GET' and not rq.post_data and url.startswith(prefix)
         address = unquote(url[len(prefix):].split('?')[0])
         ordinary_script = '76a820' + digest(address, 35) + '88bd'
+        if self.registration and local and address != self.ordinary:
+            assert '?' not in url and digest(address, 35) == self.daily
+            assert self.daily_address in (None, address)
+            self.daily_address = address
+            count = {'deposited':1, 'duplicate':2}.get(self.registration, 0)
+            coins = [dict(amount=150_000, txid=value * 32, vout=0, script=ordinary_script)
+                     for value in ['aa', 'ab'][:count]]
+            self.events.append('daily')
+            return route.fulfill(json=dict(
+                **STATUS, address=address, available=count * 150_000, utxos=coins,
+                pending=150_000 if self.registration == 'pending-daily' else 0, immature=0, history=[]))
         if self.ordinary is None:
             assert not local
             self.ordinary = address
@@ -124,6 +138,12 @@ class Offline:
             held = dict(amount=30_000_000, txid='cc' * 32, vout=0, script=script)
             snapshot.update(account=self.protocol, available=200_000_000,
                             utxos=[ordinary, income], reserved=[held], locked=40_000_000)
+            if self.registration:
+                assert self.registration in ('empty', 'incoming', 'quote')
+                inputs = [ordinary] if self.registration == 'quote' else []
+                snapshot.update(available=sum(c['amount'] for c in inputs), utxos=inputs,
+                                reserved=[], locked=0, immature=0,
+                                pending=1_000_000 if self.registration == 'incoming' else 0)
         else:
             assert not query and '?' not in url
             assert all(not item or item not in payload for item in (self.protocol, self.daily))
@@ -269,12 +289,76 @@ def faucet(ctx, page, network):
     network.clean()
 
 
-def origin_policy(ctx, page, network):
-    site = open_tab(ctx, page, page.locator('button.market-entry'), SITE + '/')
+def registration(ctx, page, network):
+    page.get_by_role('button', name=re.compile('领取测试币与登记 DID')).click()
+    heading = page.get_by_role('heading', name='首次登记 DID')
+    expect(heading).to_be_visible()
+    expect(page.locator('main .panel code')).to_have_text(network.ordinary)
+    # Reuse the disposable clipboard installed by faucet(), with a fresh value.
+    page.evaluate('window.denyCopy = false; window.copied = null')
+    before = len(network.events)
+    tab = open_tab(ctx, page, button(page, '复制地址并领取测试币'), FAUCET)
+    assert page.evaluate('window.copied') == network.ordinary
+    tab.close()
+    page.bring_to_front()
+    assert network.events[before:] == ['faucet']
+    expect(button(page, '检查并继续登记')).to_have_count(0)
+    button(page, '切换到本机社区继续').click()
+    check = button(page, '检查并继续登记')
+    confirm = button(page, '确认签名并发送')
+    expect(check).to_be_enabled()
+    network.daily_address = None
+    lookup = ['status', 'identity']
+    daily = lookup + ['daily']
+    funds = daily + ['community']
+    for scenario, notice, events in [
+        ('registered', 'DID 已登记', lookup),
+        ('pending-id', '身份登记待核实', lookup),
+        ('deposited', '登记款已到账', daily),
+        ('duplicate', '已有多笔登记款', daily),
+        ('pending-daily', '已有交易待确认', daily),
+        ('empty', '余额不足，请先领取测试币', funds),
+        ('incoming', '测试币到账中', funds),
+    ]:
+        network.registration = scenario
+        start = len(network.events)
+        check.click()
+        expect(page.locator('main [role=status], main [role=alert]')).to_contain_text(notice)
+        expect(confirm).to_have_count(0)
+        expect(check).to_be_enabled()
+        assert network.events[start:] == events
+        network.clean()
+    network.registration = 'quote'
+    start = len(network.events)
+    check.click()
+    expect(confirm).to_be_enabled()
+    expect(page.locator('main .big')).to_have_text('0.0015 测试币')
+    expect(page.locator('main .panel code')).to_have_text(network.daily_address)
+    assert network.daily_address not in (network.ordinary, network.protocol)
+    assert digest(network.daily_address, 35) == network.daily
+    fields = page.locator('main form .row strong').all_text_contents()
+    assert fields[0] == '团队测试链 · xctest2' and fields[-1] == '普通收款'
+    fee, change, total = [Decimal(value.split()[0]) for value in fields[1:4]]
+    assert fee > 0 and total == Decimal('0.0015') + fee and change + total == Decimal('1.23')
+    # Never approve. All writes including preflight and broadcast are rejected by the interceptor.
+    button(page, '取消转账').click()
+    expect(heading).to_be_visible()
+    assert network.events[start:] == funds
+    assert page.evaluate("""async () => !Object.keys(await chrome.storage.local.get(null))
+        .some(k => k.startsWith('xchain.auth.') || k === 'sending')""")
+    network.clean()
+    network.registration = None
+    button(page, '返回').click()
+    verify_home(page, network, 'community')
+    change_route(page, network, 'remote')
 
-    def connect(origin, chain='xctest2'):
+
+def origin_policy(ctx, page, network):
+    site = open_tab(ctx, page, page.get_by_role('button', name=re.compile('数据市场')), SITE + '/')
+
+    def connect(origin, chain='xctest2', action='connect', params=None):
         site.goto(origin + '/')
-        request = dict(v=1, id=secrets.token_hex(16), network=chain, action='connect', params={})
+        request = dict(v=1, id=secrets.token_hex(16), network=chain, action=action, params=params or {})
         site.evaluate("""([id, request]) => {
             window.answer = (async () => {
                 try { return await chrome.runtime.sendMessage(id, request) }
@@ -289,6 +373,10 @@ def origin_policy(ctx, page, network):
         ])""")
 
     n = network.events.count('identity')
+    for args, code in [({},'DENIED'), ({'address':'invalid'},'INVALID'), ({'amount':150000},'INVALID')]:
+        uid = connect(SITE, action='openRegistration', params=args)
+        reply = answer()
+        assert reply['id']==uid and not reply['ok'] and reply['error']['code']==code
     connect(DENIED_SITE)
     reply = answer()
     assert reply is None or (reply['ok'] is False and reply['error']['code'] == 'ORIGIN')
@@ -336,10 +424,13 @@ def run(ctx):
         create(page, network)
         verify_home(page, network, 'remote')
         assert set(network.events) == {'remote'}
-        print('PASS 2.2.0 loaded, fresh wallet and ordinary-only remote balance', flush=True)
+        print('PASS 2.2.1 loaded, fresh wallet and ordinary-only remote balance', flush=True)
         faucet(ctx, page, network)
         assert network.events.count('faucet') == 1
         print('PASS faucet uses only the ordinary address via clipboard; denied copy stays local', flush=True)
+        registration(ctx, page, network)
+        print('PASS DID faucet, registered/pending identity, existing/duplicate/pending deposits, '
+              'empty/incoming funds and ordinary-only quote cancellation without writes', flush=True)
         reject_network(page, network, 'remote', dict(network='wrong-network'))
         reject_network(page, network, 'remote', dict(teamAnchor='de' * 32))
         print('PASS remote rejects wrong network and team anchor', flush=True)

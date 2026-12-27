@@ -399,6 +399,8 @@ body:has(> .ds), body.workspace-market { margin: 0; background: #f6f8fc; }
   [data-plugin-panel] summary { cursor:pointer; color:var(--brand); font-weight:550; }
   [data-plugin-panel] code { font-size:12px; background:#f3f6fc; border-radius:6px; padding:6px; }
   [data-plugin-panel] [role=status]:empty { display:none; }
+  [data-plugin-panel] [role=status] button { display:block; margin:12px 0; }
+  [data-plugin-panel] [role=status] small { display:block; line-height:1.6; }
   [data-plugin-panel] a.soft { text-decoration:none; border-radius:8px; }
   [data-wallet-connect] { max-width:100%; white-space:normal; }
   @container community (max-width: 1120px) {

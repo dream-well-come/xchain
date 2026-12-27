@@ -93,6 +93,25 @@ test('团队与隔离钱包各自绑定唯一端口，不能共享登录会话�
   assert.equal(isolated.requireDid({cookie}),'b'.repeat(64));
 });
 
+test('首次登记准备必须来自团队登录签名，不授予访问权或复用挑战',async () => {
+  const guide = {registrationRequired:true,amount:150000,
+    address:'xctesttwo:yv4lcyh7k73amq37v0mpqrjzn2h7remm6em9jxy6z40k8gsquetesf6yxw8ul'};
+  const service = pluginFor('team',guide);
+  const challenge = await start(service);
+  const result = await challenge.authorize();
+  assert.deepEqual(result.result,guide);
+  assert.match(result.cookie,/Max-Age=0/);
+  assert.equal(service.requireDid({cookie:challenge.cookie}),'visitor');
+  await assert.rejects(challenge.authorize(),{code:403});
+  await assert.rejects(request(service,'community',challenge.cookie,{type:'list'},teamHeaders),{code:401});
+  for (const value of [{...guide,did},{...guide,amount:1},{...guide,address:guide.address.slice(1)},
+                       {...guide,registrationRequired:false}]) {
+    await assert.rejects((await start(pluginFor('team',value))).authorize(),{code:403});
+  }
+  await assert.rejects((await start(pluginFor('isolated',guide))).authorize(),{code:403});
+  await assert.rejects(start(pluginAuth(async ()=>guide,4178,'team')),{code:403});
+});
+
 test('待登记交易仅返回回执，清除原授权挑战且不能访问私有 API',async () => {
   const pending = {pending:true,txId:'c'.repeat(64)};
   const service = pluginFor('team',pending);

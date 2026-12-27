@@ -47,7 +47,7 @@ try {
       }
       execFileSync(process.execPath, [join(tools, 'typescript/bin/tsc'), '--noEmit'], { cwd:stage, stdio:'inherit' })
     }
-    const release = merged ? '2.2.0' : version
+    const release = merged ? '2.2.1' : version
     const origin = 'http://127.0.0.1:' + port;
     const output = join(stage, dir);
     execFileSync(process.execPath, [join(tools, 'vite/bin/vite.js'), 'build'], {

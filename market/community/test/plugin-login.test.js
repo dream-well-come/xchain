@@ -24,6 +24,7 @@ async function login(t, mode) {
         return mode === 'early' ? unavailable : ok({});
       }
       assert.equal(action,'connect');
+      if (mode === 'pending') return ok({network:'xctest2',did:null,status:'pending'});
       if (signedIn && ['offline','logout-error'].includes(mode)) return unavailable;
       if (signedIn && mode === 'tip') return {v:1,id,ok:false,error:{code:'NETWORK',message:'区块已变化'}};
       return ok({network:'xctest2',did,address:signedIn && mode === 'mismatch' ? 'other' : 'original'});
@@ -54,6 +55,13 @@ async function login(t, mode) {
   return {signedIn,loaded,calls,message:status.textContent};
 }
 const sequence = ['wallet.connect','connect','wallet.signMessage','authorize','wallet.connect'];
+
+test('待确认身份只提示等待，不重复申请登记、签名或建立会话',async t => {
+  const result = await login(t,'pending');
+  assert.ok(!result.signedIn && !result.loaded);
+  assert.deepEqual(result.calls,['wallet.connect']);
+  assert.match(result.message,/无需再次领币或登记/);
+});
 
 test('登录复核通过才刷新市场并保留会话',async t => {
   const result = await login(t,'ok');

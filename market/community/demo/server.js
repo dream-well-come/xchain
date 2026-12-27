@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { TeamError, reply, teamSummary, walletAction, teamHealth } from '../rc2/team-auth.mjs';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
@@ -18,6 +19,16 @@ const modelFile = /^\/models\/(?:dist\/[\w.-]+\.(?:js|mjs|wasm)|[\w-][\w.-]*\/(?
 export function serveDemo(demo = createDemo()) {
   const { team, plugin } = demo;
   const guard = team || plugin;
+  // A user may move the generated ZIP when installing it. Keep a verified
+  // copy for this server generation, never serve a mismatched build.
+  const build = plugin && walletBuilds[plugin.mode];
+  async function verifiedPlugin() {
+    const data = await readFile(new URL('../../../wallet/'+build.file, import.meta.url));
+    if (createHash('sha256').update(data).digest('hex') !== build.sha256)
+      throw Error('插件校验失败，请重新构建并重启市场');
+    return data;
+  }
+  const archived = build && verifiedPlugin().catch(() => null);
   const vectorModels = Object.keys(models).filter(id =>
     existsSync(new URL('../models/' + id + '/onnx/model_quantized.onnx', import.meta.url)) &&
     existsSync(new URL('../models/dist/transformers.min.js', import.meta.url)));
@@ -147,7 +158,8 @@ export function serveDemo(demo = createDemo()) {
       if (file === '/wallet-extension.zip') {
         if (req.method !== 'GET') return res.writeHead(405, { Allow: 'GET' }).end();
         const zip = plugin ? walletBuilds[plugin.mode].file : 'Web3AI-xChain-Chrome-1.2.0.zip';
-        const archive = await readFile(new URL('../../../wallet/'+zip, import.meta.url));
+        const archive = build ? (await archived || await verifiedPlugin())
+          : await readFile(new URL('../../../wallet/'+zip, import.meta.url));
         res.setHeader('Content-Type', 'application/zip');
         res.setHeader('Content-Disposition', 'attachment; filename="'+zip+'"');
         return res.end(archive);

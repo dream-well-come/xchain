@@ -11,7 +11,8 @@ const build = teamPluginOrigin ? walletBuilds.team : walletBuilds.isolated;
 const network = teamPluginOrigin ? '团队测试链' : '本机隔离链';
 const funding = teamPluginOrigin ? 'signFunding' : 'fundOrder';
 const actions = new Set(['connect','signMessage',funding,'signLock','signRefund']);
-const version = teamPluginOrigin ? '2.2.0' : '2.1.0';
+if (teamPluginOrigin) actions.add('openRegistration');
+const version = teamPluginOrigin ? '2.2.1' : '2.1.0';
 const missing = '请使用 Chrome 打开此页面，加载解压后的' + network + '插件 ' + version + '，再重新连接。';
 let current, busy = false;
 
@@ -69,11 +70,38 @@ async function post(action,data) {
 async function login(status) {
   status.textContent = '请在插件中核对网站来源并连接钱包。';
   const snapshot = await wallet('connect',{});
+  if (teamPluginOrigin && snapshot.status === 'pending') {
+    status.textContent = '身份交易等待团队链确认。请等出块后重新连接，无需再次领币或登记。';
+    return false;
+  }
   let next = await post('connect',{snapshot});
   const sign = next.prompt;
   if (sign?.action !== 'signMessage' || sign.params.purpose !== 'session') throw Error('登录请求无效');
   status.textContent = '请在插件中确认登录签名。此操作不支付资金。';
   next = await post('authorize',{id:sign.id,result:await wallet(sign.action,sign.params)});
+  if (next.registrationRequired === true) {
+    if (!teamPluginOrigin || snapshot.did || snapshot.status !== 'unregistered' || next.amount !== 150000 ||
+        !/^xctesttwo:[a-z0-9]{61}$/.test(next.address)) throw Error('登记准备信息不符，请重新连接');
+    status.textContent = '登录签名已通过，尚未登记 DID。打开钱包领取测试币，已有余额可以直接继续登记。';
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'soft';
+    open.textContent = '去钱包领币或登记';
+    const note = document.createElement('small');
+    note.textContent = '登记款到账后请在这里重新连接，单独确认 DID 登记。已提交的交易请等区块确认，勿重复支付。';
+    open.onclick = async () => {
+      if (busy || open.disabled) return;
+      open.disabled = true;
+      try {
+        const result = await wallet('openRegistration',{});
+        if (result.opened !== true) throw Error();
+      } catch {
+        note.textContent = '请在 Chrome 工具栏打开钱包，选择「领取测试币与登记 DID」。旧版请先备份，再升级到 2.2.1。';
+      } finally { open.disabled = false; }
+    };
+    status.append(open,note);
+    return false;
+  }
   if (next.prompt) {
     const create = next.prompt;
     if (snapshot.did || create.action !== 'connect' || !create.params.registration) throw Error('身份登记请求无效');
@@ -113,7 +141,7 @@ export function showWallet(preserveDraft) {
     '<small>xChain Wallet '+version+' · '+network+'</small>' +
     (guest ? '<p>使用 Chrome 插件授权 DID。私钥和口令留在插件中，每笔交易由你单独确认。</p>'+
       (teamPluginOrigin
-        ? '<p>统一版插件可直接收发和领取测试币。在插件首页选择「本机社区」查看合并余额，无需另启钱包服务。</p><p>团队链首次登记需要预分配 0.0015 测试币。已登记的钱包只需验证登录。订单备款另用团队预分配资金。</p>'
+        ? '<p>首次使用可以直接领取团队测试币，无需人工分配。登记 DID 需要 0.0015 测试币及转账手续费。已有 DID 只需签名登录。</p>'
         : '<p>首次登记可领取 1 测试币。隔离链重启后，身份、订单和余额会清空。</p>')+
       '<details><summary>安装插件</summary><p>下载并解压插件。在 Chrome 的扩展程序管理页开启开发者模式，选择「加载已解压的扩展程序」，选中含 manifest.json 的目录。</p>'+
       (teamPluginOrigin ? '<p>已有旧版请先下载加密备份，保留原资料。官方 Team 独立版不支持网页授权。</p>' : '')+'<p>插件 ID<br><code>'+build.id+'</code></p><p>SHA-256<br><code>'+build.sha256+'</code></p></details>' :

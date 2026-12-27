@@ -58,7 +58,7 @@ def check(pw, role):
         meta=worker.evaluate("""async () => [chrome.runtime.getManifest().version,
           !!(await chrome.storage.local.get('unifiedWallet')).unifiedWallet]""")
         print(role, 'Chrome version and existing QA device',meta,flush=True)
-        assert meta == ['2.2.0',True]
+        assert meta == ['2.2.1',True]
         try:
             user.login()
         except Exception:
@@ -110,7 +110,7 @@ def main():
     assert qa.record['verified'] and qa.record['delivered'] and qa.record['network']=='xctest2'
     qa.EXTENSION=qa.EXTENSION.with_name('dist-unified')
     qa.SERVICE=qa.SITE
-    assert json.loads((qa.EXTENSION/'manifest.json').read_bytes())['version']=='2.2.0'
+    assert json.loads((qa.EXTENSION/'manifest.json').read_bytes())['version']=='2.2.1'
     with sync_playwright() as pw:
         for role in qa.ROLES:
             # Refresh only an unsigned or cancelled login across a new block.

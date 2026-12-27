@@ -98,7 +98,18 @@
      } catch {
 --- a/src/main.tsx
 +++ b/src/main.tsx
-@@ -41,6 +41,7 @@
+@@ -30,7 +30,9 @@
+ import { QRCodeSVG } from 'qrcode.react'
+ import { Mark, Emblem } from './brand'
+ import { pack, unpack, type Vault } from './vault'
+-import { address as identityAddress } from './protocol/check'
++import { address as identityAddress, pqAddress } from './protocol/check'
++import { identity, sameBranch } from './protocol/state'
++import { balance } from './api'
+ import {
+   changePassword,
+   createBundle,
+@@ -41,6 +43,7 @@
    unlockOrdinary,
    unlockProtocol,
    readBackup,
@@ -106,7 +117,7 @@
    saveBundle,
    type Bundle,
    type Inventory,
-@@ -56,7 +57,9 @@
+@@ -56,7 +59,9 @@
    type Portfolio,
  } from './portfolio'
 
@@ -116,7 +127,23 @@
 
  type Page =
    | 'load'
-@@ -259,6 +262,7 @@
+@@ -69,6 +74,7 @@
+   | 'home'
+   | 'receive'
+   | 'send'
++  | 'registration'
+   | 'verify'
+   | 'settings'
+   | 'password'
+@@ -84,6 +90,7 @@
+   unlock: '解锁钱包',
+   receive: '收款',
+   send: '转账',
++  registration: '领取测试币与登记 DID',
+   verify: '确认转账',
+   settings: '设置',
+   password: '修改钱包密码',
+@@ -259,6 +266,7 @@
    )
  }
  function App() {
@@ -124,16 +151,38 @@
    const [page, show] = useState<Page>('load'),
      [source, store] = useState<Inventory>({}),
      [fileBackup, setFileBackup] = useState<Bundle | Vault>(),
-@@ -300,7 +304,7 @@
+@@ -285,7 +293,7 @@
+   const [selected, select] = useState(''),
+     [recent, setRecent] = useState(true),
+     [masked, mask] = useState(false)
+-  const [receipt, setReceipt] = useState({ txid: '', ok: false }),
++  const [receipt, setReceipt] = useState<{txid:string; ok:boolean; registration?:boolean}>({ txid: '', ok: false }),
+     [syncing, sync] = useState(false)
+   const [fault, fatal] = useState(false)
+   const [recoverable, mark] = useState('')
+@@ -299,8 +307,11 @@
+   const address = bundle?.ordinary.address || ''
    const account = bundle?.protocol.keys.account
    const [releaseId, selectRelease] = useState('')
++  const dailyAddress = account ? pqAddress(account.keys[0]) : ''
++  const registration = !!draft && draft.to === dailyAddress
++  const didAmount = 150000
    const dailyRequired = !!(draft && account && hasAccountInput(draft, address, account))
 -  const readFunds = () => walletBalance(address, account!)
 +  const readFunds = () => walletBalance(address, account!, undefined, route)
    const locked = () => !current.current
    const guard = (id: number) => {
      if (id !== generation.current) throw Error('钱包已锁定')
-@@ -383,7 +387,8 @@
+@@ -347,7 +358,7 @@
+     }
+   }
+   async function openFaucet() {
+-    if (!__FAUCET__) return
++    if (!__FAUCET__ || running.current) return
+     if (__LAB__) return link(__FAUCET__ + '/#' + address)
+     const id = generation.current
+     try {
+@@ -383,7 +394,8 @@
      // Discard only the obsolete encrypted credential without reading its contents.
      void chrome.storage.local.remove('access').catch(() => {})
      inventory()
@@ -143,7 +192,7 @@
          store(found)
          go(found.bundle ? 'unlock' : found.ordinary || found.protocol ? 'migrate' : 'start')
        })
-@@ -470,6 +475,12 @@
+@@ -470,11 +482,17 @@
            throw Error('钱包已锁定')
          }
        }
@@ -156,7 +205,13 @@
        activity.current = Date.now()
        current.current?.fill(0)
        current.current = seed
-@@ -493,7 +504,9 @@
+       store({ bundle: next })
+-      go(save ? 'backup' : 'home')
++      go(save ? 'backup' : location.hash === '#did' ? 'registration' : 'home')
+     } finally {
+       if (current.current !== seed) seed.fill(0)
+     }
+@@ -493,7 +511,9 @@
        } else if (page === 'unlock') {
          await enter(bundle!, pass, id, false)
        } else if (page === 'recover' && fileBackup?.format === 'xchain-unified-v2') {
@@ -167,7 +222,7 @@
          notify('已恢复普通收款地址与协议身份。网页需要重新授权，链上记录将在联网后同步。')
        } else if (page === 'migrate' || page === 'recover') {
          if (page === 'recover' && !selectedLegacy) throw Error('请先选择加密备份')
-@@ -524,7 +537,7 @@
+@@ -524,9 +544,11 @@
          const amountUnits = toUnits(amount)
          const fresh = await readFunds()
          guard(id)
@@ -175,8 +230,12 @@
 +        if (await reconcile(fresh, route)) throw Error('上一笔转账仍在核对中，请稍后查看记录')
          guard(id)
          update(fresh)
++        if (target.trim().toLowerCase() === dailyAddress)
++          throw Error('这是本人的日常地址，请从首页「领取测试币与登记 DID」办理登记。')
          const q = transferQuote(fresh, account!, target.trim(), amountUnits)
-@@ -542,7 +555,7 @@
+         setDraft(q)
+         go('verify')
+@@ -542,7 +564,7 @@
      try {
        const fresh = await readFunds()
        if (n !== revision.current) return
@@ -185,14 +244,14 @@
        const record = waiting ? await journal() : undefined
        if (n !== revision.current) return
        mark(record?.txid || '')
-@@ -575,11 +588,31 @@
+@@ -575,11 +597,69 @@
        revision.current++
        sync(false)
      }
 -  }, [page, address])
 +  }, [page, address, route])
 +  async function changeRoute(next: Route) {
-+    if (page !== 'home' || next === route || (next !== 'community' && next !== 'remote')) return
++    if ((page !== 'home' && page !== 'registration') || next === route || (next !== 'community' && next !== 'remote')) return
 +    await run(async (id) => {
 +      await navigator.locks.request('xchain-payment', async () => {
 +        const pending = await journal()
@@ -211,6 +270,44 @@
 +      })
 +    })
 +  }
++  // A registration consumes the daily key's output. Neither the address
++  // nor the amount can be supplied by a web page. Check again under the
++  // payment lock just before signing any wallet-internal transfer.
++  async function registrationStatus() {
++    if (route !== 'community' || !account || !bundle) throw Error('请先切换到本机社区')
++    const profile = await identity(bundle.protocol.keys)
++    if (profile.did && profile.status === 'active') return 'DID 已登记，请回到社区连接钱包。'
++    if (profile.status !== 'unregistered' || profile.did !== null)
++      return '身份登记待核实，请等待确认后重新连接社区，勿重复转账。'
++    const daily = await balance('community', dailyAddress)
++    sameBranch(profile, daily)
++    if (daily.pending || daily.history.some(e => e.state === 'pending' || blocksSpending(e)))
++      return '已有交易待确认，请等出块后回到社区重新连接，勿重复转账。'
++    const matching = daily.utxos.filter(c => c.amount === didAmount && c.vout === 0 &&
++      c.script === '76a820' + account.keys[0] + '88bd')
++    if (matching.length > 1) throw Error('已有多笔登记款，请核对原交易，勿重复转账。')
++    if (matching.length === 1) return '登记款已到账，请回到社区重新连接，单独签名确认 DID 登记。'
++    return ''
++  }
++  async function prepareRegistration() {
++    await run(async id => {
++      const note = await registrationStatus()
++      guard(id)
++      if (note) return notify(note)
++      const fresh = await readFunds()
++      guard(id)
++      if (await reconcile(fresh, route)) throw Error('上一笔交易正在核对，请等待确认，勿重复转账。')
++      guard(id)
++      update(fresh)
++      setIssue('')
++      if (fresh.available <= didAmount)
++        throw Error(fresh.pending ? '测试币到账中，请等待区块确认。' : '余额不足，请先领取测试币，等待到账后再继续。')
++      const quote = transferQuote(fresh, account!, dailyAddress, didAmount)
++      if (hasAccountInput(quote, address, account!)) throw Error('请先领取普通测试币，再办理首次登记。')
++      setDraft(quote)
++      go('verify')
++    })
++  }
    async function release(txid: string) {
      await run(async (id) => {
        const fresh = await readFunds()
@@ -219,7 +316,20 @@
        guard(id)
        const q = transferQuote(fresh, account!, address, 0, txid)
        update(fresh)
-@@ -614,11 +647,12 @@
+@@ -598,6 +678,12 @@
+       await navigator.locks.request('xchain-payment', async () => {
+         try {
+           if (await journal()) throw Error('前一笔交易尚未核清，请先返回首页刷新')
++          if (registration) {
++            if (dailyRequired || draft.amount !== didAmount || releaseId) throw Error('登记款不符')
++            const note = await registrationStatus()
++            guard(id)
++            if (note) throw Error(note)
++          }
+           const s = await readFunds()
+           guard(id)
+           if (s.history.some(blocksSpending)) throw Error('上一笔转出仍在核对，请刷新')
+@@ -614,11 +700,12 @@
              daily?.fill(0)
              password = ''
            }
@@ -233,7 +343,7 @@
                txid: tx.txid,
                to: draft.to,
                amount: draft.amount,
-@@ -635,7 +669,7 @@
+@@ -635,7 +722,7 @@
            }
            let ok = false
            try {
@@ -242,7 +352,22 @@
              ok = true
            } catch (e) {
              if (e instanceof Rejected) {
-@@ -660,18 +694,18 @@
+@@ -645,12 +732,12 @@
+           }
+           guard(id)
+           block(true)
+-          setReceipt({ txid: tx.txid, ok })
++          setReceipt({ txid: tx.txid, ok, registration })
+           setTarget('')
+           setAmount('')
+           go('receipt')
+         } catch (e) {
+-          if (id === generation.current) go(releaseId ? 'home' : 'send')
++          if (id === generation.current) go(registration ? 'registration' : releaseId ? 'home' : 'send')
+           throw e
+         }
+       })
+@@ -660,18 +747,18 @@
      await run(async (id) =>
        navigator.locks.request('xchain-payment', async () => {
          const record = await journal()
@@ -264,7 +389,16 @@
            ok = true
          } catch {
            /* keep the exact signed bytes */
-@@ -879,7 +913,7 @@
+@@ -691,6 +778,8 @@
+           ? recent
+             ? 'home'
+             : 'history'
++          : page === 'verify' && registration
++            ? 'registration'
+           : page === 'verify' && !releaseId
+             ? 'send'
+             : 'home'
+@@ -879,7 +968,7 @@
        case 'create':
          return (
            <form onSubmit={submit}>
@@ -273,7 +407,7 @@
              <NewPassword />
              <SafetyPeriod />
              <Notice warning>请妥善保管钱包密码。账户找回无法重置钱包密码。</Notice>
-@@ -898,7 +932,7 @@
+@@ -898,7 +987,7 @@
        case 'recover':
          return (
            <form className="upgrade" onSubmit={submit}>
@@ -282,7 +416,7 @@
              {backupField}
              {fileBackup?.format === 'xchain-unified-v2' && (
                <>
-@@ -906,7 +940,9 @@
+@@ -906,7 +995,9 @@
                  <Addresses ordinary={fileBackup.ordinary} protocol={fileBackup.protocol} />
                  <Password label="钱包密码" name="pass" hint="输入备份时使用的钱包密码" />
                  <Notice>
@@ -293,7 +427,7 @@
                  </Notice>
                  <button className="btn" disabled={busy || reading}>
                    {busy ? '正在核验备份…' : '恢复钱包'}
-@@ -957,22 +993,16 @@
+@@ -957,28 +1048,37 @@
              <div className="panel">
                <Server />
                <b>
@@ -319,7 +453,28 @@
              </Notice>
              {issue && <Notice warning>{issue}</Notice>}
              <button className="btn" disabled={syncing} onClick={refresh}>
-@@ -1003,9 +1033,17 @@
+               <RefreshCw />
+               {syncing ? '正在同步…' : issue ? '重试刷新' : '刷新'}
+             </button>
++          </div>
++        )
++      case 'registration':
++        return (
++          <div className="stack">
++            <h2>首次登记 DID</h2>
++            <p>普通余额充足可直接继续。首次领币时，请在团队领取页使用领币密码登录，粘贴并核对普通收款地址。请勿输入钱包密码。</p>
++            <div className="panel"><span>普通收款地址</span><code>{address}</code>
++              <button className="btn" disabled={busy} onClick={openFaucet}>复制地址并领取测试币 <ExternalLink /></button>
++            </div>
++            <p>到账后继续。钱包会自动计算 0.0015 测试币的登记款和转账手续费，不用填写转账地址。登记款包含 0.001 身份凭证和 0.0005 登记费。</p>
++            {route === 'remote'
++              ? <button className="btn" disabled={busy} onClick={() => changeRoute('community')}>切换到本机社区继续</button>
++              : <button className="btn" disabled={busy} onClick={prepareRegistration}>{busy ? '正在检查…' : '检查并继续登记'}</button>}
++            <small>登记款确认后，回原社区页面重新连接并签署 DID 登记。已有 DID 可直接登录。</small>
+           </div>
+         )
+       case 'home':
+@@ -1003,9 +1103,17 @@
                  <RefreshCw />
                </button>
              </div>
@@ -338,7 +493,7 @@
                  <button className="icon" aria-label="隐藏或显示余额" onClick={() => mask(!masked)}>
                    {masked ? <EyeOff /> : <Eye />}
                  </button>
-@@ -1024,7 +1062,7 @@
+@@ -1024,7 +1132,7 @@
                  ).map(([k, v]) => (
                    <span key={k}>
                      {k}
@@ -347,17 +502,20 @@
                    </span>
                  ))}
                </div>
-@@ -1043,6 +1081,9 @@
+@@ -1043,6 +1151,12 @@
                  收款
                </button>
              </nav>
++            <button className="market-entry" disabled={busy} onClick={() => go('registration')}>
++              <span>领取测试币与登记 DID</span><small>首次使用</small><ChevronRight />
++            </button>
 +            <button className="market-entry" onClick={() => link(market + '/')}>
 +              <span>数据市场</span><small>DID 授权与交易</small><ExternalLink />
 +            </button>
              <button
                className="menu identity"
                aria-label="网页授权"
-@@ -1066,9 +1107,9 @@
+@@ -1066,9 +1180,9 @@
              <details className="funds">
                <summary>资产明细</summary>
                <small>
@@ -369,7 +527,7 @@
                </small>
                {snap && !masked && (
                  <>
-@@ -1103,7 +1144,8 @@
+@@ -1103,7 +1217,8 @@
                  </span>
                  <ChevronRight />
                </button>
@@ -379,7 +537,32 @@
                <>
                  <button className="message good" onClick={openFaucet}>
                    <ArrowDownToLine />
-@@ -1394,7 +1436,7 @@
+@@ -1190,6 +1305,7 @@
+         return (
+           draft && (
+             <form className="stack" onSubmit={send}>
++              {registration && <Notice>首次登记将从普通余额转到本钱包的日常地址。确认到账后，还需在社区单独签署 DID 登记。</Notice>}
+               {releaseId && (
+                 <Notice warning>
+                   将这笔尚未锁定的备款转回自己的收款地址。确认后不能再用于原单锁款，已支付的费用不退。
+@@ -1231,7 +1347,7 @@
+                 className="text"
+                 type="button"
+                 disabled={busy}
+-                onClick={() => go(releaseId ? 'home' : 'send')}
++                onClick={() => go(registration ? 'registration' : releaseId ? 'home' : 'send')}
+               >
+                 取消转账
+               </button>
+@@ -1259,6 +1375,7 @@
+             <div className="panel">
+               <span>交易编号</span>
+               <code>{receipt.txid}</code>
++              {receipt.registration && <small>登记款确认后，回原社区页面重新连接并签署 DID 登记。请勿重复转账。</small>}
+             </div>
+             <button className="btn" onClick={() => go('home')}>
+               返回钱包
+@@ -1394,7 +1511,7 @@
          ) : (
            <span className="badge">
              <i />
@@ -487,9 +670,50 @@
    const session =
 --- a/src/protocol/worker.ts
 +++ b/src/protocol/worker.ts
-@@ -115,6 +115,7 @@
+@@ -6,6 +6,7 @@
+   Failure,
+   fromSender,
+   isHex,
++  shape,
+   problem,
+   requireOk,
+   validateRequest,
+@@ -110,11 +111,39 @@
+   requireOk(win?.id !== undefined, 'UNAVAILABLE')
+   p.windowId = win.id
+ }
+-chrome.runtime.onMessageExternal.addListener((request: RequestV1, sender, reply) => {
++let opening = false
++type ShowRegistration = Omit<RequestV1,'action'> & { action:'openRegistration' }
++chrome.runtime.onMessageExternal.addListener((request: RequestV1 | ShowRegistration, sender, reply) => {
+   const id = isHex(request?.id, 16) ? request.id : ''
    try {
      const origin = fromSender(sender)
++    // Navigation only. The site cannot set amounts, addresses or transaction
++    // data. An existing grant for this origin is required to open a wallet tab.
++    if (request?.action === 'openRegistration') {
++      shape(request, 'v id network action params')
++      shape(request.params, '')
++      requireOk(id && request.v === 1 && request.network === 'xctest2', 'INVALID')
++      requireOk(!active && !opening, 'BUSY')
++      opening = true
++      void (async () => {
++        const grant = await grantFor(origin)
++        const w = await wallet()
++        requireOk(grant && w && grant.address === address(w.keys.account) &&
++          grant.status === 'unregistered' && grant.did === null, 'DENIED')
++        const url = chrome.runtime.getURL('index.html#did')
++        const [existing] = await chrome.runtime.getContexts({ documentUrls: [url] })
++        if (existing && existing.tabId >= 0 && existing.windowId >= 0) {
++          await chrome.tabs.update(existing.tabId, { active: true })
++          await chrome.windows.update(existing.windowId, { focused: true })
++        } else {
++          await chrome.tabs.create({ url })
++        }
++        reply({v:1,id,ok:true,result:{opened:true}})
++      })().catch(e => reply(fail(id,problem(e)))).finally(() => { opening = false })
++      return true
++    }
      validateRequest(request)
 +    requireOk(request.action !== 'fundOrder', 'INVALID')
      if (active && Date.now() >= active.ends) finish(active, 'EXPIRED')

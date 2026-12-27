@@ -3,8 +3,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from xchain import Transaction, TxOutput, address, p2pqh, script_address, sha256
+from xchain import Transaction, TxInput, TxOutput, address, p2pqh, script_address, sha256
 from xchain.protocol import CREDENTIAL, Coin, Payment, Record
 from chain import Chain
 from market import Market, Wallet
@@ -90,8 +91,8 @@ class TeamPluginTests(unittest.TestCase):
         self.assertFalse(self.chain.db.execute('SELECT * FROM web_accounts').fetchall())
 
     def test_allocation_requires_single_exact_confirmed_entry_for_purpose(self):
-        with self.assertRaisesRegex(MarketError, self.daily):
-            self.session()
+        with self.assertRaises(MarketError):
+            self.portal.preallocated(self.key.pub,'registration',150_000)
         row = self.allocate('registration', 150_000)
         for change in [dict(address=script_address(self.acct.redeem)), dict(amount=150_001),
                        dict(amount=150000.0), dict(vout=False), dict(status='pending'), dict(txid='ab' * 32), dict(vout=1)]:
@@ -104,6 +105,128 @@ class TeamPluginTests(unittest.TestCase):
         self.path.write_text(json.dumps({'buyer': {'registration': row}}))
         with self.assertRaises(MarketError):
             self.portal.preallocated(self.key.pub, 'order', 150_000)
+        self.assertFalse(self.node.pool)
+
+    def test_unfunded_registration_returns_only_public_deposit_instructions_after_login_proof(self):
+        with self.assertRaises(MarketError):
+            self.session(origin=LOCAL)
+        self.assertEqual(self.session(), dict(registrationRequired=True,address=self.daily,amount=150_000))
+        self.assertFalse(self.portal.sessions.pending)
+        self.assertFalse(self.chain.db.execute('SELECT * FROM web_accounts').fetchall())
+        self.assertFalse(self.node.sent)
+
+    def test_own_confirmed_deposit_registers_then_allows_signed_listing_without_allocation_file(self):
+        parent = Transaction([TxInput('31'*32, 1)], [TxOutput(150_000,p2pqh(self.key.pub)),
+                                                   TxOutput(20_000,p2pqh(self.refund.pub))])
+        self.node.broadcast(parent)
+        self.assertEqual(self.session(), dict(registrationRequired=True,address=self.daily,amount=150_000))
+        self.node.mine()
+        self.chain.sync()
+        response = self.reply(self.session()['prompt'])
+        result = self.portal.authorize(response)
+        did = result['txId']
+        self.assertEqual(result, dict(pending=True,txId=did))
+        self.assertEqual(self.node.pool[did].inputs[0].txid,parent.txid)
+        self.assertNotIn(did,self.market.wallets)
+        with self.assertRaises(MarketError):
+            self.portal.authorize(response)
+        self.node.mine()
+        self.chain.sync()
+        self.assertEqual(self.session(did),dict(did=did))
+        record = dict(seller=did,fingerprint='dataset-v1:'+sha256(b'fixture').hex(),
+                      license='use',mode='bundle',delivery='key',type='list',title='新钱包挂单',
+                      summary='摘要',level='processed',tags=[],price='1000000')
+        args = dict(op='submit',record=record,context={})
+        signer = self.market.wallets[did].signer
+        with self.assertRaises(Approval) as pending, signer.operation(did,args,None):
+            self.market.submit(did,record,{})
+        self.assertEqual(pending.exception.prompt['params']['purpose'],'listing')
+        receipt = self.key.reply(pending.exception.prompt, TEAM)
+        with signer.operation(did,args,receipt):
+            self.assertEqual(self.market.submit(did,record,{})['status'],'saved')
+        self.assertEqual(self.node.sent,2)
+        self.assertFalse(self.path.exists())
+
+    def test_discovery_ignores_foreign_amount_change_reward_spent_and_nonregistration_funds(self):
+        script = p2pqh(self.key.pub)
+        self.node.credit(149_999,script)
+        self.node.credit(150_001,script)
+        self.node.credit(150_000,p2pqh(self.refund.pub))
+        self.node.broadcast(Transaction([TxInput('00'*32,0xffffffff)], [TxOutput(150_000,script)]))
+        self.node.broadcast(Transaction([TxInput('aa'*32,1)], [TxOutput(80_000,script),TxOutput(150_000,script)]))
+        self.node.mine()
+        coin = self.node.credit(150_000,script)
+        self.node.broadcast(Transaction([coin.input()], [TxOutput(100_000,self.acct.lock)]))
+        self.node.mine()
+        self.node.credit(250_000,script)
+        self.chain.sync()
+        self.assertTrue(self.session()['registrationRequired'])
+        with self.assertRaises(MarketError):
+            self.portal.preallocated(self.key.pub,'order',250_000)
+
+    def test_discovery_rechecks_pending_spends_duplicate_inputs_and_orphans_before_submit(self):
+        coin = self.node.credit(150_000,p2pqh(self.key.pub))
+        self.chain.sync()
+        proof = self.reply(self.session()['prompt'])
+        self.node.broadcast(Transaction([coin.input()], [TxOutput(100_000,self.acct.lock)]))
+        with self.assertRaisesRegex(MarketError,'暂不可用'):
+            self.portal.authorize(proof)
+        self.node.pool.clear()
+        proof = self.reply(self.session()['prompt'])
+        self.node.credit(150_000,p2pqh(self.key.pub))
+        with self.assertRaisesRegex(MarketError,'多笔'):
+            self.portal.authorize(proof)
+        self.node.blocks.popitem()
+        self.chain.sync()
+        proof = self.reply(self.session()['prompt'])
+        self.node.blocks.popitem()
+        with self.assertRaisesRegex(MarketError,'已变化'):
+            self.portal.authorize(proof)
+        self.assertFalse(self.node.pool)
+
+    def test_discovery_rejects_disagreement_between_index_and_node(self):
+        self.node.credit(150_000,p2pqh(self.key.pub))
+        self.chain.sync()
+        with patch.object(self.node,'get_output',return_value=None), self.assertRaises(MarketError):
+            self.session()
+        self.assertFalse(self.node.pool)
+
+    def test_unrelated_allocations_do_not_block_new_wallet_or_authorize_an_order(self):
+        other = self.allocate('registration',150_000,self.refund.pub)
+        other['address'] = address(self.refund.pub,'xctest2')
+        self.path.write_text(json.dumps({'other':{'registration':other}}))
+        self.assertEqual(self.session(),dict(registrationRequired=True,address=self.daily,amount=150_000))
+        coin = self.node.credit(150_000,p2pqh(self.key.pub))
+        self.chain.sync()
+        prompt = self.session()['prompt']
+        tx = Transaction.parse(bytes.fromhex(prompt['params']['registration']['raw']))
+        self.assertEqual(tx.inputs[0].txid,coin.txid)
+        with self.assertRaises(MarketError):
+            self.portal.preallocated(self.key.pub,'order',150_000)
+        self.assertFalse(self.node.pool)
+
+    def test_registration_config_takes_precedence_and_invalid_entries_never_trigger_fallback(self):
+        self.node.credit(150_000,p2pqh(self.key.pub))
+        row = self.allocate('registration',150_000)
+        challenge = self.session()['prompt']
+        tx = Transaction.parse(bytes.fromhex(challenge['params']['registration']['raw']))
+        self.assertEqual(tx.inputs[0].txid,row['txid'])
+        for change in [dict(amount=150_001), dict(status='pending'), dict(txid='ae'*32), dict(vout=1)]:
+            self.path.write_text(json.dumps({'buyer': {'registration': row | change}}))
+            with self.subTest(change=change), self.assertRaises(MarketError):
+                self.session()
+        self.assertFalse(self.node.pool)
+
+    def test_registration_declines_changed_source_and_does_not_consume_reserved_order_coin(self):
+        row = self.allocate('registration',150_000)
+        proof = self.reply(self.session()['prompt'])
+        self.path.unlink()
+        with self.assertRaisesRegex(MarketError,'已变化'):
+            self.portal.authorize(proof)
+        self.path.write_text(json.dumps({'buyer':{'order':row}}))
+        self.path.chmod(0o600)
+        with self.assertRaisesRegex(MarketError,'预分配占用'):
+            self.session()
         self.assertFalse(self.node.pool)
 
     def test_private_allocation_file(self):

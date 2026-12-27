@@ -227,7 +227,15 @@ class Portal:
                 self.remember(did,descriptor(json.loads(account)),pub,refund,restore=True)
 
     def preallocated(self, pub, purpose, amount):
+        coin, _ = self._allocation(pub, purpose, amount)
+        return coin
+
+    def _registration_source(self, pub):
+        return self._allocation(pub, 'registration', CREDENTIAL + FEE, discover=True)
+
+    def _allocation(self, pub, purpose, amount, *, discover=False):
         require(self.team_home and purpose in ('registration','order'), '团队预分配未启用')
+        require(not discover or (purpose=='registration' and amount==CREDENTIAL+FEE), '仅支持查找登记专款')
         path = self.team_home/'allocations.json'
         wallet = address(pub,'xctest2')
         data = {}
@@ -242,26 +250,66 @@ class Portal:
         except (OSError, ValueError):
             raise MarketError('预分配文件不可用，请核对测试配置') from None
         require(isinstance(data,dict) and all(isinstance(r,dict) for r in data.values()), '预分配格式错误')
-        rows = []
+        rows, reserved = [], set()
         for allocations in data.values():
+            if discover:
+                for kind in ('order','registration'):
+                    other = allocations.get(kind)
+                    if isinstance(other,dict) and isinstance(other.get('txid'),str):
+                        reserved.add(other['txid'].lower())
             if purpose not in allocations:
                 continue
             entry = allocations[purpose]
             require(isinstance(entry,dict) and type(entry.get('amount')) is int
                     and type(entry.get('vout')) is int, '预分配字段错误')
+            if discover and entry.get('address')==wallet:
+                require(entry['amount']==amount and entry.get('status')=='confirmed',
+                        '已有登记预分配尚未确认或金额不符，请核对原交易')
             if entry.get('address')==wallet and entry['amount']==amount and entry.get('status')=='confirmed':
                 binary(entry.get('txid'),32)
                 rows.append(entry)
+        if discover and not rows:
+            return self._find_registration(pub, reserved), False
         require(len(rows)==1, f'请先为日常地址 {wallet} 确认一笔 {amount/100_000_000:.8f} 测试币专用预分配。')
         row = rows[0]
         point = row['txid'],row['vout']
         tx = self.chain.tx(point[0])
         require(tx and tx.txid==point[0] and point[1]==0, '预分配未在当前链确认')
+        if purpose=='registration':
+            require((tx.inputs[0].txid,tx.inputs[0].vout)!=('00'*32,0xffffffff), '登记专款不能使用出块奖励')
         coin = Coin.at(tx,0)
         coin.require(p2pqh(pub),amount)
         require(self.chain.index.output_evidence(*point)['status']=='unspent'
                 and self.chain.client.get_output(*point)==coin.prevout, '专用预分配已使用或暂不可用，请核对原交易')
-        return coin
+        return coin, True
+
+    def _find_registration(self, pub, reserved):
+        # The ordinary transfer puts its recipient first. Never select change,
+        # a reward, an order allocation, a partial amount or a second input.
+        chain = self.chain
+        require(chain.index.complete and chain.index.tip==(chain.height,chain.tip), '登记索引尚未同步')
+        target = TxOutput(CREDENTIAL + FEE, p2pqh(pub))
+        found = None
+        for txid, raw in chain.db.execute('SELECT id,raw FROM rc_txs WHERE instr(raw,?)>0', (target.script,)):
+            tx = Transaction.parse(raw)
+            require(tx.txid==txid, '登记专款交易缓存不一致')
+            if not tx.outputs or tx.outputs[0]!=target:
+                continue
+            if (tx.inputs[0].txid,tx.inputs[0].vout)==('00'*32,0xffffffff):
+                continue
+            status = chain.index.output_evidence(txid,0)['status']
+            require(status in ('spent','unspent'), '登记专款状态待核实')
+            if status=='spent':
+                continue
+            require(txid not in reserved, '登记专款已被其他预分配占用，请核对原交易')
+            require(found is None, '存在多笔登记专款，请先核对，勿重复转账')
+            found = Coin.at(tx,0)
+        if found:
+            require(chain.client.get_output(found.txid,0,include_mempool=False)==target
+                    and chain.client.get_output(found.txid,0,include_mempool=True)==target,
+                    '登记专款已使用或暂不可用，请核对原交易')
+        require(chain.client.call('getbestblockhash')==chain.tip, '链尖已变化，请重新连接')
+        return found
 
     def snapshot(self, did):
         state = self.market.snapshot(self.guest if did==GUEST else did)
@@ -339,7 +387,9 @@ class Portal:
                 require(self.chain.index.check_identity(None,a,'register')['status']=='ok', '身份已变更，请重新连接')
                 if self.team_home:
                     require(not self.chain.status('register/'+sha256(a.identity_lock).hex()),'身份已提交，请等待确认')
-                    coin=self.preallocated(pub,'registration',CREDENTIAL+FEE)
+                    coin, item['configured'] = self._registration_source(pub)
+                    if coin is None:
+                        return dict(registrationRequired=True,address=address(pub,'xctest2'),amount=CREDENTIAL+FEE)
                 else:
                     coin=self.allocate(a,pub)
                 tx=Transaction((coin.input(),),(TxOutput(CREDENTIAL,a.identity_lock),TxOutput(0,a.registration.script)))
@@ -349,7 +399,7 @@ class Portal:
             require((self.lab or self.team_home) and self.chain.index.check_identity(None,a,'register')['status']=='ok','身份登记已变化')
             tx,coin=item['tx'],item['coin']
             if self.team_home:
-                require(coin==self.preallocated(pub,'registration',CREDENTIAL+FEE), '登记预分配已变化')
+                require((coin,item['configured'])==self._registration_source(pub), '登记专款已变化，请重新连接')
             _,sig=checked_tx(result,pub,tx,coin)
             signed=tx.with_script(0,CScript([sig,pub]))
             did=self.chain.submit('register/'+sha256(a.identity_lock).hex(),signed)

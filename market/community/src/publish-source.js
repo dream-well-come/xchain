@@ -1,4 +1,4 @@
-import { deliveries, deliveryOptions } from './community.js';
+import { deliveries, deliveryOptions, identityIssue } from './community.js';
 import { linkFile } from './delivery.js';
 import { fileProgress } from './file-progress.js';
 import { datasetFile } from './fingerprint.js';
@@ -48,24 +48,50 @@ export async function prepareSource(state, input, signal, meter) {
   } else {
     throw new Error('请选择本地文件或文件夹，或填写开放链接');
   }
+  return reviewSource(state, { asset: { fingerprint }, file, fromPicker: true }, signal, meter);
+}
+
+// A guest's asset list and purchase history are not the connected seller's.
+// Keep the exact input (including a packed folder or a one-time handoff).
+export async function reviewSource(state, draft, signal, meter) {
   signal?.throwIfAborted();
+  const issue = identityIssue(state);
+  if (issue) throw new Error(issue);
+  const { file, asset: { fingerprint } } = draft;
   const owned = state.assets.find(a => a.owner === state.did && a.fingerprint === fingerprint);
   if (!owned && !state.canSaveAsset) throw new Error('当前服务不支持保存新资产');
+  if (owned && draft.handoff && owned.level !== draft.asset.level)
+    throw new Error('原始或已整理的等级与已有资产不符，请核对原挂单');
   meter?.update('正在核对转售授权');
   const purchased = await purchasedFileLookup(state)(file, fingerprint, signal);
   signal?.throwIfAborted();
   const rights = rightsView(state, purchased || fingerprint);
-  return { asset: owned || { fingerprint }, file, fromPicker: true, existing: !!owned, ...rights };
+  const asset = draft.fromPicker ? owned || { fingerprint } : { ...draft.asset, owner: state.did };
+  return { ...draft, asset, checkedDid: state.did, existing: !!owned, ...rights };
 }
 
-export function mountSourcePicker(form, state, resetDraft) {
+export function applyReview(form, draft) {
+  form.draft = draft;
+  const level = form.querySelector('[data-source-level]');
+  if (level) {
+    if (draft.existing) level.value = draft.asset.level;
+    level.disabled = draft.existing;
+    const status = form.querySelector('.source-status');
+    status.textContent = status.dataset.caption + (draft.existing ? ' · 已关联同指纹资产' : '');
+  }
+  const rights = form.querySelector('[data-rights]');
+  rights.hidden = !draft.html;
+  rights.innerHTML = draft.html;
+  form.querySelector('footer .primary').disabled = draft.blocked;
+}
+
+export function mountSourcePicker(form, getState, resetDraft) {
   const find = selector => form.querySelector(selector);
   const local = find('[data-local-source]'), remote = find('[data-link-source]');
   const single = find('[data-source-file]'), folder = find('[data-source-folder]'), url = find('[data-source-url]');
   const info = find('[data-source-info]'), level = find('[data-source-level]'), status = find('.source-status');
   const submit = find('footer .primary'), rights = find('[data-rights]');
   const { fingerprint, delivery } = form.elements;
-  const demand = state.demands.find(d => d.id === form.dataset.demand);
   const modes = form.querySelectorAll('[data-source]');
   let task;
   function clear(link) {
@@ -75,7 +101,7 @@ export function mountSourcePicker(form, state, resetDraft) {
     info.hidden = rights.hidden = find('.assistant').hidden = find('[data-sampling]').hidden = true;
     rights.replaceChildren();
     fingerprint.value = '';
-    updateSample(fingerprint, state.did);
+    updateSample(fingerprint, getState().did);
     resetDraft();
     find('.source').value = '';
     find('.assistant').open = false;
@@ -84,6 +110,7 @@ export function mountSourcePicker(form, state, resetDraft) {
     const previous = delivery.value;
     const choices = link ? { link: deliveries.link } : deliveryOptions();
     delivery.innerHTML = options(choices);
+    const demand = getState().demands.find(d => d.id === form.dataset.demand);
     const accepted = demand?.deliveries.filter(v => Object.hasOwn(choices, v)) ?? [];
     delivery.value = accepted.length && !accepted.includes(previous) ? accepted[0] :
       Object.hasOwn(choices, previous) ? previous : Object.keys(choices)[0];
@@ -97,23 +124,18 @@ export function mountSourcePicker(form, state, resetDraft) {
     const current = () => !signal.aborted && form.isConnected && form.closest('dialog').open;
     const meter = fileProgress(({ text }) => { if (current()) status.textContent = text; });
     try {
-      const draft = await prepareSource(state, input, signal, meter);
+      const draft = await prepareSource(getState(), input, signal, meter);
       if (!current()) return;
-      form.draft = draft;
+      status.dataset.caption = link ? '已核对地址格式' : input.folder || input.files.length > 1
+        ? '已打包 ' + input.files.length + ' 个文件' : draft.file.name;
+      level.value = 'raw';
+      applyReview(form, draft);
       fingerprint.value = draft.asset.fingerprint;
       info.hidden = false;
-      level.value = draft.asset.level || 'raw';
-      level.disabled = draft.existing;
       find('[data-source-hash]').textContent = '数据指纹 · ' + fingerprint.value;
-      rights.hidden = !draft.html;
-      rights.innerHTML = draft.html;
-      const caption = link ? '已核对地址格式' : input.folder || input.files.length > 1
-        ? '已打包 ' + input.files.length + ' 个文件' : draft.file.name;
-      status.textContent = caption + (draft.existing ? ' · 已关联同指纹资产' : '');
       find('[data-sampling]').hidden = link;
       find('.assistant').hidden = link;
-      updateSample(fingerprint, state.did);
-      submit.disabled = draft.blocked;
+      updateSample(fingerprint, draft.checkedDid);
     } catch (error) {
       if (!current()) return;
       status.classList.add('source-error');

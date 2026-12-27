@@ -1,4 +1,4 @@
-# Web3AI 统一钱包 2.2.0
+# Web3AI 统一钱包 2.2.1
 
 这是 Web3AI 的项目版本，基于官方 2.1.0 构建。团队用户加载 **`wallet/dist-unified`**。只用普通收款、转账、领币时不需要启动社区。网页签名、合并余额由 [4178 团队市场](http://127.0.0.1:4178/) 提供。在首页选择「余额与转账」切换视图。两种模式使用同一套团队钱包，签名在插件中进行。
 
@@ -9,6 +9,16 @@
 
 
 Lite 使用 [xChain Wallet 2.1.0](https://github.com/cokechen1108-source/xchain-wallet/tree/bceb2660d9304720208a170a6c16805ee3bf13cd)。[upstream](upstream/) 保留上游原始源码和配套的团队 SDK。根目录下的 `wallet/src`、`wallet/backend.py` 和 `wallet/RECOVERY.md` 属于 V0.8 的旧接入方案。[统一版修改](merged/)在编译临时目录叠加，保留原始快照。
+
+## 首次领币和发布
+
+1. 在 [团队市场](http://127.0.0.1:4178/) 点击「连接并授权 DID」。核对插件中的来源后，签署不支付资金的登录证明。
+2. 未登记时，点「去钱包领币或登记」。也可从插件首页打开「领取测试币与登记 DID」。余额不足时，点「复制地址并领取测试币」，前往[团队领取页](https://faucet.xchain-team.workers.dev/)登录，粘贴并核对普通收款地址。只在官方领取页使用领币密码。已有余额可跳过领取。
+3. 选择「切换到本机社区继续」（如已在本机社区则无此步骤），点「检查并继续登记」。插件核对身份、到账情况和待确认交易。如果需要从普通余额准备登记款，核对金额和转账手续费，亲自确认。不要手工输入目的地址或重复付款。
+4. 准备交易确认后，在原市场页面点「确认后重新连接」，单独核对并签署 DID 登记。0.0015 测试币中 0.001 为身份凭证，0.0005 为登记手续费。登记确认后再次登录。社区没有人工分配名单的要求。
+5. 如果从「发布数据」进入，登录后原数据和草稿会保留。核对表单并再次确认发布，在插件中签署挂单。挂单不收取链上费用。不要在签名和确认期间刷新有未提交草稿的页面。
+
+[新钱包实测与账目](../DID-REGISTRATION.md)
 
 ## 本地安装
 
@@ -23,7 +33,7 @@ bash scripts/build-wallet.sh
 | 环境 | 选择目录 | 网页入口 | 钱包服务 | 扩展 ID |
 | --- | --- | --- | --- | --- |
 | 本机隔离链 | `wallet/dist` | `http://127.0.0.1:4179` | `127.0.0.1:24971` | `pcnmfgknapokdcdgdciikipbpceecjhh` |
-| 统一团队版 2.2.0 | `wallet/dist-unified` | `http://127.0.0.1:4178` | 官方 HTTPS 与 4178 市场内置接口 | `bpapooifejpapdoniekijamckafeijom` |
+| 统一团队版 2.2.1 | `wallet/dist-unified` | `http://127.0.0.1:4178` | 官方 HTTPS 与 4178 市场内置接口 | `bpapooifejpapdoniekijamckafeijom` |
 | 历史团队跟随版 2.1.0 | `wallet/dist-team` | `http://127.0.0.1:4178` | `127.0.0.1:24972` | `bpapooifejpapdoniekijamckafeijom` |
 
 Lite 在 4179 提供隔离链社区，在 4178 提供[团队链社区](../scripts/team/LITE.md)。编译团队版不会自动启动 4178 的服务。统一版只授权 4178，历史 2.1 版按上游清单允许两个本机来源。构建脚本将 [公钥](extension-keys.json) 加入清单以固定各自的扩展 ID。公钥不包含钱包资料。ZIP、SHA-256 校验文件和解压后的目录均由本地构建生成，社区使用 [wallet-release.js](../market/community/src/wallet-release.js) 中的 `walletBuilds` 选择对应版本。直接运行上游的默认 `npm run build` 会指向历史端口 24961，无法代替本项目构建。

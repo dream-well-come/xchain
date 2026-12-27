@@ -4,7 +4,7 @@ import { fixtures } from '../demo/fixtures.js';
 import { dialog } from '../src/dialogs.js';
 import { datasetMembers } from '../src/dataset-members.js';
 import { fingerprintOf, MAX_FILE_BYTES } from '../src/fingerprint.js';
-import { prepareSource } from '../src/publish-source.js';
+import { applyReview, prepareSource, reviewSource } from '../src/publish-source.js';
 
 const fresh = () => ({ did:'S', assets:[], trades:[], canSaveAsset:true });
 const local = (...files) => ({ kind:'local', files });
@@ -107,4 +107,68 @@ test('取消已过期的来源后无法获得可提交的草稿', async () => {
   for (const input of [local(file()), folder('secret/file.csv'), link('https://example.org/data')]) {
     await assert.rejects(prepareSource(fresh(), input, signal), { name:'AbortError' });
   }
+});
+
+const guest = { ...fresh(), did:'visitor', chain:{ guest:true, identityStatus:'active' } };
+
+test('访客登录后关联当前卖家的同指纹资产，保留原件、整包、地址和表单', async t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('本地复核不能发起网络请求'));
+  for (const input of [local(file()), folder('root/file.csv'), link('https://example.org/data')]) {
+    const draft = await prepareSource(guest, input);
+    const state = fresh();
+    const owned = { owner:state.did, fingerprint:draft.asset.fingerprint, level:'processed' };
+    state.assets.push({ ...owned, owner:'someone' }, owned);
+    const checked = await reviewSource(state, draft);
+    assert.equal(draft.checkedDid, 'visitor');
+    assert.equal(checked.checkedDid, state.did);
+    assert.equal(checked.file, draft.file);
+    assert.equal(checked.asset, owned);
+    assert.ok(checked.existing && !checked.blocked);
+    const fields = { '[data-source-level]':{ value:'raw' }, '.source-status':{ dataset:{ caption:'原件' } },
+      '[data-rights]':{}, 'footer .primary':{ disabled:true } };
+    const form = { title:'原草稿', publicPreview:{ sample:'预览' }, querySelector:key => fields[key] };
+    applyReview(form, checked);
+    assert.equal(form.title,'原草稿');
+    assert.equal(form.publicPreview.sample,'预览');
+    assert.equal(form.draft, checked);
+    assert.deepEqual(fields['[data-source-level]'],{ value:'processed', disabled:true });
+    assert.equal(fields['footer .primary'].disabled,false);
+    assert.match(fields['.source-status'].textContent,/已关联/);
+  }
+});
+
+test('访客草稿必须按真实买家的历史核对转售授权，包含同原件的其他指纹', async () => {
+  for (const input of [local(file()), link('https://example.org/data')]) {
+    const draft = await prepareSource(guest, input);
+    assert.equal(draft.blocked, false);
+    const state = fresh();
+    const fingerprint = input.kind === 'link' ? draft.asset.fingerprint : await fingerprintOf(draft.file,'stream-v1');
+    state.trades.push({ id:'T', amount:'10', seller:'B', buyer:state.did, fingerprint,
+      delivery:input.kind === 'link' ? 'link' : 'key', license:'use', status:'confirmed',
+      txId:'tx', height:1, index:0, delivered:true });
+    const checked = await reviewSource(state,draft);
+    const fields = { '[data-rights]':{}, 'footer .primary':{} };
+    applyReview({ querySelector:key => fields[key] },checked);
+    assert.equal(checked.blocked,true);
+    assert.equal(fields['footer .primary'].disabled,true);
+    assert.match(fields['[data-rights]'].innerHTML,/未获转售许可/);
+    state.trades[0].license = 'resell';
+    assert.equal((await reviewSource(state,draft)).blocked,false);
+  }
+});
+
+test('MindPack 登录后保留一次性交接并更新本人身份，身份受限或资产等级冲突时阻断', async () => {
+  const bundle = await prepareSource(guest, folder('root/file.csv'));
+  const draft = { file:bundle.file, asset:{ ...bundle.asset, owner:'visitor', level:'processed' },
+    terms:{ price:'100000' }, handoff:{ finish:() => assert.fail('未确认不能自动发布') } };
+  const state = fresh();
+  const checked = await reviewSource(state,draft);
+  assert.equal(checked.file,draft.file);
+  assert.equal(checked.handoff,draft.handoff);
+  assert.equal(checked.asset.owner,state.did);
+  assert.equal(checked.terms,draft.terms);
+  assert.equal(draft.asset.owner,'visitor');
+  await assert.rejects(reviewSource({ ...state, chain:{ identityStatus:'pending' } },draft),/身份/);
+  state.assets.push({ ...draft.asset, owner:state.did, level:'raw' });
+  await assert.rejects(reviewSource(state,draft),/等级/);
 });

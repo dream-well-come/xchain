@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { TeamError, reply } from './team-auth.mjs';
+import { addressType } from '../src/wallet-team.js';
 
 const visitor = 'visitor';
 function deny(message, code = 403) { throw new TeamError(message, code); }
@@ -70,7 +71,12 @@ export function pluginAuth(call, port, mode = 'isolated') {
           sessions.delete(token(h));
         } else if (action !== 'connect' || requireDid(h) !== visitor) deny('请先断开当前连接');
         const result = await call({ op:'plugin', action, data });
-        if (Object.hasOwn(result,'pending')) {
+        if (Object.hasOwn(result,'registrationRequired')) {
+          if (mode !== 'team' || action !== 'authorize' || result.registrationRequired !== true ||
+              result.amount !== 150000 || addressType(result.address) !== 'P2PQH' ||
+              Object.keys(result).length !== 3) deny('登记准备信息不符，请重新连接');
+          rotate(req,res,null,0);
+        } else if (Object.hasOwn(result,'pending')) {
           if (mode !== 'team' || action !== 'authorize' || result.pending !== true ||
               typeof result.txId !== 'string' || !/^[a-f0-9]{64}$/.test(result.txId) ||
               Object.keys(result).length !== 2) deny('登记回执不符，请核对原交易');
