@@ -16,7 +16,7 @@
 - [原钱包源码提交](https://github.com/cokechen1108-source/xchain-wallet/tree/b6cb7eca099f75104327e9bdad5901a28a8d9ce6) · [上游说明](wallet/upstream/README.md)
 - [钱包 v1.2.0](https://github.com/cokechen1108-source/xchain-wallet-releases/releases/tag/v1.2.0) · [未修改的发行附件](wallet/vendor/xChain-Chrome-Team.zip) · [中文说明](wallet/vendor/INSTALL-zh-CN.md)
 
-本分支的 [钱包 2.1.0 源码](https://github.com/cokechen1108-source/xchain-wallet/tree/bceb2660d9304720208a170a6c16805ee3bf13cd) 保存于 wallet/upstream。[构建脚本](scripts/build-wallet.mjs) 只使用校验通过的上游扩展文件与固定环境标识，保留第三方声明。旧 1.2.0 附件和适配代码仅用于历史对照。
+本分支的 [钱包 2.1.0 源码](https://github.com/cokechen1108-source/xchain-wallet/tree/bceb2660d9304720208a170a6c16805ee3bf13cd) 保存于 wallet/upstream。[构建脚本](scripts/build-wallet.mjs) 先校验上游文件并生成两个 2.1.0 包，再在临时构建目录应用 [Web3AI 统一版修改](wallet/merged/)，生成项目版 2.2.0，保留第三方声明。社区和团队钱包通过[市场接口](market/community/rc2/wallet-bridge.mjs)和[本机钱包进程](scripts/team/lite_bridge.py)对接。详见[统一版验收记录](WALLET-UNIFIED.md)。旧 1.2.0 附件和适配代码仅用于历史对照。
 
 钱包 SDK wheel 的 SHA-256 为 `9a914cea11ce60469f3587c975258839d93d78cf2118d6abd96aba68d61113c7`。[校验脚本](scripts/check-wallet-sdk.py) 核对源码、wheel 与安装后的模块。简化版隔离市场和钱包后端使用这套 SDK，公开 RC2 SDK 保留独立解释器与回归用例。详见 [源码说明](00-SOURCE.md) 和 [验证记录](LITE-TESTS.md)。
 

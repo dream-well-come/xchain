@@ -1,6 +1,14 @@
-# Lite 的独立 xChain 钱包
+# Web3AI 统一钱包 2.2.0
 
-Lite 使用 [xChain Wallet 2.1.0](https://github.com/cokechen1108-source/xchain-wallet/tree/bceb2660d9304720208a170a6c16805ee3bf13cd)。[upstream](upstream/) 保留上游原始源码和配套的团队 SDK。根目录下的 `wallet/src`、`wallet/backend.py` 和 `wallet/RECOVERY.md` 属于 V0.8 的旧接入方案。Lite 的扩展构建只读取新版本源码。
+这是 Web3AI 的项目版本，基于官方 2.1.0 构建。团队用户加载 **`wallet/dist-unified`**。只用普通收款、转账、领币时不需要启动社区。网页签名、合并余额由 [4178 团队市场](http://127.0.0.1:4178/) 提供。在首页选择「余额与转账」切换视图。两种模式使用同一套团队钱包，签名在插件中进行。
+
+- **官方远程** 只查普通收款地址，不把协议地址、日常公钥哈希或网页签名请求转发给官方 HTTPS 服务。领币会尝试复制普通收款地址并打开官方领取页，需使用团队领取凭据。在领取页不要输入钱包密码。
+- **本机社区** 通过 4178 下的专用接口合并普通可用余额和已确认的协议收入。无需另起 24972 钱包后端。只有本机 4178 顶层网页可申请 DID 授权，无论当前余额视图为何，网页授权和签名校验都在社区模式下进行。两种模式均核对团队链历史标记。服务断开时不静默切换或重播资金操作。
+- **升级与恢复** 先加密备份，并保留原浏览器资料、插件目录和未完成订单。旧 Web3AI 2.1 跟随版与 2.2 使用相同 ID，不要在同一份 Chrome 资料里重复安装。建议先在新的独立 Chrome 资料中验证备份，已有未完成订单时继续保留原资料。旧版同资料升级应保持原加载目录并在扩展卡片重新加载。升级后社区需要重新授权。
+- **官方 Team 独立版** 在原插件中导出通用加密备份，使用空白测试资料恢复到统一版。核验原密码与完整备份后重新绑定本机团队环境，不改变原收款地址、协议身份和退款权限。恢复后重新备份。社区订单库、未确认交易记录和加密交付文件不随钱包备份迁移。隔离环境备份不可混用。
+
+
+Lite 使用 [xChain Wallet 2.1.0](https://github.com/cokechen1108-source/xchain-wallet/tree/bceb2660d9304720208a170a6c16805ee3bf13cd)。[upstream](upstream/) 保留上游原始源码和配套的团队 SDK。根目录下的 `wallet/src`、`wallet/backend.py` 和 `wallet/RECOVERY.md` 属于 V0.8 的旧接入方案。[统一版修改](merged/)在编译临时目录叠加，保留原始快照。
 
 ## 本地安装
 
@@ -10,20 +18,21 @@ Lite 使用 [xChain Wallet 2.1.0](https://github.com/cokechen1108-source/xchain-
 bash scripts/build-wallet.sh
 ```
 
-此命令校验 [上游文件清单](upstream.sha256) 和钱包专用 SDK，安装锁定的 npm 依赖并编译两个独立的 Chrome 扩展。在新的 Chrome 用户资料中打开 `chrome://extensions`，开启开发者模式，选择“加载已解压的扩展程序”。每份资料只安装一个环境的扩展。
+此命令校验 [上游文件清单](upstream.sha256) 和钱包专用 SDK，安装锁定的 npm 依赖并编译三个 Chrome 扩展包。在新的 Chrome 用户资料中打开 `chrome://extensions`，开启开发者模式，选择“加载已解压的扩展程序”。每份资料只安装一个环境的扩展。
 
 | 环境 | 选择目录 | 网页入口 | 钱包服务 | 扩展 ID |
 | --- | --- | --- | --- | --- |
 | 本机隔离链 | `wallet/dist` | `http://127.0.0.1:4179` | `127.0.0.1:24971` | `pcnmfgknapokdcdgdciikipbpceecjhh` |
-| 团队跟随节点 | `wallet/dist-team` | `http://127.0.0.1:4178` | `127.0.0.1:24972` | `bpapooifejpapdoniekijamckafeijom` |
+| 统一团队版 2.2.0 | `wallet/dist-unified` | `http://127.0.0.1:4178` | 官方 HTTPS 与 4178 市场内置接口 | `bpapooifejpapdoniekijamckafeijom` |
+| 历史团队跟随版 2.1.0 | `wallet/dist-team` | `http://127.0.0.1:4178` | `127.0.0.1:24972` | `bpapooifejpapdoniekijamckafeijom` |
 
-Lite 在 4179 提供隔离链社区，在 4178 提供[团队链社区](../scripts/team/LITE.md)。编译团队版不会自动启动 4178 的服务。两个扩展的上游清单均允许上述两个网页来源，各来源需要独立授权。构建脚本将 [公钥](extension-keys.json) 加入清单以固定各自的扩展 ID。公钥不包含钱包资料。ZIP、SHA-256 校验文件和解压后的目录均由本地构建生成，社区使用 [wallet-release.js](../market/community/src/wallet-release.js) 中的 `walletBuilds` 选择对应版本。直接运行上游的默认 `npm run build` 会指向历史端口 24961，无法代替本项目构建。
+Lite 在 4179 提供隔离链社区，在 4178 提供[团队链社区](../scripts/team/LITE.md)。编译团队版不会自动启动 4178 的服务。统一版只授权 4178，历史 2.1 版按上游清单允许两个本机来源。构建脚本将 [公钥](extension-keys.json) 加入清单以固定各自的扩展 ID。公钥不包含钱包资料。ZIP、SHA-256 校验文件和解压后的目录均由本地构建生成，社区使用 [wallet-release.js](../market/community/src/wallet-release.js) 中的 `walletBuilds` 选择对应版本。直接运行上游的默认 `npm run build` 会指向历史端口 24961，无法代替本项目构建。
 
 ## 连接与交易
 
 首次连接可以在扩展中创建通用钱包，妥善保存加密备份。钱包密码只在扩展中输入。登录签名用于证明 DID 归属，身份登记、挂单、订单、备款和条件锁款均需单独确认。普通收款和转账从扩展首页操作。1 测试币等于 100,000,000 最小单位。备款费、锁款费和结算费各为 0.0005 测试币，普通转账按字节计费。若已备款但尚未锁款，先在原订单核对交易状态。
 
-社区显示“协议余额”，对应 DID 的协议账户。钱包首页的“可用余额”还包含普通收款地址上的可支配测试币，并将待确认、已备款和已锁定的金额单独显示。这两个数字可能不同。
+社区显示“协议余额”，对应 DID 的协议账户。插件切到本机社区后的“可用余额”还包含普通收款地址上的可支配测试币，并将待确认、已备款和已锁定的金额单独显示。这两个数字可能不同。
 
 上游仅在隔离链开放新订单的余额支付（`fundOrder`）。团队链新订单采用专门预分配的输入，走 `signFunding`，待确认后在原订单走 `signLock`。团队版需要本机跟随节点、配套服务及团队检查点。两个环境的资料、索引和测试币应分开管理。详见 [网页钱包协议](upstream/extension/PROTOCOL.md)、[本机服务配置](upstream/backend/README.md) 和 [备份及升级](upstream/docs/安装与升级.md)。
 

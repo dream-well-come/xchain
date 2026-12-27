@@ -1,0 +1,579 @@
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -1,3 +1,4 @@
++import { endpoint, headers, remote, type Route } from './routes'
+ import type { Coin } from './core'
+
+ import { validNetwork } from './network'
+@@ -32,6 +33,7 @@
+   history: Entry[]
+ }
+ export type DraftRecord = {
++  route?: Route
+   sealed: { iv: string; ciphertext: string }
+   to: string
+   txid: string
+@@ -42,15 +44,17 @@
+ const hex = (s: string) => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s)
+ const units = (n: number) => Number.isSafeInteger(n) && n >= 0
+ export class Rejected extends Error {}
+-async function request<T>(path: string, raw?: string): Promise<T> {
++async function request<T>(route: Route, path: string, raw?: string): Promise<T> {
++  if (route === 'remote' && !/^(wallet\/xctesttwo%3A[a-z0-9]{61}|tx\/[0-9a-f]{64}|preflight|broadcast)$/.test(path))
++    throw Error('此请求只能在社区服务中处理')
+   const reading = raw === undefined
+   const send = () =>
+-    fetch(__API__ + '/v1/' + path, {
++    fetch(endpoint(route) + '/v1/' + path, {
+       method: reading ? 'GET' : 'POST',
+       credentials: 'omit',
+       redirect: 'error',
+       cache: 'no-store',
+-      headers: reading ? undefined : { 'Content-Type': 'application/json' },
++      headers: headers(route, !reading),
+       body: reading ? undefined : JSON.stringify({ raw }),
+       signal: AbortSignal.timeout(15000),
+     })
+@@ -63,7 +67,7 @@
+       r = await send()
+     }
+   } catch {
+-    throw Error(__LAB__ ? '无法连接，请确认本地测试服务已启动' : '无法连接钱包服务，请检查网络')
++    throw Error(route === 'community' ? '无法连接社区，请确认 4178 团队市场已启动' : '无法连接钱包服务，请检查网络')
+   }
+   if (r.status === 401 || r.status === 403) throw new Rejected('钱包服务暂时拒绝连接，请联系管理员')
+   const data = await r.json().catch(() => null)
+@@ -78,12 +82,12 @@
+   if (!data) throw Error('服务响应不完整')
+   return data
+ }
+-export async function balance(address: string, combined?: { account: string; daily: string }) {
+-  if (combined && !__API__.startsWith('http://127.0.0.1:'))
++export async function balance(route: Route, address: string, combined?: { account: string; daily: string }) {
++  if (combined && route !== 'community')
+     throw Error('合并余额只支持本机钱包服务')
+   const query = combined ? '?' + new URLSearchParams(combined) : ''
+-  const s = await request<Snapshot>('wallet/' + encodeURIComponent(address) + query)
+-  if (s.address !== address || !validNetwork(s, __API__))
++  const s = await request<Snapshot>(route, 'wallet/' + encodeURIComponent(address) + query)
++  if (s.address !== address || !validNetwork(s, route === 'remote' ? remote : __API__))
+     throw Error('网络或区块校验失败，已暂停转账')
+   if (
+     ![s.available, s.pending, s.immature, s.feePerKb, s.dust].every(units) ||
+@@ -112,10 +116,11 @@
+   return s
+ }
+ export async function transmit(
++  route: Route,
+   method: 'preflight' | 'broadcast',
+   tx: { txid: string; raw: string },
+ ) {
+-  const v = await request<{ txid: string }>(method, tx.raw)
++  const v = await request<{ txid: string }>(route, method, tx.raw)
+   if (v.txid !== tx.txid) throw Error('交易编号不一致，请先核查原交易')
+ }
+ export const journal = async (): Promise<DraftRecord | undefined> =>
+@@ -143,10 +148,12 @@
+   return s.history.some(blocksSpending) || (!!j && !resolvedJournal(s, j))
+ }
+
+-export async function reconcile(s: Snapshot) {
++export async function reconcile(s: Snapshot, route: Route) {
+   const j = await journal()
+   const outgoing = s.history.some(blocksSpending)
+   if (!j) return outgoing
++  if ((j.route ?? 'community') !== route)
++    throw Error('上一笔转账尚未核清，请切回原服务查看记录')
+   if (resolvedJournal(s, j)) {
+     return navigator.locks.request('xchain-payment', async () => {
+       const current = await journal()
+@@ -159,7 +166,7 @@
+   if (!e) {
+     let state: Entry['state'] = 'unknown'
+     try {
+-      const result = await request<Entry>('tx/' + j.txid)
++      const result = await request<Entry>(route, 'tx/' + j.txid)
+       if (result.txid === j.txid && ['pending', 'detached'].includes(result.state))
+         state = result.state
+     } catch {
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -41,6 +41,7 @@
+   unlockOrdinary,
+   unlockProtocol,
+   readBackup,
++  restoreTeam,
+   saveBundle,
+   type Bundle,
+   type Inventory,
+@@ -56,7 +57,9 @@
+   type Portfolio,
+ } from './portfolio'
+
++import { endpoint, market, preferredRoute, remote, type Route } from './routes'
+ import './app.css'
++import './merged.css'
+
+ type Page =
+   | 'load'
+@@ -259,6 +262,7 @@
+   )
+ }
+ function App() {
++  const [route, setRoute] = useState<Route>('community')
+   const [page, show] = useState<Page>('load'),
+     [source, store] = useState<Inventory>({}),
+     [fileBackup, setFileBackup] = useState<Bundle | Vault>(),
+@@ -300,7 +304,7 @@
+   const account = bundle?.protocol.keys.account
+   const [releaseId, selectRelease] = useState('')
+   const dailyRequired = !!(draft && account && hasAccountInput(draft, address, account))
+-  const readFunds = () => walletBalance(address, account!)
++  const readFunds = () => walletBalance(address, account!, undefined, route)
+   const locked = () => !current.current
+   const guard = (id: number) => {
+     if (id !== generation.current) throw Error('钱包已锁定')
+@@ -383,7 +387,8 @@
+     // Discard only the obsolete encrypted credential without reading its contents.
+     void chrome.storage.local.remove('access').catch(() => {})
+     inventory()
+-      .then((found) => {
++      .then(async (found) => {
++        setRoute(await preferredRoute(!!(found.bundle || found.ordinary || found.protocol)))
+         store(found)
+         go(found.bundle ? 'unlock' : found.ordinary || found.protocol ? 'migrate' : 'start')
+       })
+@@ -470,6 +475,12 @@
+           throw Error('钱包已锁定')
+         }
+       }
++      if (save && !source.bundle) {
++        const mode = page === 'recover' && fileBackup?.format === 'xchain-unified-v2'
++          && fileBackup.protocol.api !== remote ? 'community' : route
++        await chrome.storage.local.set({ teamRoute: mode })
++        guard(id)
++      }
+       activity.current = Date.now()
+       current.current?.fill(0)
+       current.current = seed
+@@ -493,7 +504,9 @@
+       } else if (page === 'unlock') {
+         await enter(bundle!, pass, id, false)
+       } else if (page === 'recover' && fileBackup?.format === 'xchain-unified-v2') {
+-        await enter(fileBackup, pass, id, true)
++        const restored = await restoreTeam(fileBackup, pass)
++        if (fileBackup.protocol.api !== remote) setRoute('community')
++        await enter(restored, pass, id, true)
+         notify('已恢复普通收款地址与协议身份。网页需要重新授权，链上记录将在联网后同步。')
+       } else if (page === 'migrate' || page === 'recover') {
+         if (page === 'recover' && !selectedLegacy) throw Error('请先选择加密备份')
+@@ -524,7 +537,7 @@
+         const amountUnits = toUnits(amount)
+         const fresh = await readFunds()
+         guard(id)
+-        if (await reconcile(fresh)) throw Error('上一笔转账仍在核对中，请稍后查看记录')
++        if (await reconcile(fresh, route)) throw Error('上一笔转账仍在核对中，请稍后查看记录')
+         guard(id)
+         update(fresh)
+         const q = transferQuote(fresh, account!, target.trim(), amountUnits)
+@@ -542,7 +555,7 @@
+     try {
+       const fresh = await readFunds()
+       if (n !== revision.current) return
+-      const waiting = await reconcile(fresh)
++      const waiting = await reconcile(fresh, route)
+       const record = waiting ? await journal() : undefined
+       if (n !== revision.current) return
+       mark(record?.txid || '')
+@@ -575,11 +588,31 @@
+       revision.current++
+       sync(false)
+     }
+-  }, [page, address])
++  }, [page, address, route])
++  async function changeRoute(next: Route) {
++    if (page !== 'home' || next === route || (next !== 'community' && next !== 'remote')) return
++    await run(async (id) => {
++      await navigator.locks.request('xchain-payment', async () => {
++        const pending = await journal()
++        guard(id)
++        if (pending && (pending.route ?? 'community') !== next)
++          throw Error('转账结果待核对，请先在原服务确认交易状态')
++        await chrome.storage.local.set({ teamRoute: next })
++        guard(id)
++        revision.current++
++        update(undefined)
++        setDraft(undefined)
++        setIssue('')
++        block(false)
++        mark('')
++        setRoute(next)
++      })
++    })
++  }
+   async function release(txid: string) {
+     await run(async (id) => {
+       const fresh = await readFunds()
+-      if (await reconcile(fresh)) throw Error('上一笔交易尚未核清')
++      if (await reconcile(fresh, route)) throw Error('上一笔交易尚未核清')
+       guard(id)
+       const q = transferQuote(fresh, account!, address, 0, txid)
+       update(fresh)
+@@ -614,11 +647,12 @@
+             daily?.fill(0)
+             password = ''
+           }
+-          await transmit('preflight', tx)
++          await transmit(route, 'preflight', tx)
+           guard(id)
+           const sending = await pack(
+             current.current!,
+             {
++              route,
+               txid: tx.txid,
+               to: draft.to,
+               amount: draft.amount,
+@@ -635,7 +669,7 @@
+           }
+           let ok = false
+           try {
+-            await transmit('broadcast', tx)
++            await transmit(route, 'broadcast', tx)
+             ok = true
+           } catch (e) {
+             if (e instanceof Rejected) {
+@@ -660,18 +694,18 @@
+     await run(async (id) =>
+       navigator.locks.request('xchain-payment', async () => {
+         const record = await journal()
+-        if (!record || record.txid !== selected) throw Error('交易记录已更新，请刷新')
++        if (!record || record.txid !== selected || (record.route ?? 'community') !== route) throw Error('交易记录已更新，请刷新')
+         const s = await readFunds()
+         guard(id)
+         if (s.history.some((e) => e.txid === selected && e.state !== 'unknown'))
+           throw Error('已查到这笔交易，不需要重新提交')
+         const tx = await unpack(current.current!, record)
+         guard(id)
+-        await transmit('preflight', tx)
++        await transmit(route, 'preflight', tx)
+         guard(id)
+         let ok = false
+         try {
+-          await transmit('broadcast', tx)
++          await transmit(route, 'broadcast', tx)
+           ok = true
+         } catch {
+           /* keep the exact signed bytes */
+@@ -879,7 +913,7 @@
+       case 'create':
+         return (
+           <form onSubmit={submit}>
+-            <p>收发、网页授权与加密备份共用一个钱包密码。普通收款和协议身份使用独立钥匙。</p>
++            <p>普通收款和协议身份使用独立钥匙。新钱包默认通过官方服务查询普通收款地址，可在首页切换到社区合并余额。</p>
+             <NewPassword />
+             <SafetyPeriod />
+             <Notice warning>请妥善保管钱包密码。账户找回无法重置钱包密码。</Notice>
+@@ -898,7 +932,7 @@
+       case 'recover':
+         return (
+           <form className="upgrade" onSubmit={submit}>
+-            <p>选择通用钱包或旧版普通钱包的加密备份。文件只在本机读取。</p>
++            <p>可恢复官方 Team、本机跟随版及统一版备份，保留原收款地址和身份。仅在本机验签，不导入旧网站授权。</p>
+             {backupField}
+             {fileBackup?.format === 'xchain-unified-v2' && (
+               <>
+@@ -906,7 +940,9 @@
+                 <Addresses ordinary={fileBackup.ordinary} protocol={fileBackup.protocol} />
+                 <Password label="钱包密码" name="pass" hint="输入备份时使用的钱包密码" />
+                 <Notice>
+-                  恢复原普通收款地址、协议身份和本机订单钥匙。网页需要重新授权。独立领取方仍自行保管私钥。
++                  {fileBackup.protocol.api === remote
++                    ? '官方 Team 备份。恢复后默认通过官方服务查询普通余额，请重新备份并授权社区。'
++                    : '恢复后默认通过本机社区汇总余额，请重新授权网页。'} 原订单数据仍在原浏览器。
+                 </Notice>
+                 <button className="btn" disabled={busy || reading}>
+                   {busy ? '正在核验备份…' : '恢复钱包'}
+@@ -957,22 +993,16 @@
+             <div className="panel">
+               <Server />
+               <b>
+-                {__FOLLOWER__
+-                  ? '团队测试链 · 本机跟随节点'
+-                  : __LAB__
+-                    ? '本地隔离节点'
+-                    : '团队钱包接口'}
++                {route === 'remote' ? '官方团队服务 · 普通收款' : '社区服务 · 合并余额'}
+               </b>
+-              <code>{__API__}</code>
++              <code>{endpoint(route)}</code>
+               <Field label="同步状态">
+                 {online ? '已同步 · ' + snap?.height : syncing ? '正在同步…' : '待刷新'}
+               </Field>
+             </div>
+             <Notice>
+               解锁后自动同步，无需配置。钱包密码只在本机使用。
+-              {__LAB__ || __FOLLOWER__
+-                ? '请保持本地测试服务运行。'
+-                : '领取测试币时，请在领取页使用独立密码。'}
++              网页身份与签名只通过本机 4178 社区核对。服务不可用时不会自动换线或重新付款。
+             </Notice>
+             {issue && <Notice warning>{issue}</Notice>}
+             <button className="btn" disabled={syncing} onClick={refresh}>
+@@ -1003,9 +1033,17 @@
+                 <RefreshCw />
+               </button>
+             </div>
++            <div className="service-pick">
++              <label htmlFor="wallet-route">余额与转账</label>
++              <select id="wallet-route" value={route} disabled={busy}
++                onChange={(e) => void changeRoute(e.target.value as Route)}>
++                <option value="remote">官方远程 · 普通收款</option>
++                <option value="community">本机社区 · 合并余额</option>
++              </select>
++            </div>
+             <section className="balance">
+               <div className="cap">
+-                {combinedEnabled() ? '可用余额' : '普通收款可用余额'}{' '}
++                {combinedEnabled(route) ? '可用余额' : '普通收款可用余额'}{' '}
+                 <button className="icon" aria-label="隐藏或显示余额" onClick={() => mask(!masked)}>
+                   {masked ? <EyeOff /> : <Eye />}
+                 </button>
+@@ -1024,7 +1062,7 @@
+                 ).map(([k, v]) => (
+                   <span key={k}>
+                     {k}
+-                    <b>{masked ? '••••' : !snap ? '—' : money(v!)}</b>
++                    <b>{masked ? '••••' : !snap || (route === 'remote' && k !== '待确认') ? '—' : money(v!)}</b>
+                   </span>
+                 ))}
+               </div>
+@@ -1043,6 +1081,9 @@
+                 收款
+               </button>
+             </nav>
++            <button className="market-entry" onClick={() => link(market + '/')}>
++              <span>数据市场</span><small>DID 授权与交易</small><ExternalLink />
++            </button>
+             <button
+               className="menu identity"
+               aria-label="网页授权"
+@@ -1066,9 +1107,9 @@
+             <details className="funds">
+               <summary>资产明细</summary>
+               <small>
+-                {combinedEnabled()
++                {combinedEnabled(route)
+                   ? '可用余额包含普通收款和已确认的应用收入。备款、锁款、待确认和未成熟资金暂不可用。'
+-                  : '当前仅查询普通收款地址。合并余额请使用本机钱包服务。'}
++                  : '仅向官方服务查询普通收款地址。切换到本机社区可查看协议账户收入、备款和锁款。'}
+               </small>
+               {snap && !masked && (
+                 <>
+@@ -1103,7 +1144,8 @@
+                 </span>
+                 <ChevronRight />
+               </button>
+-            ) : !__FAUCET__ ? null : (
++            ) : null}
++            {!!__FAUCET__ && (
+               <>
+                 <button className="message good" onClick={openFaucet}>
+                   <ArrowDownToLine />
+@@ -1394,7 +1436,7 @@
+         ) : (
+           <span className="badge">
+             <i />
+-            {__FOLLOWER__ ? '团队跟随节点' : __LAB__ ? '本地测试' : '团队测试'}
++            {route === 'remote' ? '团队链 · 远程' : '团队链 · 社区'}
+           </span>
+         )}
+         <div className="tools">
+--- a/src/portfolio.ts
++++ b/src/portfolio.ts
+@@ -1,6 +1,6 @@
+ // Use an atomic server view, then independently check every spendable outpoint.
+ import { applyFundingHolds } from './fundingJournal'
+-import { isolatedApi, followerApi } from './network'
++import type { Route } from './routes'
+ import { balance, type Snapshot } from './api'
+ import { address, isHex, type Account } from './protocol/check'
+ import type { Coin, Quote } from './core'
+@@ -13,15 +13,17 @@
+   locked: number
+ }
+ const valid = (n: number) => Number.isSafeInteger(n) && n >= 0 && n <= 21000000e8
+-export const combinedEnabled = () => __API__ === isolatedApi || __API__ === followerApi
++// The protocol popup always uses the authenticated community view.
++export const combinedEnabled = (route: Route = 'community') => route === 'community'
+ export async function walletBalance(
+   from: string,
+   account: Account,
+   retryId?: string,
++  route: Route = 'community',
+ ): Promise<Portfolio> {
+   const descriptor = { account: address(account), daily: account.keys[0] }
+-  const combined = combinedEnabled()
+-  const raw = await balance(from, combined ? descriptor : undefined)
++  const combined = combinedEnabled(route)
++  const raw = await balance(route, from, combined ? descriptor : undefined)
+   const view = (
+     combined ? raw : { ...raw, account: descriptor.account, reserved: [], locked: 0 }
+   ) as Portfolio
+--- a/src/protocol/check.ts
++++ b/src/protocol/check.ts
+@@ -9,7 +9,7 @@
+ import { encodeDigest } from '../core'
+ import { ACCOUNT_PROGRAM } from './rc2'
+
+-export const origins = ['http://127.0.0.1:4178', 'http://127.0.0.1:4179']
++export const origins = ['http://127.0.0.1:4178']
+ export const actions = [
+   'connect',
+   'signMessage',
+--- a/src/protocol/popup.ts
++++ b/src/protocol/popup.ts
+@@ -440,7 +440,7 @@
+ }
+ text(
+   'mode',
+-  (__FOLLOWER__ ? '团队测试链 · 本机跟随节点' : __LAB__ ? '本机隔离链' : '团队测试网') +
++  (__FOLLOWER__ ? '团队测试链 · 社区服务' : __LAB__ ? '本机隔离链' : '团队测试网') +
+     ' · xctest2',
+ )
+ void (token ? popup() : manage()).catch(stop)
+--- a/src/protocol/state.ts
++++ b/src/protocol/state.ts
+@@ -14,6 +14,7 @@
+ } from './check'
+ import { inventory } from '../unified'
+ import type { Vault } from '../vault'
++import { bridge, headers } from '../routes'
+ import { validNetwork } from '../network'
+
+ export type Wallet = { keys: Keys; boxes: Vault[]; api: string }
+@@ -41,7 +42,7 @@
+   const data = await chrome.storage.local.get([key, 'unifiedEpoch'])
+   const grant = data[key] as Grant | undefined
+   if (
+-    grant?.api === __API__ &&
++    grant?.api === bridge &&
+     typeof data.unifiedEpoch === 'string' &&
+     grant.epoch === data.unifiedEpoch
+   )
+@@ -62,9 +63,9 @@
+ async function readStatusOrCheck(body?: string) {
+   const signal = AbortSignal.timeout(12000)
+   const request = () =>
+-    fetch(__API__ + (body === undefined ? '/v1/status' : '/v1/protocol/check'), {
++    fetch(bridge + (body === undefined ? '/v1/status' : '/v1/protocol/check'), {
+       method: body === undefined ? 'GET' : 'POST',
+-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
++      headers: headers('community', body !== undefined),
+       credentials: 'omit',
+       redirect: 'error',
+       cache: 'no-store',
+@@ -143,10 +144,10 @@
+   return data
+ }
+ export function grantOf(s: Snapshot): Grant {
+-  return { address: s.address, did: s.did, status: s.status, api: __API__ }
++  return { address: s.address, did: s.did, status: s.status, api: bridge }
+ }
+ export function checkGrant(c: Context, s: Snapshot) {
+-  requireOk(c.grant?.api === __API__ && c.grant.address === s.address, 'DENIED')
++  requireOk(c.grant?.api === bridge && c.grant.address === s.address, 'DENIED')
+   if (c.request.action === 'signRefund') return
+   requireOk(c.grant.did === s.did && c.grant.status === s.status, 'IDENTITY')
+   const session =
+--- a/src/protocol/worker.ts
++++ b/src/protocol/worker.ts
+@@ -115,6 +115,7 @@
+   try {
+     const origin = fromSender(sender)
+     validateRequest(request)
++    requireOk(request.action !== 'fundOrder', 'INVALID')
+     if (active && Date.now() >= active.ends) finish(active, 'EXPIRED')
+     if (active && active.origin === origin && active.request.id === id) throw new Failure('REPLAY')
+     requireOk(!active, 'BUSY')
+--- a/src/unified.ts
++++ b/src/unified.ts
+@@ -1,3 +1,4 @@
++import { remote } from './routes'
+ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js'
+ import { open, passwordPolicy, protect, validate, type Vault } from './vault'
+ import { address, isHex, keyHash, pqAddress, requireOk, shape } from './protocol/check'
+@@ -19,9 +20,9 @@
+
+ // All keys belong to this installation except the independent claimant.
+ // Never import another party's key, a web grant or an endpoint from a file.
+-function validateProtocol(w: Wallet) {
++function validateProtocol(w: Wallet, expected = __API__) {
+   shape(w, 'keys boxes api')
+-  requireOk(w.api === __API__, 'NETWORK')
++  requireOk(w.api === expected, 'NETWORK')
+   shape(w.keys, 'account publicKey refundPublicKey')
+   const { account, publicKey, refundPublicKey } = w.keys
+   address(account) // strict account structure, distinct hashes and delay bounds
+@@ -36,14 +37,14 @@
+   requireOk(isHex(pub, 1313) && pub.startsWith('01'), 'IDENTITY')
+   return keyHash(pub)
+ }
+-function validateBundle(b: Bundle) {
++function validateBundle(b: Bundle, expected = __API__) {
+   shape(b, 'format network ordinary protocol proof')
+   requireOk(
+     b.format === 'xchain-unified-v2' && b.network === 'xctest2' && isHex(b.proof, 32),
+     'INVALID',
+   )
+   validate(b.ordinary)
+-  validateProtocol(b.protocol)
++  validateProtocol(b.protocol, expected)
+   requireOk(!b.protocol.boxes.some((v) => v.address === b.ordinary.address), 'IDENTITY')
+   return b
+ }
+@@ -97,8 +98,8 @@
+   )
+   return validateBundle({ ...data, proof })
+ }
+-async function authenticate(bundle: Bundle, pass: string) {
+-  const { proof, ...data } = validateBundle(bundle)
++async function authenticate(bundle: Bundle, pass: string, expected = __API__) {
++  const { proof, ...data } = validateBundle(bundle, expected)
+   const key = await authenticationKey(pass, data.ordinary)
+   if (
+     !(await crypto.subtle.verify(
+@@ -224,10 +225,20 @@
+   if (!file.size || file.size > 32768) throw Error('备份文件大小异常')
+   try {
+     const parsed = JSON.parse(await file.text())
+-    return parsed?.format === 'xchain-unified-v2' ? validateBundle(parsed) : validate(parsed)
++    if (parsed?.format !== 'xchain-unified-v2') return validate(parsed)
++    // Import only the two pinned team builds. No requests to a backup-supplied URL.
++    return validateBundle(parsed, parsed.protocol?.api === remote ? remote : __API__)
+   } catch {
+     throw Error('请使用当前网络的通用钱包备份或旧版普通钱包加密备份')
+   }
++}
++// The official Team backup has its own authenticated service binding. Verify that
++// exact record first, then create the local binding. enter() checks all five boxes
++// and enforces the empty-profile restore policy before any persistence.
++export async function restoreTeam(b: Bundle, pass: string) {
++  if (b.protocol.api !== remote) return validateBundle(b)
++  await authenticate(b, pass, remote)
++  return bind(b.ordinary, { ...b.protocol, api: __API__ }, pass)
+ }
+ export async function downloadBundle(b: Bundle, pass: string, guard?: () => void) {
+   ;(await openBundle(b, pass)).fill(0)
+--- a/src/vault.ts
++++ b/src/vault.ts
+@@ -133,7 +133,9 @@
+ import type { DraftRecord } from './api'
+ type Transfer = Omit<DraftRecord, 'sealed'>
+ function note(v: Transfer) {
+-  return text.encode(JSON.stringify([__API__, v.txid, v.to, v.amount, v.fee, v.time]))
++  // Preserve 2.1 follower records and bind new sends to the chosen service.
++  const prefix = v.route === undefined ? [__API__] : [__API__, '2.2', v.route]
++  return text.encode(JSON.stringify([...prefix, v.txid, v.to, v.amount, v.fee, v.time]))
+ }
+ // Exact JSON byte prefix from the 1.0.1 and 1.1.0 team manifests. This is
+ // authenticated metadata for decryption only, never a request destination.

@@ -1,5 +1,4 @@
-// Rebuild the two dedicated Chrome targets. Only a public, per-environment
-// extension ID is added to each upstream manifest, never wallet credentials.
+// Rebuild both unmodified upstream targets before applying our unified team overlay.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, createPublicKey } from 'node:crypto';
@@ -14,6 +13,11 @@ const keys = JSON.parse(await readFile(join(wallet, 'extension-keys.json'), 'utf
 const version = '2.1.0';
 const builds = {};
 const digest = value => createHash('sha256').update(value).digest('hex');
+const targets = [
+  ['isolated', 24971, 'dist'],
+  ['follower', 24972, 'dist-team'],
+  ['team', 24972, 'dist-unified'],
+]
 const ids = new Set(['ihpkbjialaeinjjmineoaipgfkjbgall']); // Reserved for V0.8.
 const tools = join(extension, 'node_modules');
 const stage = await mkdtemp(join(extension, '.web3ai-wallet-'));
@@ -33,7 +37,17 @@ try {
   const pkg = JSON.parse(await readFile(join(stage, 'package.json'), 'utf8'));
   assert.equal(pkg.version, version);
   execFileSync(process.execPath, [join(tools, 'typescript/bin/tsc'), '--noEmit'], { cwd: stage, stdio: 'inherit' });
-  for (const [mode, port, dir] of [['isolated', 24971, 'dist'], ['team', 24972, 'dist-team']]) {
+  for (const [mode, port, dir] of targets) {
+    const merged = mode === 'team'
+    if (merged) {
+      const overlay = join(wallet, 'merged')
+      execFileSync('patch', ['-p1', '-F0', '-i', join(overlay, 'team.patch')], { cwd:stage, stdio:'inherit' })
+      for (const file of ['routes.ts', 'merged.css', 'vite.config.ts']) {
+        await writeFile(join(stage, file === 'vite.config.ts' ? '' : 'src', file), await readFile(join(overlay, file)))
+      }
+      execFileSync(process.execPath, [join(tools, 'typescript/bin/tsc'), '--noEmit'], { cwd:stage, stdio:'inherit' })
+    }
+    const release = merged ? '2.2.0' : version
     const origin = 'http://127.0.0.1:' + port;
     const output = join(stage, dir);
     execFileSync(process.execPath, [join(tools, 'vite/bin/vite.js'), 'build'], {
@@ -42,28 +56,32 @@ try {
     });
     const manifestPath = join(output, 'manifest.json');
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-    assert.equal(manifest.version, version);
+    assert.equal(manifest.version, release);
     assert.equal(manifest.manifest_version, 3);
     assert.deepEqual(manifest.permissions, ['storage']);
-    assert.deepEqual(manifest.host_permissions, [origin + '/*']);
+    const expected = merged ? ['http://127.0.0.1:4178', 'https://wallet.xchain-team.workers.dev'] : [origin]
+    assert.deepEqual(manifest.host_permissions, expected.map(v => v + '/*'));
     assert.deepEqual(manifest.externally_connectable, {
-      matches: ['http://127.0.0.1:4178/*', 'http://127.0.0.1:4179/*'],
+      matches: merged ? ['http://127.0.0.1:4178/*'] : ['http://127.0.0.1:4178/*', 'http://127.0.0.1:4179/*'],
     });
-    assert.deepEqual(manifest.background, { service_worker: 'protocol-worker.js', type: 'module' });
+    const worker = merged ? 'protocol-unified-22.js' : 'protocol-worker.js'
+    assert.deepEqual(manifest.background, { service_worker: worker, type: 'module' });
     assert.deepEqual(manifest.content_security_policy.extension_pages.split(';').map(s => s.trim())
-      .filter(s => s.startsWith('connect-src')), ['connect-src ' + origin]);
-    const key = Buffer.from(keys[mode], 'base64');
+      .filter(s => s.startsWith('connect-src')), ['connect-src ' + expected.join(' ')]);
+    const publicKey = keys[mode === 'isolated' ? 'isolated' : 'team']
+    const key = Buffer.from(publicKey, 'base64');
     const pub = createPublicKey({ key, format: 'der', type: 'spki' });
     assert.equal(pub.asymmetricKeyType, 'rsa');
     assert.deepEqual(pub.export({ format:'der', type:'spki' }), key);
     const id = digest(key).slice(0, 32).replace(/./g, c => String.fromCharCode(97 + parseInt(c, 16)));
-    assert.ok(!ids.has(id), 'Wallet extension ID collision');
+    if (merged) assert.equal(id, builds.follower.id, 'Team upgrade must retain its follower ID')
+    else assert.ok(!ids.has(id), 'Wallet extension ID collision');
     ids.add(id);
-    manifest.key = keys[mode];
+    manifest.key = publicKey;
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
-    const file = 'Web3AI-xChain-Chrome-' + version + '-' + mode + '.zip';
+    const file = 'Web3AI-xChain-Chrome-' + release + '-' + (merged ? 'unified' : mode === 'follower' ? 'team' : mode) + '.zip';
     const files = (await readdir(output, { recursive:true })).filter(f => f !== 'assets').sort();
-    for (const required of ['index.html', 'protocol.html', 'protocol-worker.js', 'THIRD_PARTY_NOTICES.txt']) {
+    for (const required of ['index.html', 'protocol.html', worker, 'THIRD_PARTY_NOTICES.txt']) {
       assert.ok(files.includes(required), 'Missing asset: ' + required);
     }
     execFileSync('python3', ['-IB', '-c', `
@@ -83,10 +101,10 @@ with ZipFile(sys.argv[1]) as z:
     const sha256 = digest(await readFile(join(stage, file)));
     await writeFile(join(stage, file + '.sha256'), sha256 + '  ' + file + '\n');
     builds[mode] = { id, sha256, file };
-    console.log(mode, origin, id, sha256);
+    console.log(mode, expected.join(' + '), id, sha256);
   }
   for (const [mode, {file}] of Object.entries(builds)) {
-    const dir = mode === 'team' ? 'dist-team' : 'dist';
+    const dir = targets.find(([name]) => name === mode)[2];
     // Replace only generated outputs, leaving the working extension directory
     // in place until the next build passes every check above.
     try { await rename(join(wallet, dir), join(stage, dir + '-previous')); }

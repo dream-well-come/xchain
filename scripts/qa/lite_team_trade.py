@@ -173,12 +173,14 @@ class Actor:
                 assert len(pages) == 1
                 popup = pages[0]
                 break
-            if time.monotonic() > end:
+            ended = self.page.locator('[data-plugin-panel] [data-connect-now]:enabled')
+            if time.monotonic() > end or (title=='登录身份验证' and ended.count()):
                 raise AssertionError('Missing popup ' + title)
             self.page.wait_for_timeout(180)
         popup.locator('#approve').wait_for()
         assert popup.url.startswith(PREFIX+'protocol.html#') and self.page.url.startswith(SITE+'/')
-        assert '团队测试链 · 本机跟随节点' in popup.locator('#mode').inner_text()
+        label = '社区服务' if EXTENSION.name=='dist-unified' else '本机跟随节点'
+        assert '团队测试链 · '+label in popup.locator('#mode').inner_text()
         assert popup.locator('#origin').inner_text() == SITE
         actual = popup.locator('#title').inner_text()
         if actual == '连接网页' and title == '登录身份验证':
@@ -269,7 +271,12 @@ def actor(pw, role):
     try:
         ctx.set_default_timeout(TIMEOUT)
         worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker')
-        assert worker.url == PREFIX+'protocol-worker.js'
+        name = 'protocol-unified-22.js' if EXTENSION.name=='dist-unified' else 'protocol-worker.js'
+        if worker.url!=PREFIX+name:
+            worker=ctx.wait_for_event('serviceworker',predicate=lambda w:w.url==PREFIX+name)
+        assert worker.url == PREFIX+name
+        if EXTENSION.name == 'dist-unified':
+            ctx.clear_cookies()
         user = Actor(ctx, role)
         yield user
     except Exception:

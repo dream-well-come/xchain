@@ -1,0 +1,132 @@
+"""Re-login with the two dedicated QA devices. No payment or registration."""
+import fcntl
+import json
+import os
+import sys
+import time
+import traceback
+
+from playwright.sync_api import expect, sync_playwright
+import lite_team_trade as qa
+
+
+def check(pw, role):
+    with qa.actor(pw,role) as user:
+        checked = []
+        prefix = qa.SITE + '/api/extension/v1/'
+
+        def readonly(route):
+            req = route.request
+            path = req.url.removeprefix(prefix)
+            allowed = req.method == 'GET' and (path == 'status' or path.startswith('wallet/'))
+            if req.method == 'POST' and path == 'protocol/check':
+                try:
+                    data = req.post_data_json
+                    allowed = data.get('action') == 'connect' and data.get('params') == {}
+                except Exception:
+                    allowed = False
+            if not allowed:
+                user.errors.append('non-query wallet action')
+                return route.abort()
+            return route.continue_()
+
+        user.ctx.route(qa.SITE + '/api/extension/**',readonly)
+
+        def observe(response):
+            if response.url.startswith(qa.SITE+'/api/extension/'):
+                req = response.request
+                name = 'balance' if '/wallet/' in response.url else response.url.rsplit('/',1)[-1]
+                checked.append((name,response.status))
+                if name in ('status','check','balance') and response.status==200:
+                    try:
+                        data=response.json()
+                        print('Team read',name,data.get('height'),str(data.get('tip',''))[:8],data.get('status',''),flush=True)
+                    except Exception:
+                        pass
+                if response.status!=200:
+                    try:
+                        detail = response.json().get('detail','')
+                        cause = 'bridge' if '钱包服务暂不可用' in detail else 'node' if '节点暂不可用' in detail else 'unknown'
+                    except Exception:
+                        cause = 'unknown'
+                    print('Wallet reply',response.status,req.method,name,cause,flush=True)
+                if name not in ('status','check','balance') or req.method == 'POST' and (
+                        name != 'check' or req.post_data_json['action']!='connect'):
+                    user.errors.append('unexpected wallet action')
+        user.ctx.on('response',observe)
+        worker=next(w for w in user.ctx.service_workers if w.url==qa.PREFIX+'protocol-unified-22.js')
+        meta=worker.evaluate("""async () => [chrome.runtime.getManifest().version,
+          !!(await chrome.storage.local.get('unifiedWallet')).unifiedWallet]""")
+        print(role, 'Chrome version and existing QA device',meta,flush=True)
+        assert meta == ['2.2.0',True]
+        try:
+            user.login()
+        except Exception:
+            print('Checked endpoints', checked[-7:],flush=True)
+            status=user.page.locator('[data-plugin-panel] [role=status]')
+            if status.count():
+                msg=status.inner_text()
+                if (not user.errors and not any(path=='/api/plugin/authorize' for path,_,_ in user.events)
+                        and ('网络、区块或分支已变化' in msg or checked[-1:] in ([('check',503)], [('status',503)]))):
+                    return False
+                print('Login UI',qa.re.sub('[^一-鿿，。 ]','',msg)[:100],flush=True)
+            raise
+        state=user.state()
+        order, = (o for o in state['trades'] if o['id']==qa.record['order'])
+        assert order['status']=='confirmed' and order['settlement']=='claimed' and order['delivered']
+        assert order['txId']==qa.record['txId']
+        expected=100000 if role=='seller' else 0
+        assert int(state['chain']['protocolBalance'])==expected
+        page=user.ctx.new_page()
+        page.goto(qa.PREFIX+'index.html')
+        assert page.url==qa.PREFIX+'index.html'
+        page.locator('input[name=pass]').fill(user.secret)
+        page.get_by_role('button',name='解锁',exact=True).click()
+        expect(page.locator('#wallet-route')).to_have_value('community',timeout=25000)
+        expect(page.locator('.amount strong')).to_have_text('0.001' if expected else '0',timeout=45000)
+        assert not user.errors and all((name,200) in checked for name in ('balance','check','status'))
+        assert not any(p=='/api/transfer' for p,_,_ in user.events)
+        user.page.bring_to_front()
+        user.launcher.click()
+        user.page.locator('[data-disconnect]').click()
+        user.page.locator('[data-plugin-panel]').wait_for(state='hidden')
+        assert any(path=='/api/plugin/logout' and code==200 for path,code,_ in user.events)
+        user.did = None
+        assert user.state()['chain']['guest']
+        print('PASS',role,'2.2 signed login, original DID, paid order, community portfolio, logout',flush=True)
+        return True
+
+
+def main():
+    if not __debug__ or sys.argv[1:]!=['--team-login']:
+        raise SystemExit('Specify --team-login with assertions enabled')
+    os.umask(0o077)
+    assert qa.HOME.is_absolute() and qa.HOME==qa.HOME.resolve()
+    qa.private(qa.HOME,True)
+    lock=os.open(qa.HOME/'lite-team-trade.lock',os.O_CREAT|os.O_NOFOLLOW|os.O_RDWR,0o600)
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    qa.devices.update(qa.read('devices.json'))
+    qa.record.update(qa.read(qa.RECEIPT.name))
+    assert qa.record['verified'] and qa.record['delivered'] and qa.record['network']=='xctest2'
+    qa.EXTENSION=qa.EXTENSION.with_name('dist-unified')
+    qa.SERVICE=qa.SITE
+    assert json.loads((qa.EXTENSION/'manifest.json').read_bytes())['version']=='2.2.0'
+    with sync_playwright() as pw:
+        for role in qa.ROLES:
+            # Refresh only an unsigned or cancelled login across a new block.
+            for attempt in range(3):
+                if check(pw,role):
+                    break
+                print('Recheck login at next stable tip',flush=True)
+                time.sleep(5)
+            else:
+                raise AssertionError('Unable to log in at a stable tip')
+
+
+if __name__=='__main__':
+    try:
+        main()
+    except Exception as e:
+        frames=[(f.name,f.lineno) for f in traceback.extract_tb(e.__traceback__)
+                if f.filename in (__file__,qa.__file__)]
+        sys.exit(f'Check stopped {type(e).__name__} {frames}')

@@ -29,6 +29,12 @@ export function serveDemo(demo = createDemo()) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; script-src 'self' 'wasm-unsafe-eval'; base-uri 'none'; frame-ancestors 'none'");
+    // Extension requests carry no community cookie or DID. Keep this route
+    // separate from both the web origin guard and the legacy wallet.
+    if (req.url.startsWith('/api/extension/')) {
+      if (port !== 4178 || plugin?.mode !== 'team' || !demo.extension) return res.writeHead(404).end();
+      return demo.extension.handle(req,res);
+    }
     if (guard) {
       res.setHeader('Referrer-Policy','no-referrer');
       res.setHeader('Cross-Origin-Resource-Policy','same-origin');

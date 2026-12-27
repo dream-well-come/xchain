@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build both dedicated Chrome packages from the exact wallet checkout.
+# Build the original two environments and the Web3AI unified overlay.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 -IB scripts/check-wallet-sdk.py --before-install

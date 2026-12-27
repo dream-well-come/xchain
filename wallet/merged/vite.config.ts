@@ -1,0 +1,53 @@
+import { defineConfig } from 'vite'
+import { followerApi } from './src/network'
+import { market, remote } from './src/routes'
+
+const icons = Object.fromEntries([16, 32, 48, 128].map(n => [n, 'icon' + n + '.png']))
+const manifest = {
+  manifest_version: 3,
+  minimum_chrome_version: '120',
+  name: 'xChain 通用钱包 · Web3AI 团队版',
+  version: '2.2.0',
+  description: '团队测试币收发、领币、社区余额、DID 授权和订单签名。仅供 xctest2 测试。',
+  permissions: ['storage'],
+  host_permissions: [market + '/*', remote + '/*'],
+  icons,
+  action: { default_title: 'xChain 团队钱包', default_popup: 'index.html', default_icon: icons },
+  background: { service_worker: 'protocol-unified-22.js', type: 'module' },
+  externally_connectable: { matches: [market + '/*'] },
+  content_security_policy: {
+    extension_pages:
+      "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src " +
+      market + ' ' + remote + "; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+  },
+}
+
+export default defineConfig({
+  base: './',
+  build: {
+    target: 'chrome120',
+    outDir: 'dist-unified',
+    modulePreload: false,
+    rollupOptions: {
+      input: { index: 'index.html', protocol: 'protocol.html', 'protocol-worker': 'src/protocol/worker.ts' },
+      output: {
+        entryFileNames: chunk =>
+          chunk.name === 'protocol-worker' ? 'protocol-unified-22.js' : 'assets/[name]-[hash].js',
+      },
+    },
+  },
+  define: {
+    // Preserve the 2.1 team backup and journal namespace. All network calls
+    // use routes.ts, never this historical identifier or backup metadata.
+    __API__: JSON.stringify(followerApi),
+    __FAUCET__: JSON.stringify('https://faucet.xchain-team.workers.dev'),
+    __LAB__: 'false',
+    __FOLLOWER__: 'true',
+  },
+  plugins: [{
+    name: 'wallet',
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'manifest.json', source: JSON.stringify(manifest, null, 2) })
+    },
+  }],
+})

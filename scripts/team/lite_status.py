@@ -1,4 +1,4 @@
-"""Read-only consistency check for the four loopback Lite services."""
+"""Read-only consistency check for the integrated team wallet and loopback Lite services."""
 import hashlib
 from http.client import HTTPConnection
 import json
@@ -16,10 +16,13 @@ ROOT = Path(__file__).resolve().parents[2]
 ANCHOR = '59460c0c92a4012954741cab6a98df49337c2deee5998724aae2323562da98f6'
 
 
-def get(port,path,*,origin=None,status=200):
+def get(port,path,*,origin=None,status=200,extension=False):
     c = HTTPConnection('127.0.0.1',port,timeout=24)
     try:
-        c.request('GET',path,headers={'Origin':origin} if origin else {})
+        headers = {'Origin':origin} if origin else {}
+        if extension:
+            headers['X-Web3AI-Wallet']='2.2'
+        c.request('GET',path,headers=headers)
         response = c.getresponse()
         if response.status != status:
             raise RuntimeError(f'{port} HTTP {response.status}')
@@ -36,13 +39,14 @@ def check_assets():
     assert b'127.0.0.1:4178' in get(4789,'/')
     get(4178,'/api/community',origin='http://127.0.0.1:4179',status=403)
     get(4178,'/api/wallet',status=401)
-    get(24972,'/v1/status',origin='chrome-extension://'+package['isolated']['id'],status=403)
+    get(4178,'/api/extension/v1/status',status=403)
+    get(4178,'/api/extension/v1/status',origin='chrome-extension://'+package['isolated']['id'],status=403,extension=True)
 
 
 def check_tip(home):
     market = json.loads(get(4178,'/api/community'))
     mode = json.loads(get(4178,'/api/chain-status'))
-    wallet = json.loads(get(24972,'/v1/status'))
+    wallet = json.loads(get(4178,'/api/extension/v1/status',extension=True))
     assert market['did']=='visitor' and not market['trades']
     chain = market['chain']
     assert chain['plugin'] and chain['guest'] and chain['team'] and not chain['isolated']

@@ -11,7 +11,8 @@ const build = teamPluginOrigin ? walletBuilds.team : walletBuilds.isolated;
 const network = teamPluginOrigin ? '团队测试链' : '本机隔离链';
 const funding = teamPluginOrigin ? 'signFunding' : 'fundOrder';
 const actions = new Set(['connect','signMessage',funding,'signLock','signRefund']);
-const missing = '请使用 Chrome 打开此页面，加载解压后的' + network + '插件 2.1.0，再重新连接。';
+const version = teamPluginOrigin ? '2.2.0' : '2.1.0';
+const missing = '请使用 Chrome 打开此页面，加载解压后的' + network + '插件 ' + version + '，再重新连接。';
 let current, busy = false;
 
 async function wallet(action, params) {
@@ -29,7 +30,13 @@ async function wallet(action, params) {
     ]);
   } finally { clearTimeout(timer); }
   if (response?.v !== 1 || response.id !== id) throw Error('插件响应不匹配，请核对原操作');
-  if (response.ok !== true) throw Error(response.error?.message || '插件未授权此次请求');
+  if (response.ok !== true) {
+    const loginOnly = (action === 'connect' && !params.registration) ||
+      (action === 'signMessage' && params.purpose === 'session');
+    if (loginOnly && response.error?.code === 'UNAVAILABLE')
+      throw Error('钱包服务暂时无法核实登录，请稍后重新连接。');
+    throw Error(response.error?.message || '插件未授权此次请求');
+  }
   if (!response.result || (action === 'connect' && !params.registration && response.result.network !== 'xctest2'))
     throw Error('插件网络或返回结果不符');
   return response.result;
@@ -80,12 +87,18 @@ async function login(status) {
     status.textContent = 'DID 登记已提交，等待团队链出块。确认后请重新连接，无需重复登记。登记交易号 ' + next.txId;
     return false;
   }
-  const connected = await wallet('connect',{});
-  if (!next.did || next.did !== connected.did || snapshot.address !== connected.address) {
-    await post('logout',{});
-    throw Error('钱包身份已变化，请重新连接');
+  // The server has already issued its session cookie. Revoke it even if
+  // the final wallet check throws, e.g. when the team node is syncing.
+  try {
+    const connected = await wallet('connect',{});
+    if (!next.did || next.did !== connected.did || snapshot.address !== connected.address)
+      throw Error('钱包身份已变化，请重新连接');
+    return true;
+  } catch (err) {
+    try { await post('logout',{}); }
+    catch { throw Error('登录复核失败，无法确认会话已断开。请刷新页面核对当前身份。'); }
+    throw err;
   }
-  return true;
 }
 
 export function showWallet(preserveDraft) {
@@ -97,13 +110,13 @@ export function showWallet(preserveDraft) {
   const label = guest ? '连接钱包' : '我的钱包';
   modal.innerHTML = '<form method="dialog"><div class="row"><h2 id="plugin-title">'+label+
     '</h2><button type="submit" class="outline" aria-label="关闭">关闭</button></div>'+
-    '<small>xChain Wallet 2.1.0 · '+network+'</small>' +
+    '<small>xChain Wallet '+version+' · '+network+'</small>' +
     (guest ? '<p>使用 Chrome 插件授权 DID。私钥和口令留在插件中，每笔交易由你单独确认。</p>'+
       (teamPluginOrigin
-        ? '<p>团队链首次登记需要预分配 0.0015 测试币。已登记的钱包只需验证登录。订单备款另用团队预分配资金。</p>'
+        ? '<p>统一版插件可直接收发和领取测试币。在插件首页选择「本机社区」查看合并余额，无需另启钱包服务。</p><p>团队链首次登记需要预分配 0.0015 测试币。已登记的钱包只需验证登录。订单备款另用团队预分配资金。</p>'
         : '<p>首次登记可领取 1 测试币。隔离链重启后，身份、订单和余额会清空。</p>')+
       '<details><summary>安装插件</summary><p>下载并解压插件。在 Chrome 的扩展程序管理页开启开发者模式，选择「加载已解压的扩展程序」，选中含 manifest.json 的目录。</p>'+
-      '<p>插件 ID<br><code>'+build.id+'</code></p><p>SHA-256<br><code>'+build.sha256+'</code></p></details>' :
+      (teamPluginOrigin ? '<p>已有旧版请先下载加密备份，保留原资料。官方 Team 独立版不支持网页授权。</p>' : '')+'<p>插件 ID<br><code>'+build.id+'</code></p><p>SHA-256<br><code>'+build.sha256+'</code></p></details>' :
       '<h3>协议可用余额 · '+coinText(current.chain.protocolBalance)+'</h3><div>当前 DID</div><code>'+esc(current.did)+'</code>'+
       (teamPluginOrigin ? '<p>本页仅显示协议账户可用金额。团队订单需单独预分配，普通地址余额不能直接用于新单备款。</p>' : '')+
       '<p>总余额、转账和收款码请在 Chrome 工具栏的 xChain Wallet 中查看。断开社区登录后，插件中的网站权限仍可单独管理。</p>')+

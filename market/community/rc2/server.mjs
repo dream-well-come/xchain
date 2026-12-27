@@ -8,6 +8,7 @@ import { createCommunity, hasAsset } from '../src/community.js';
 import { createBoard } from '../src/board.js';
 import { teamAuth, TeamError } from './team-auth.mjs';
 import { pluginAuth } from './plugin-auth.mjs';
+import { startWalletBridge } from './wallet-bridge.mjs';
 import { serveDemo } from '../demo/server.js';
 
 function bridge(args) {
@@ -99,6 +100,9 @@ export async function createHost({ isolated, provider, store }) {
   const gateway = bridge(isolated ? ['--isolated', isolated] : ['--provider', provider]);
   const { call } = gateway;
   try { await gateway.ready; } catch (e) { gateway.stop(); db.close(); throw e; }
+  // The wallet index warms independently. A slow or failed wallet must not
+  // block the public market or retire the community gateway.
+  const extension = plugin?.mode === 'team' ? startWalletBridge() : null;
 
   // 对需求占用和点击重试，在同一宿主内串行重读与提交。
   let writes = Promise.resolve();
@@ -120,7 +124,7 @@ export async function createHost({ isolated, provider, store }) {
     return result;
   }
   return {
-    team, plugin,
+    team, plugin, extension,
     failed:gateway.failed,
     ...(team ? { teamHealth() {
       if (!healthRead) healthRead = call({op:'teamHealth'}).finally(() => { healthRead = null; });
@@ -192,6 +196,7 @@ export async function createHost({ isolated, provider, store }) {
       if (closed) return;
       closed = true;
       clearInterval(producer);
+      extension?.close();
       guard?.close();
       gateway.stop();
       db.close();
