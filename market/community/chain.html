@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>xChain 状态 · Web3AI</title>
+  <link rel="stylesheet" href="/src/workspace.css">
+  <link rel="stylesheet" href="/src/chain-status.css">
+  <link rel="icon" href="/src/mark.svg">
+</head>
+<body class="chain-page">
+  <div data-ws-page="chain"></div>
+  <script src="/src/workspace.js"></script>
+  <main class="chain-content">
+    <h1>xChain 节点状态</h1>
+    <p>仅查询节点连接和区块高度。订单确认与签收进度请在<a href="/#trades">我的交易</a>中查看。</p>
+    <p id="chain-profile" hidden>团队工作台 · <a href="/login.html">管理测试身份</a> · <a href="/wallet.html">核对钱包余额</a></p>
+    <section class="chain-panel" aria-label="连接详情">
+      <div class="chain-tools">
+        <p id="chain-message" role="status" data-state="pending">正在检查节点连接…</p>
+        <button type="button" id="refresh-chain">刷新状态</button>
+      </div>
+      <dl>
+        <div><dt>运行模式</dt><dd id="chain-mode">—</dd></div>
+        <div><dt>区块高度</dt><dd id="chain-height">—</dd></div>
+      </dl>
+      <div class="chain-settings">
+        <span>上次成功读取 <time id="chain-time">—</time></span>
+        <label>自动刷新
+          <select id="chain-interval">
+            <option value="15">每 15 秒</option>
+            <option value="30">每 30 秒</option>
+            <option value="60">每分钟</option>
+            <option value="0">关闭</option>
+          </select>
+        </label>
+      </div>
+    </section>
+    <p class="chain-note" id="chain-note"></p>
+  </main>
+  <script type="module" src="/src/chain-status.js"></script>
+</body>
+</html>

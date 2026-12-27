@@ -1,0 +1,224 @@
+--- a/src/core.ts
++++ b/src/core.ts
+@@ -38,7 +38,7 @@
+   return PREFIX + ':' + data.map((n) => ALPHABET[n]).join('')
+ }
+ 
+-function lockingScript(address: string): Uint8Array {
++export function lockingScript(address: string, market = false): Uint8Array {
+   const error = '请填写完整的 xctesttwo: 普通币收款地址，并核对校验码。'
+   if (
+     typeof address !== 'string' ||
+@@ -52,8 +52,9 @@
+   const digits = Array.from(lower.slice(PREFIX.length + 1), (c) => ALPHABET.indexOf(c))
+   if (digits.includes(-1) || checksum(digits) !== 0n || digits[52]! & 1) throw new Error(error)
+   const data = digits.slice(0, 53).reduce((acc, d) => (acc << 5n) | BigInt(d), 0n) >> 1n
+-  if (data >> 256n !== BigInt(ADDRESS_TYPE)) throw new Error(error)
++  if (data >> 256n !== BigInt(market ? 0x0b : ADDRESS_TYPE)) throw new Error(error)
+   const hash = hexToBytes(data.toString(16).padStart(66, '0').slice(2))
++  if (market) return concatBytes(bytes(0xaa, 0x20), hash, bytes(0x87))
+   return concatBytes(bytes(0x76, 0xa8, 0x20), hash, bytes(0x88, 0xbd))
+ }
+ 
+@@ -113,7 +114,7 @@
+   if (!positive(feePerKb, 100_000) || feePerKb < 1000 || dust !== INPUT_BYTES + OUTPUT_BYTES) {
+     throw new Error('费率或最小输出金额与 RC2 不符，请刷新。')
+   }
+-  if (!positive(amount)) throw new Error('转账金额必须为有效的正整数最小单位。')
++  if (!positive(amount)) throw new Error('请填写有效的测试币金额，最多保留 8 位小数。')
+   if (amount < dust) throw new Error('转账金额低于网络最小输出金额。')
+   if (!Array.isArray(coins)) throw new Error('可用余额数据无效，请刷新。')
+ 
+@@ -185,11 +186,27 @@
+ 
+ export function sign(seed: Uint8Array, q: Quote): { raw: string; txid: string } {
+   if (!drafts.has(q)) throw new Error('报价已失效，请重新核对转账内容。')
++  return signQuote(seed, q)
++}
++
++// Funding is a distinct, narrowly specified operation. Neither entry point
++// accepts deserialized transactions, script bytes, custom outputs or digests.
++export function signFunding(seed: Uint8Array, q: Quote, terms: string) {
++  if (!Object.isFrozen(q) || !/^[0-9a-f]{64}$/.test(terms) ||
++      !positive(q.amount) || q.amount < 103827 || q.fee !== 50000 ||
++      !(q.change===0 || (positive(q.change) && q.change>=3829)) ||
++      q.inputs.length < 1 || q.inputs.length > 4) throw Error('备款条款有误')
++  return signQuote(seed,q,terms)
++}
++
++function signQuote(seed: Uint8Array, q: Quote, terms?: string) {
+   return withKey(seed, (pub, secret) => {
+     const own = lockingScript(encodeAddress(pub))
+     if (q.inputs.some((c) => c.script !== bytesToHex(own))) throw new Error('签名钱包与付款地址不符。')
+-    const outputs = [output(q.amount, lockingScript(q.to))]
++    const outputs = [output(q.amount, lockingScript(q.to, !!terms))]
+     if (q.change) outputs.push(output(q.change, own))
++    // xChain Record.data_hash, XCAI v1 DATA without a parent.
++    if (terms) outputs.push(output(0, hexToBytes('6a285843414901200000' + terms)))
+     const total = q.inputs.reduce((sum, c) => sum + c.amount, 0)
+     if (total - q.amount - q.change !== q.fee) throw new Error('手续费与报价不符，请重新核对。')
+ 
+@@ -221,7 +238,7 @@
+       ...outputs,
+       locktime,
+     )
+-    if (raw.length !== size(inputs.length, outputs.length)) throw new Error('交易大小与报价不符。')
++    if (raw.length !== 10 + INPUT_BYTES * inputs.length + outputs.reduce((n,v)=>n+v.length,0)) throw new Error('交易大小与报价不符。')
+     drafts.delete(q)
+     return { raw: bytesToHex(raw), txid: bytesToHex(hash256(raw).reverse()) }
+   })
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -1,3 +1,4 @@
++import { applyReservations, pendingOrdinary, type Reservation } from './reservations'
+ import type { Coin } from './core'
+ 
+ const genesis = '514f3100cc9c337459762a37d658d8c646fadc1b9aa57a282ab6372f00f24d9e'
+@@ -25,6 +26,8 @@
+   dust: number
+   address: string
+   available: number
++  reserved: number
++  reservations: Reservation[]
+   immature: number
+   pending: number
+   utxos: Coin[]
+@@ -110,7 +113,7 @@
+     )
+   )
+     throw Error('账目未能核对，请重新刷新')
+-  return s
++  return applyReservations(s)
+ }
+ export async function transmit(
+   method: 'preflight' | 'broadcast',
+@@ -123,7 +126,7 @@
+   (await chrome.storage.local.get('sending')).sending
+ export async function reconcile(s: Snapshot) {
+   const j = await journal()
+-  const outgoing = s.history.some((e) => e.delta < 0 && e.state !== 'confirmed')
++  const outgoing = pendingOrdinary(s)
+   if (!j) return outgoing
+   const e = s.history.find((e) => e.txid === j.txid)
+   if (e?.state === 'confirmed' && e.confirmations > 0) {
+@@ -162,8 +165,5 @@
+ }
+ export function money(n: number) {
+   const v = String(Math.abs(n)).padStart(9, '0')
+-  const part = v.slice(-8).replace(/0+$/, '')
+-  return (
+-    (n < 0 ? '−' : '') + v.slice(0, -8).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (part ? '.' + part : '')
+-  )
++  return (n < 0 ? '−' : '') + v.slice(0, -8) + '.' + v.slice(-8)
+ }
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -1,3 +1,4 @@
++import { checkInputs, pendingOrdinary } from './reservations'
+ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+ import { createRoot } from 'react-dom/client'
+ import {
+@@ -413,11 +414,13 @@
+           if (await journal()) throw Error('前一笔交易尚未核清，请先返回首页刷新')
+           const s = await balance(address)
+           guard(id)
+-          if (s.history.some((e) => e.delta < 0 && e.state !== 'confirmed'))
++          if (pendingOrdinary(s))
+             throw Error('上一笔转出仍在核对，请刷新')
+           const same = quote(address, s.utxos, draft.to, draft.amount, s.feePerKb, s.dust)
+           if (JSON.stringify(same) !== JSON.stringify(draft))
+             throw Error('可用资金或手续费发生变化，请重新核对')
++          await checkInputs(current.current!, address, draft.inputs)
++          guard(id)
+           const tx = sign(current.current!, draft)
+           await transmit('preflight', tx)
+           guard(id)
+@@ -503,7 +506,7 @@
+   const online = !!snap && !issue
+   const focused = snap?.history.find((e) => e.txid === selected)
+   const received = snap?.history.find((e) => e.txid === receipt.txid)
+-  const total = snap ? snap.available + snap.pending + snap.immature : 0
++  const total = snap ? snap.available + snap.reserved + snap.pending + snap.immature : 0
+   const backup = () => {
+     download(vault!)
+     notify('已请求下载，请确认文件已保存并妥善保管。')
+@@ -529,7 +532,7 @@
+           </span>
+           <span className="align">
+             <b className={e.delta > 0 ? 'plus' : ''}>
+-              {masked ? '••••' : (e.delta > 0 ? '+' : '') + money(e.delta)}
++              {masked ? '••••' : (e.delta > 0 ? '+' : '') + money(e.delta) + ' 测试币'}
+             </b>
+             <small className={e.state === 'confirmed' ? '' : 'amber'}>
+               {states[e.state]}
+@@ -724,6 +727,25 @@
+             ) : (
+               <small>团队测试链通过本机服务同步。此版本不提供水龙头。</small>
+             )}
++            {!!snap?.reservations.length && (
++              <details className="panel bookings">
++                <summary>
++                  社区备款待核 · {snap.reservations.length} 笔
++                  {snap.reserved>0 && <> · 预留 {masked ? '••••' : money(snap.reserved)} 测试币</>}
++                </summary>
++                <p>签名占用整笔输入，含未确认的找零。已从可用余额扣除，其他可用款项可正常支付。</p>
++                <p>请先用交易编号核对社区原订单。若社区未收到，且订单仍待备款，请从原订单重新授权交付原签名。已取消或另行备款时，请联系团队核账，不要清除本机记录。</p>
++                {snap.reservations.map(r=>(
++                  <div className="panel" key={r.txid}>
++                    <Field label={states[r.state]}>{masked?'••••':money(r.amount)} 测试币（含费）</Field>
++                    <span>社区订单</span><code>{r.orderId}</code>
++                    <span>收款市场地址</span><code>{r.marketAddress}</code>
++                    <span>备款交易编号</span><code>{r.txid}</code>
++                    <CopyButton value={r.txid} text="复制备款交易编号" />
++                  </div>
++                ))}
++              </details>
++            )}
+             {hold && <Notice warning>上一笔转账尚未确认，请查看原交易，勿重复付款。</Notice>}
+             <div className="subhead">
+               <b>最近交易</b>
+@@ -763,13 +785,13 @@
+               />
+             </label>
+             <label>
+-              转账金额
++              转账金额（测试币）
+               <input
+                 inputMode="decimal"
+                 value={amount}
+                 required
+                 onChange={(e) => setAmount(e.target.value)}
+-                placeholder="0.00"
++                placeholder="0.00000000"
+                 maxLength={20}
+               />
+               <small>可用 {money(snap!.available)} 测试币，需预留手续费</small>
+@@ -794,9 +816,9 @@
+               </div>
+               <div className="panel">
+                 <Field label="网络">{__LAB__ ? '本机隔离链 · xctest2' : '团队测试链 · xctest2'}</Field>
+-                <Field label="手续费">{money(draft.fee)}</Field>
+-                <Field label="找零回本钱包">{money(draft.change)}</Field>
+-                <Field label="总支出">{money(draft.amount + draft.fee)}</Field>
++                <Field label="手续费">{money(draft.fee)} 测试币</Field>
++                <Field label="找零回本钱包">{money(draft.change)} 测试币</Field>
++                <Field label="总支出">{money(draft.amount + draft.fee)} 测试币</Field>
+               </div>
+               <button className="btn" disabled={busy} onClick={send}>
+                 <ShieldCheck />
+@@ -842,13 +864,13 @@
+             </div>
+             <div className="panel">
+               {focused.delta < 0 && focused.to && focused.fee != null && (
+-                <Field label="转账金额">{money(-focused.delta - focused.fee)}</Field>
++                <Field label="转账金额">{money(-focused.delta - focused.fee)} 测试币</Field>
+               )}
+               <Field label="交易状态">{states[focused.state]}</Field>
+               <Field label="确认次数">{focused.confirmations}</Field>
+               <Field label="区块高度">{focused.height ?? '—'}</Field>
+               <Field label="记录时间">{date(focused.time)}</Field>
+-              <Field label="整笔手续费">{focused.fee === null ? '—' : money(focused.fee)}</Field>
++              <Field label="整笔手续费">{focused.fee === null ? '—' : money(focused.fee) + ' 测试币'}</Field>
+             </div>
+             {focused.to && (
+               <div className="panel">

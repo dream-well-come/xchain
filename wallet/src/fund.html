@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>社区订单备款 · xChain 钱包</title>
+<link rel="stylesheet" href="assets/fund.css">
+<script defer src="assets/fund.js"></script>
+</head>
+<body>
+<main>
+<header><img src="icon48.png" width="32" height="32" alt=""><b>xChain 钱包</b><span>团队测试链 · xctest2</span></header>
+<h1 id="action">核验订单备款</h1>
+<p class="origin">申请页面　http://127.0.0.1:4197/</p>
+<div id="details" hidden>
+ <section>
+  <small>总支出</small><strong id="total"></strong>
+  <dl>
+   <dt>数据售价</dt><dd id="price"></dd>
+   <dt>预留锁款费</dt><dd id="lockFee"></dd>
+   <dt>预留结算费</dt><dd id="settleFee"></dd>
+   <dt>转入市场账户</dt><dd id="deposit"></dd>
+   <dt>备款手续费</dt><dd id="fundingFee"></dd>
+   <dt>找零回本钱包</dt><dd id="change"></dd>
+  </dl>
+ </section>
+ <div class="body">
+  <h2>买家市场收款地址</h2><code id="to"></code>
+  <p class="notice">备款将转到社区页面绑定的买家市场账户。取消订单后备款仍留在该账户，退款也回到该账户，不会自动退回扩展钱包。已付手续费不退。</p>
+  <h2>付款钱包 · <span id="count"></span></h2><code id="from"></code>
+  <h2>订单编号</h2><code id="order"></code>
+  <h2>买家身份</h2><code id="buyer"></code>
+  <h2>成交条款 SHA-256</h2><code id="terms"></code>
+ </div>
+</div>
+<p id="status" role="status">正在核对团队链和扩展钱包…</p>
+<div id="auth" hidden>
+ <label>收款市场地址末 6 位<input id="suffix" maxlength="6" autocomplete="off" spellcheck="false"></label>
+ <label>扩展钱包密码<input type="password" id="password" autocomplete="off"></label>
+ <label class="confirm"><input id="consent" type="checkbox">我已核对订单、收款市场地址和退款去向，确认由社区提交交易。</label>
+ <button id="review">核对备款</button>
+</div>
+<div id="final" hidden>
+ <strong id="confirmAmount"></strong><code id="confirmAddress"></code>
+ <button id="approve">确认签名并交给社区</button>
+</div>
+<button id="cancel">拒绝申请</button>
+</main>
+</body>
+</html>

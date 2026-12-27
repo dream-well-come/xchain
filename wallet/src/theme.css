@@ -1,0 +1,59 @@
+/* Web3AI light theme for the audited upstream markup. No remote fonts or scripts. */
+:root {
+  color-scheme:light; --green:#2455b8; --muted:#566782; --line:#dce4ef; --bg:white; --card:#f6f8fc;
+  color:#1d2942; background:#f6f8fc; font:14px/1.55 Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+}
+body {background: #f6f8fc;}
+.shell {border-radius:0; background:#fff}
+header {background:#162640; color:#fff; border:0; min-height:64px}
+header .brand, header .icon {color:white}
+header .icon:hover {background:#ffffff20}
+.brand svg {color:#89baff}
+.badge {color:#d9e9ff; background:#ffffff15; font-weight:550}
+.badge i {color:#74debd}
+footer {border-color:var(--line);background:#f8fafe}
+footer .live i {background:#14815d}
+h1,h2 {color:#172947}
+p,.icon,.menu,.subhead .text {color:#445774}
+.icon:hover,.entry:hover,.menu:hover {background:#eef4ff}
+.emblem {background:radial-gradient(ellipse at center,#e3efff 0,transparent 70%)}
+.emblem svg {filter:hue-rotate(51deg) saturate(1.2)}
+input,textarea {border-radius:9px; border-color:#cdd9eb; background:#fff; color:#182b48}
+input:focus,textarea:focus {box-shadow:0 0 0 3px #2455b81a}
+input::placeholder,textarea::placeholder {color:#64748b}
+input::file-selector-button {background:#eaf1ff;color:#1b469e}
+button,.btn {border-radius:9px}
+.btn {background:var(--green);color:white}
+.btn.second {background:#eef4ff;color:#1f4da6;border-color:#d5e3fb}
+.btn:not(:disabled):hover {filter:brightness(.96);box-shadow:none}
+.notice, .message {color:#37537b;background:#eff5ff}
+.warn,.message:not(.good) {color:#8a510d;background:#fff6e5}
+.error {color:#a22623;background:#ffefef}
+.success,.message.good {color:#076246;background:#e6f8f0}
+.amber {color:#96500a}
+code {color:#172b49}
+.heroIcon,.avatar,.entry i {background:#eaf1ff;color:#2455b8}
+.balance {background:linear-gradient(115deg,#193b83,#265fc2);border-color:#234f9b;color:white;border-radius:15px}
+.balance::before {background:repeating-radial-gradient(ellipse 120% 48% at 110% 92%,transparent 0 9px,#c5e1ff99 10px,transparent 11px)}
+.balance .cap,.balance .breakdown,.amount span,.balance .icon {color:#e4f0ff}
+.balance .breakdown {border-color:#ffffff45}
+.big small {color:var(--muted)}
+.entry {border-color:var(--line)}
+.entry i.in {background:#e6f8f0;color:#0f7656}
+.balance .breakdown {grid-template-columns:repeat(3,minmax(0,1fr))}
+.balance .breakdown b {font-size:12px}
+.entry .align, .row strong {overflow-wrap:anywhere;font-variant-numeric:tabular-nums;text-align:right}
+.row > span {flex-shrink:0}
+.bookings summary {cursor:pointer}
+@media(max-width:370px) {
+  .balance .breakdown {grid-template-columns:1fr}
+  .balance .breakdown span {display:flex;align-items:baseline;justify-content:space-between}
+  .amount strong,.big {font-size:24px}
+  .entry .align {font-size:12px}
+}
+.qr {border:1px solid var(--line)}
+@media(min-width:510px) {
+  body {background:radial-gradient(ellipse at 50% 25%,#e4efff 0,transparent 58%),#f6f8fc}
+  .shell {width:440px; min-height:615px; border-radius:18px; border:1px solid #d7e1f0; box-shadow:0 18px 50px #20385814}
+  main {padding:26px 28px}
+}

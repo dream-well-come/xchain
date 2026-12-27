@@ -1,0 +1,193 @@
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -10,7 +10,6 @@
+   Clock3,
+   Copy,
+   Download,
+-  ExternalLink,
+   Eye,
+   EyeOff,
+   FileKey2,
+@@ -25,7 +24,6 @@
+   WifiOff,
+   ScanLine,
+   Info,
+-  ArrowDownToLine,
+ } from 'lucide-react'
+ import { QRCodeSVG } from 'qrcode.react'
+ import { Mark, Emblem } from './brand'
+@@ -210,7 +208,6 @@
+     [syncing, sync] = useState(false)
+   const [fault, fatal] = useState(false)
+   const [recoverable, mark] = useState('')
+-  const [manualCopy, setManualCopy] = useState(false)
+   const address = vault?.address || ''
+   const locked = () => !current.current
+   const guard = (id: number) => {
+@@ -219,24 +216,8 @@
+   function go(next: Page) {
+     fail('')
+     notify('')
+-    setManualCopy(false)
+     show(next)
+     if (next !== 'verify') setDraft(undefined)
+-  }
+-  async function openFaucet() {
+-    if (__LAB__) return link(__FAUCET__ + '/#' + address)
+-    const id = generation.current
+-    try {
+-      await navigator.clipboard.writeText(address)
+-    } catch {
+-      // Never assume the clipboard contains an address after a failed copy.
+-      if (id === generation.current) {
+-        go('receive')
+-        setManualCopy(true)
+-      }
+-      return
+-    }
+-    if (id === generation.current) await link(__FAUCET__)
+   }
+   function lock() {
+     generation.current++
+@@ -657,7 +638,7 @@
+           <div className="stack">
+             <div className="panel">
+               <Server />
+-              <b>{__LAB__ ? '本地隔离节点' : '团队钱包接口'}</b>
++              <b>团队测试链 · 本机钱包接口</b>
+               <code>{__API__}</code>
+               <Field label="同步状态">
+                 {online ? '已同步 · ' + snap?.height : syncing ? '正在同步…' : '待刷新'}
+@@ -665,7 +646,7 @@
+             </div>
+             <Notice>
+               解锁后自动同步，无需配置。钱包密码只在本机使用。
+-              {__LAB__ ? '请保持本地测试服务运行。' : '领取测试币时，请在领取页使用独立密码。'}
++              请保持工作台和本机服务运行。本机不提供水龙头。
+             </Notice>
+             {issue && <Notice warning>{issue}</Notice>}
+             <button className="btn" disabled={syncing} onClick={refresh}>
+@@ -741,14 +722,7 @@
+                 <ChevronRight />
+               </button>
+             ) : (
+-              <>
+-                <button className="message good" onClick={openFaucet}>
+-                  <ArrowDownToLine />
+-                  <span>领取测试币</span>
+-                  <ExternalLink />
+-                </button>
+-                {!__LAB__ && <small>点击会先复制收款地址。请用领取页独立密码登录，再粘贴并核对地址。</small>}
+-              </>
++              <small>团队测试链通过本机服务同步。此版本不提供水龙头。</small>
+             )}
+             {hold && <Notice warning>上一笔转账尚未确认，请查看原交易，勿重复付款。</Notice>}
+             <div className="subhead">
+@@ -770,16 +744,7 @@
+             </div>
+             <code className="address">{address}</code>
+             <CopyButton text="复制地址" value={address} />
+-            {!__LAB__ && (
+-              <small>
+-                {manualCopy ? '自动复制失败，请手动复制上方地址。' : '点击领取会先复制收款地址。'}
+-                请用领取页独立密码登录，再粘贴并核对地址。
+-              </small>
+-            )}
+-            <button className="text" onClick={manualCopy ? () => link(__FAUCET__) : openFaucet}>
+-              领取测试币
+-              <ExternalLink />
+-            </button>
++            <small>本机不提供水龙头，请向付款人出示收款码或地址。</small>
+           </div>
+         )
+       case 'send':
+@@ -894,7 +859,7 @@
+             {focused.txid === recoverable && focused.state === 'unknown' && (
+               <>
+                 <Notice warning>
+-                  请先核对原交易编号。只有服务未收到交易时才能补交原签名。若已受理，请等待确认，勿重新转账。
++                  请先核对原交易编号。服务会核对原交易。仅可补交原签名，请勿重新转账。
+                 </Notice>
+                 <button className="btn second" disabled={busy || !online} onClick={resumePayment}>
+                   仅提交原交易
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -61,7 +61,7 @@
+       r = await send()
+     }
+   } catch {
+-    throw Error(__LAB__ ? '无法连接，请确认本地测试服务已启动' : '无法连接钱包服务，请检查网络')
++    throw Error('无法连接钱包服务，请检查本机工作台与团队链连接')
+   }
+   if (r.status === 401 || r.status === 403) throw new Rejected('钱包服务暂时拒绝连接，请联系管理员')
+   const data = await r.json().catch(() => null)
+@@ -83,9 +83,9 @@
+     s.network !== 'xctest2' ||
+     s.genesis !== genesis ||
+     s.checkpoint !== checkpoint ||
+-    (!__LAB__ && s.teamAnchor !== teamAnchor) ||
++    s.teamAnchor !== teamAnchor ||
+     !units(s.height) ||
+-    s.height < 102 ||
++    s.height < 2073 ||
+     !hex(s.tip)
+   )
+     throw Error('网络或区块校验失败，已暂停转账')
+--- a/src/vault.ts
++++ b/src/vault.ts
+@@ -150,7 +150,10 @@
+ import type { DraftRecord } from './api'
+ type Transfer = Omit<DraftRecord, 'sealed'>
+ function note(v: Transfer) {
+-  return text.encode(JSON.stringify([__API__, v.txid, v.to, v.amount, v.fee, v.time]))
++  // Keep the authenticated v1.2.0 journal format across the R8 to R9 update.
++  // This identifier is metadata only. Network requests go to __API__.
++  const teamJournal = 'https://wallet.xchain-team.workers.dev'
++  return text.encode(JSON.stringify([teamJournal, v.txid, v.to, v.amount, v.fee, v.time]))
+ }
+ // Exact JSON byte prefix from the 1.0.1 and 1.1.0 team manifests. This is
+ // authenticated metadata for decryption only, never a request destination.
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -1,23 +1,13 @@
+ import { defineConfig } from 'vite'
+ 
+-// Build a single-origin package. The lab never silently connects to a team node.
+-const endpoint = (value: string, local: string) => {
+-  const u = new URL(value || local)
+-  if (u.origin !== (value || local) || (u.origin !== local && u.protocol !== 'https:'))
+-    throw Error('需提供不带路径的 HTTPS 地址')
+-  if (u.hostname.replace(/\.$/, '') === 'soa-influenced-inclusion-creatures.trycloudflare.com')
+-    throw Error('旧钱包入口仅可用于核对历史记录，请配置新的固定 HTTPS 地址')
+-  return u.origin
+-}
+-const api = endpoint(process.env.WALLET_ORIGIN || '', 'http://127.0.0.1:24961')
+-const local = api.startsWith('http:')
+-const faucet = endpoint(process.env.FAUCET_ORIGIN || '', 'http://127.0.0.1:24962')
+-if (local !== faucet.startsWith('http:')) throw Error('请同时设置服务和领币地址')
++// HTTP is limited to the local bridge. Require team credentials and anchor checks.
++const api = 'http://127.0.0.1:24961'
+ const icons = Object.fromEntries([16, 32, 48, 128].map((n) => [n, 'icon' + n + '.png']))
+ const manifest = {
+   manifest_version: 3,
+   minimum_chrome_version: '120',
+-  name: 'xChain 钱包 · ' + (local ? '本地测试' : '团队测试'),
++  name: 'xChain 钱包 · Web3AI 联调版',
++  version_name: '1.2.0 · Web3AI R9',
+   version: '1.2.0',
+   description: 'xChain RC2 原生测试币钱包。浏览器内签名、加密备份与恢复。',
+   permissions: ['storage'],
+@@ -34,11 +24,10 @@
+ }
+ export default defineConfig({
+   base: './',
+-  build: { target: 'chrome120', modulePreload: false },
++  build: { rollupOptions: { output: { entryFileNames: 'assets/web3ai-wallet.js' } }, target: 'chrome120', modulePreload: false },
+   define: {
+     __API__: JSON.stringify(api),
+-    __FAUCET__: JSON.stringify(faucet),
+-    __LAB__: JSON.stringify(local),
++    __LAB__: JSON.stringify(false),
+   },
+   plugins: [
+     {

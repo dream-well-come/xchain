@@ -1,0 +1,23 @@
+{
+  "name": "xChain Testnet 2",
+  "network": "xctest2",
+  "rehearsal": true,
+  "profile": "xchain-v1-testnet2",
+  "genesis": "514f3100cc9c337459762a37d658d8c646fadc1b9aa57a282ab6372f00f24d9e",
+  "genesis_time": 1797584400,
+  "address_prefix": "xctesttwo",
+  "signature_context": "XCHAIN-xctest2-tx-v1",
+  "pow_algorithm": "randomx",
+  "target_spacing": 120,
+  "block_floor_bytes": 32000000,
+  "pq_active": true,
+  "expiry_active": true,
+  "pq_check_points": 48000,
+  "expiry_version": 1480785921,
+  "rpc_port": 41832,
+  "p2p_port": 41833,
+  "relay_bytes": {
+    "ordinary": 100000,
+    "large": 32000000
+  }
+}

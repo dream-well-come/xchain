@@ -1,0 +1,35 @@
+{
+  "spec": "experience-asset-pack/0.1",
+  "pack_id": "pack_20261216_001",
+  "title": "MindPack Personal Experience Asset Pack",
+  "author_did": null,
+  "created_at": "2026-12-16T13:16:04.594Z",
+  "updated_at": "2026-12-16T13:16:04.596Z",
+  "stats": {
+    "units_count": 1,
+    "approved_count": 0,
+    "skills_count": 1,
+    "correction_pairs_count": 1,
+    "sources": [
+      "claude_code"
+    ]
+  },
+  "integrity": {
+    "pack_merkle_root": "sha256:6e98584e0cfb0d9cde09db292e1105e913dbb47283bbbe92cbca6a418abae481",
+    "units": [
+      {
+        "unit_id": "exp_20261216_7a843906",
+        "review_status": "pending",
+        "privacy_level": "shareable_redacted",
+        "canonical_content_hash": "sha256:9cd224b343fcece52c843b21b45fb487c54379b8cb82d472dcb059d7aed4ae60",
+        "simhash64": "0x32111a0b0103fc0e",
+        "encrypted_blob_hash": null
+      }
+    ]
+  },
+  "xchain_extension": {
+    "license_mode": null,
+    "trade_mode": null,
+    "encryption_scheme": "aes-256-gcm+scrypt (xchain-keystore/1 compatible)"
+  }
+}

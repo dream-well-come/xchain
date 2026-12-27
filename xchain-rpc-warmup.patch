@@ -1,0 +1,36 @@
+diff --git a/05-testnet/rehearse.py b/05-testnet/rehearse.py
+index 395cca1..6f806bf 100644
+--- a/05-testnet/rehearse.py
++++ b/05-testnet/rehearse.py
+@@ -3,7 +3,7 @@
+ import argparse, hashlib, json, os, sys, subprocess, tempfile, time
+ from pathlib import Path
+ from testnet import PIN, HERE, check_genesis, require, verify, endpoints
+-from xchain import Client, Key, TxInput, TxOutput, Transaction, address, p2pqh, address_script
++from xchain import Client, RPCError, Key, TxInput, TxOutput, Transaction, address, p2pqh, address_script
+ 
+ 
+ def wait(proc, check, timeout=100):
+@@ -12,6 +12,9 @@ def wait(proc, check, timeout=100):
+         require(proc.poll() is None,'unexpected exit')
+         try:
+             if check(): return
++        except RPCError as error:
++            if error.code != -28:
++                raise
+         except (ConnectionError, OSError): pass
+         require(time.monotonic()<end,'timeout')
+         time.sleep(.2)
+diff --git a/SOURCE.sha256 b/SOURCE.sha256
+index c1186d4..ee37298 100644
+--- a/SOURCE.sha256
++++ b/SOURCE.sha256
+@@ -3462,7 +3462,7 @@ bf33f5579d7d00e0f9946ddc86d84e7c98f5130860955945c450a4d83b875d55  05-testnet/REA
+ 888e85644e5e06dcdab4fc54b2b38fd85191fab6dc77d21c9cda1c3c066c6f71  05-testnet/genesis.py
+ f5ffa06f28ba72f11215b762f634ba8c6a31630ad273508521fec993cade5e98  05-testnet/network.json
+ de8019e405d53d75c9179609fa8859d4a6729c20a1af9d553a695cecea8b5f79  05-testnet/protocol_sync.py
+-bb7afb8552a92bf1b17660e8ed524af78f797bff556052256d999ef0431fac0a  05-testnet/rehearse.py
++91f1aa55f0b21f35c70d6fd6b7b5647d260c94b4b02a446e4198da089d0e00ad  05-testnet/rehearse.py
+ cca530d5a6ed02dc329427104df19fdd24978693b80a4cc545cf4a111da9fad7  05-testnet/seed-list.txt
+ 8110bbd5a53d731ab774b50cc29428ae3071aa0a05552e36161b13d253d7ee5d  05-testnet/testnet.py
+ ce9e2f0396283ff7161f1d99bcb99d034bbdabd8bc48608734ef116755a8deb3  NOTICE.md

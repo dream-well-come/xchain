@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>团队钱包登录 · Web3AI</title>
+  <script src="/src/login.js"></script>
+  <link rel="icon" href="/src/mark.svg">
+  <link rel="stylesheet" href="/src/workspace.css">
+  <link rel="stylesheet" href="/src/login.css">
+</head>
+<body>
+  <main>
+    <header><img src="/src/mark.svg" width="34" height="34" alt="">Web3AI<span>xctest2</span></header>
+    <h1>团队测试钱包</h1>
+    <p>登录后，数据市场和钱包将使用同一测试身份。签名由本机授权账户完成，仅使用测试币。</p>
+    <div id="current" hidden>
+      <small>当前身份</small>
+      <b id="role"></b><code id="did"></code>
+      <a class="primary" href="/wallet.html">进入钱包</a>
+      <button type="button" id="logout">退出当前身份</button>
+    </div>
+    <form id="login" autocomplete="off" hidden>
+      <label for="token">团队测试授权码</label>
+      <input type="password" id="token" autocomplete="off" spellcheck="false" maxlength="100" required placeholder="输入本机授权码">
+      <small>在本机团队测试目录的 <code>access.json</code> 中读取对应角色的授权码。请勿输入助记词、私钥或钱包密码。</small>
+      <button class="primary">登录并进入钱包</button>
+    </form>
+    <p id="message" role="status">正在核对当前身份…</p>
+    <aside>同一浏览器配置下的所有标签页共享身份。买卖双方同时操作时，请分别使用普通窗口和无痕窗口，或两个独立浏览器配置。</aside>
+  </main>
+</body>
+</html>

@@ -1,0 +1,186 @@
+// 只在显式指定 RC2 模式时启动 Python SDK。浏览器不接触 RPC 凭证或签名器。
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+import { createCommunity, hasAsset } from '../src/community.js';
+import { createBoard } from '../src/board.js';
+import { teamAuth, TeamError } from './team-auth.mjs';
+import { serveDemo } from '../demo/server.js';
+
+function bridge(args) {
+  const worker = spawn(process.env.XCHAIN_PYTHON || 'python3',
+    ['-B', fileURLToPath(new URL('gateway.py', import.meta.url)), ...args], { stdio: ['pipe','pipe','inherit'] });
+  return gatewayBridge(worker);
+}
+
+// A failed RPC stream has no safe request boundary. Retire it permanently, never replay writes.
+export function gatewayBridge(worker) {
+  const reader = createInterface({ input: worker.stdout });
+  const lines = reader[Symbol.asyncIterator]();
+  let stopped = false, notify;
+  const failed = new Promise(resolve => { notify = resolve; });
+  function stop(unexpected = false) {
+    if (stopped) return;
+    stopped = true;
+    if (unexpected) notify();
+    reader.close();
+    worker.stdin.end();
+  }
+  const fail = () => stop(true);
+  worker.once('error',fail);
+  worker.once('exit',fail);
+  worker.stdin.on('error',fail);
+  worker.stdout.on('error',fail);
+  reader.once('close',fail);
+  async function next() {
+    try {
+      const row = await lines.next();
+      if (row.done || stopped) throw Error();
+      const value = JSON.parse(row.value);
+      if (!value || typeof value !== 'object') throw Error();
+      return value;
+    } catch {
+      fail();
+      throw new TeamError('RC2 服务不可用，请核查原交易，勿重复付款',503);
+    }
+  }
+  let tail = next().then(row => {
+    if (row.ready !== true) throw Error('RC2 未就绪');
+  });
+  function call(data, check) {
+    const result = tail.then(async () => {
+      if (stopped || !worker.stdin.writable) throw new TeamError('RC2 服务已停止，请核对原交易',503);
+      const payload = JSON.stringify(data) + '\n';
+      check?.(); // Last synchronous check, immediately before dispatch to the signer.
+      worker.stdin.write(payload);
+      const response = await next();
+      if (response.error) throw new Error(response.error);
+      if (!Object.hasOwn(response,'result')) {
+        fail();
+        throw new TeamError('响应不完整，请核对原交易',503);
+      }
+      return response.result;
+    });
+    tail = result.catch(() => {});
+    return result;
+  }
+  return { call, ready:tail, failed, stop };
+}
+
+export function watchGateway(server, host, onFailure) {
+  host.failed.then(() => {
+    onFailure();
+    server.close();
+    server.closeAllConnections();
+  });
+}
+
+export async function createHost({ isolated, provider, store }) {
+  if (process.platform === 'win32') throw new Error('RC2 领款服务需要 Unix 套接字与文件锁，请在 Linux、macOS 或 WSL2 中运行');
+  if (!!isolated === !!provider || (provider && !store)) {
+    throw new Error('请指定 --isolated 和节点程序，或 --provider 和宿主模块并配置 XCHAIN_STORE');
+  }
+  process.umask(0o077);
+  const team = provider && process.env.WEB3AI_TEAM === '1'
+    ? teamAuth(process.env.WEB3AI_HOME,Number(process.env.PORT || 4173)) : null;
+  const db = new DatabaseSync(isolated ? ':memory:' : resolve(store));
+  const board = createBoard(db);
+  db.exec('CREATE TABLE IF NOT EXISTS assets (owner TEXT, fingerprint TEXT, body TEXT, PRIMARY KEY(owner,fingerprint))');
+  const assets = did => db.prepare('SELECT body FROM assets WHERE owner=?').all(did).map(r => JSON.parse(r.body));
+  const gateway = bridge(isolated ? ['--isolated', isolated] : ['--provider', provider]);
+  const { call } = gateway;
+  try { await gateway.ready; } catch (e) { gateway.stop(); db.close(); throw e; }
+
+  // 对需求占用和点击重试，在同一宿主内串行重读与提交。
+  let writes = Promise.resolve();
+  let closed = false, healthRead;
+  const queued = (headers, did) => team ? () => team.checkQueued(headers, did) : undefined;
+  function enqueue(task) {
+    const result = writes.then(task);
+    writes = result.catch(() => {});
+    return result;
+  }
+  return {
+    team,
+    failed:gateway.failed,
+    ...(team ? { teamHealth() {
+      if (!healthRead) healthRead = call({op:'teamHealth'}).finally(() => { healthRead = null; });
+      return healthRead;
+    } } : {}),
+    label: isolated ? 'RC2 隔离测试链' : 'RC2 · xctest2',
+    async forRequest(headers, { strictIdentity = false } = {}) {
+      const expected = team?.requireDid(headers);
+      const did = await call({ op:'session', ...(team ? {teamDid:expected} : isolated
+        ? {testDid:headers['x-demo-did'],strictIdentity} : {cookie:headers.cookie || ''}) }, queued(headers, expected));
+      if (team && did !== expected) throw new TeamError('钱包会话已失效',401);
+      const authorized = request => {
+        team?.requireDid(headers,did);
+        return call({ ...request,did }, queued(headers,did));
+      };
+      const guardedBoard = team ? { ...board,
+        post(input) { team.checkQueued(headers,did); return board.post(input); },
+        editDemand(input) { team.checkQueued(headers,did); return board.editDemand(input); },
+        saveSample(text) { team.checkQueued(headers,did); return board.saveSample(text); },
+      } : board;
+      const community = createCommunity({
+        board:guardedBoard, canEditListing:true,
+        snapshot: async () => {
+          const snapshot = await authorized({ op:'snapshot' });
+          if (team && (snapshot.did !== did || snapshot.chain?.team !== true)) throw new TeamError('社区身份待核实',503);
+          return { ...snapshot,assets:assets(did) };
+        },
+        saveAsset(asset) {
+          team?.checkQueued(headers,did);
+          if (!hasAsset(assets(did), asset)) {
+            db.prepare('INSERT INTO assets VALUES (?,?,?)').run(did, asset.fingerprint, JSON.stringify(asset));
+          }
+        },
+        submit: (record, context) => authorized({ op:'submit',record,context }),
+        importRecord: (record, context, txId) => authorized({ op:'importRecord',txId,record,context }),
+      });
+      return {
+        did,
+        chainStatus: () => authorized({ op:'chainStatus' }),
+        wallet: () => authorized({ op:'wallet' }),
+        ...(team ? { walletAction(op,data) {
+          if (!['quote','send','retry'].includes(op)) throw new TeamError('无效的钱包操作');
+          return enqueue(() => authorized({op,data}));
+        } } : {}),
+        read: community.read,
+        readSample: community.readSample,
+        execute(input) {
+          return enqueue(() => community.execute(input));
+        },
+      };
+    },
+    transfer(did, data, headers) {
+      if (team) team.requireDid(headers,did);
+      if (Object.hasOwn(data, 'secret')) throw new Error('禁止提交领取秘密原文，请更新客户端');
+      return call({ op: 'transfer', did, data }, queued(headers,did));
+    },
+    close() {
+      // Ctrl+C can also be forwarded as SIGTERM by the unified launcher.
+      if (closed) return;
+      closed = true;
+      team?.close();
+      gateway.stop();
+      db.close();
+    },
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [, , mode, path] = process.argv;
+  const host = await createHost({ isolated: mode === '--isolated' && path,
+    provider: mode === '--provider' && path, store: process.env.XCHAIN_STORE });
+  const server = serveDemo(host);
+  server.once('close', () => host.close());
+  watchGateway(server,host,() => {
+    console.error('网关子进程意外退出，工作台停止接单。请先核对未确认的交易，再恢复服务。');
+    process.exitCode = 1;
+  });
+  server.on('error', error => { console.error(error.message); host.close(); process.exitCode = 1; });
+  for (const sig of ['SIGINT','SIGTERM']) process.once(sig, () => server.close());
+}
