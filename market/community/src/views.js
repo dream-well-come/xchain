@@ -62,7 +62,8 @@ function header(s, tab, demo) {
   const brand = s.workspace ? '数据市场' : 'DataSovereign';
   const wallet = s.chain?.plugin
     ? `<button class="soft" data-wallet-connect title="xChain Wallet · ${s.chain.team ? '团队测试链' : '本机隔离链'}">${s.chain.guest ? '连接钱包' :
-      `<span>DID ${esc(s.did.slice(0,6))}</span>协议余额 ${coinText(s.chain.protocolBalance)}`}</button>` : '';
+      `<span data-wallet-did title="${esc(s.did)}">DID ${esc(s.did.slice(0,8))}…${esc(s.did.slice(-6))}</span>
+       <span class="protocol-balance">协议余额 ${coinText(s.chain.protocolBalance)}</span>`}</button>` : '';
   return `<header><div class="wrap row">
     <div class="market-title"><div class="brand"><span></span>${brand}</div>${s.workspace ? mindPackLink() : ''}</div>
     <nav>${tabs.map(([key, label]) => action('tab', key, icon(key) + label, tab === key ? 'active' : '')).join('')}</nav>

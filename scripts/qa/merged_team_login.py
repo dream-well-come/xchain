@@ -87,12 +87,43 @@ def check(pw, role):
         assert not user.errors and all((name,200) in checked for name in ('balance','check','status'))
         assert not any(p=='/api/transfer' for p,_,_ in user.events)
         user.page.bring_to_front()
+        did = user.launcher.locator('[data-wallet-did]')
+        for width in (1390, 1260, 1024, 768, 390, 320):
+            user.page.set_viewport_size({'width':width,'height':850})
+            expect(did).to_be_visible()
+            assert did.inner_text()=='DID '+user.did[:8]+'…'+user.did[-6:]
+            assert did.get_attribute('title')==user.did
+            assert did.evaluate("""el => {
+                const box = el.getBoundingClientRect()
+                return box.left >= 0 && box.right <= innerWidth && el.scrollWidth <= el.clientWidth + 1 &&
+                    el.closest('header').scrollWidth <= innerWidth
+            }""")
+            expect(user.launcher.locator('.protocol-balance')).to_be_visible()
         user.launcher.click()
+        panel = user.page.locator('[data-plugin-panel]')
+        expect(panel.locator('[data-current-did]')).to_have_text(user.did)
+        expect(panel).to_contain_text('1 小时')
+        # A disposable in-page clipboard keeps the host clipboard unchanged.
+        user.page.evaluate("""() => {
+            Object.defineProperty(navigator, 'clipboard', { configurable:true, value:{
+                writeText: async text => { if (window.denyCopy) throw Error(); window.copied = text }
+            }})
+        }""")
+        panel.locator('[data-copy-did]').click()
+        expect(panel.locator('[role=status]')).to_contain_text('已复制完整 DID')
+        assert user.page.evaluate('window.copied')==user.did
+        user.page.evaluate('window.denyCopy=true')
+        panel.locator('[data-copy-did]').click()
+        expect(panel.locator('[role=status]')).to_contain_text('手动复制')
+        expect(panel.locator('[data-current-did]')).to_have_text(user.did)
+        print('PASS DID on six screen widths, full value, copy and denied fallback',flush=True)
         user.page.locator('[data-disconnect]').click()
         user.page.locator('[data-plugin-panel]').wait_for(state='hidden')
         assert any(path=='/api/plugin/logout' and code==200 for path,code,_ in user.events)
         user.did = None
         assert user.state()['chain']['guest']
+        expect(user.launcher).to_have_text('连接钱包')
+        expect(user.page.locator('[data-wallet-did], [data-current-did]')).to_have_count(0)
         print('PASS',role,'2.2 signed login, original DID, paid order, community portfolio, logout',flush=True)
         return True
 

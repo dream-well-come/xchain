@@ -145,14 +145,33 @@ export function showWallet(preserveDraft) {
         : '<p>首次登记可领取 1 测试币。隔离链重启后，身份、订单和余额会清空。</p>')+
       '<details><summary>安装插件</summary><p>下载并解压插件。在 Chrome 的扩展程序管理页开启开发者模式，选择「加载已解压的扩展程序」，选中含 manifest.json 的目录。</p>'+
       (teamPluginOrigin ? '<p>已有旧版请先下载加密备份，保留原资料。官方 Team 独立版不支持网页授权。</p>' : '')+'<p>插件 ID<br><code>'+build.id+'</code></p><p>SHA-256<br><code>'+build.sha256+'</code></p></details>' :
-      '<h3>协议可用余额 · '+coinText(current.chain.protocolBalance)+'</h3><div>当前 DID</div><code>'+esc(current.did)+'</code>'+
+      '<div class="row"><b>当前 DID</b><button type="button" class="link" data-copy-did>复制 DID</button></div>'+
+      '<code data-current-did>'+esc(current.did)+'</code>'+
+      '<small>本次登录自签名授权成功起有效 1 小时，刷新不会延长。</small>'+
+      '<h3>协议可用余额 · '+coinText(current.chain.protocolBalance)+'</h3>'+
       (teamPluginOrigin ? '<p>本页仅显示协议账户可用金额。团队订单需单独预分配，普通地址余额不能直接用于新单备款。</p>' : '')+
-      '<p>总余额、转账和收款码请在 Chrome 工具栏的 xChain Wallet 中查看。断开社区登录后，插件中的网站权限仍可单独管理。</p>')+
+      '<p>请在 Chrome 工具栏打开 xChain Wallet 查看总余额、转账或收款。'+
+      (teamPluginOrigin ? '领取测试币请点插件首页的「领取测试币」。' : '')+
+      '断开社区登录后，插件中的网站权限仍可单独管理。</p>')+
     '<p role="status" aria-live="polite"></p><footer class="row">'+
     (guest ? '<a class="soft" href="/wallet-extension.zip" download>下载插件</a><button type="button" class="primary" data-connect-now>连接并授权 DID</button>' :
       '<button type="button" class="outline" data-disconnect>断开连接</button>')+'</footer></form>';
-  const button = modal.querySelector('[type=button]');
+  const button = modal.querySelector(guest ? '[data-connect-now]' : '[data-disconnect]');
   const status = modal.querySelector('[role=status]');
+  if (!guest) {
+    const copy = modal.querySelector('[data-copy-did]');
+    const did = modal.querySelector('[data-current-did]').textContent;
+    copy.onclick = async () => {
+      if (busy || copy.disabled || current.did !== did) return;
+      copy.disabled = true;
+      try {
+        await navigator.clipboard.writeText(did);
+        status.textContent = '已复制完整 DID。';
+      } catch {
+        status.textContent = '无法访问剪贴板，请选中上方完整 DID 后手动复制。';
+      } finally { copy.disabled = false; }
+    };
+  }
   modal.addEventListener('cancel',event => { if (busy) event.preventDefault(); });
   modal.addEventListener('submit',event => {
     event.stopPropagation();

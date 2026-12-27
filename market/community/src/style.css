@@ -403,12 +403,22 @@ body:has(> .ds), body.workspace-market { margin: 0; background: #f6f8fc; }
   [data-plugin-panel] [role=status] small { display:block; line-height:1.6; }
   [data-plugin-panel] a.soft { text-decoration:none; border-radius:8px; }
   [data-wallet-connect] { max-width:100%; white-space:normal; }
+  [data-wallet-connect]:has([data-wallet-did]) {
+    flex-direction:column; gap:1px; padding:6px 12px; line-height:17px;
+  }
+  [data-wallet-did] {
+    display:flex; align-items:center; gap:6px; white-space:nowrap;
+    font:600 13px/18px ui-monospace, Menlo, monospace;
+  }
+  [data-wallet-did]::before { content:""; width:6px; height:6px; border-radius:50%; background:#119467; }
+  [data-wallet-connect] .protocol-balance { font-size:12px; font-weight:450; font-variant-numeric:tabular-nums; }
+  [data-plugin-panel] [data-current-did] { display:block; user-select:all; line-height:1.6; padding:9px 12px; }
   @container community (max-width: 1120px) {
-    [data-wallet-connect] span { display:none; }
-    .session:has([data-wallet-connect]) small { display:none; }
+    .session:has([data-wallet-connect]) > small { display:none; }
   }
   @container community (max-width: 460px) {
-    [data-wallet-connect] { padding-inline:8px; font-size:12px; }
+    [data-wallet-connect], [data-wallet-connect]:has([data-wallet-did]) { padding-inline:8px; font-size:12px; }
+    [data-wallet-did] { font-size:12px; }
     .session:has([data-wallet-connect]) { margin-left:auto; }
     [data-plugin-panel] footer { flex-wrap:wrap; }
   }

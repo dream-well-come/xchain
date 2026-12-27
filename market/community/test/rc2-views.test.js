@@ -17,6 +17,28 @@ function fixture() {
       amount: listing.price, commission: '100000', sellerNet: '900000', lockFee: '50000', settleFee: '50000' }] };
 }
 
+test('插件登录后各市场页显示当前 DID 首尾和协议余额，访客仅显示连接入口', () => {
+  const s = fixture();
+  s.trades = [];
+  const did = '12345678'+'a'.repeat(50)+'abcdef';
+  for (const team of [true,false]) {
+    Object.assign(s.chain, {plugin:true, team, isolated:!team, protocolBalance:'100000'});
+    for (const tab of ['plaza','demands','trades']) {
+      const header = () => render(s, { tab }).split('</header>')[0];
+      s.did = did;
+      s.chain.guest = false;
+      const signed = header();
+      assert.ok(signed.includes('data-wallet-did title="'+did+'">DID 12345678…abcdef'));
+      assert.match(signed,/协议余额 0\.001 测试币/);
+      s.did = 'visitor';
+      s.chain.guest = true;
+      const guest = header();
+      assert.match(guest,/连接钱包/);
+      assert.doesNotMatch(guest,/data-wallet-did|12345678|协议余额/);
+    }
+  }
+});
+
 test('RC2 隔离链才可切换身份，发布、评估和需求展示支持的方式与金额下限', () => {
   const s = fixture();
   const header = () => render(s, { tab: 'trades' }, true);

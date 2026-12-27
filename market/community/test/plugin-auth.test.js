@@ -74,6 +74,32 @@ async function start(service) {
   return {cookie,authorize:()=>request(service,'plugin/authorize',cookie,{id:'login',result:{}},h)};
 }
 
+for (const mode of ['team','isolated']) {
+  test(mode+' 的 DID 登录从授权成功起固定有效一小时，读写均不续期',async t => {
+    let now=Date.now();
+    t.mock.method(Date,'now',()=>now);
+    const service=pluginFor(mode,{did});
+    const h=mode==='team' ? teamHeaders : {};
+    const challenge=await start(service);
+    assert.equal(service.requireDid({cookie:challenge.cookie}),'visitor');
+    now+=30_000;
+    const login=await challenge.authorize();
+    assert.match(login.cookie,/Max-Age=3600;/);
+    const cookie=login.cookie.split(';')[0];
+    now+=3_599_999;
+    assert.equal(service.requireDid({cookie}),did);
+    for (const data of [null,{type:'list'}]) {
+      const response=await request(service,'community',cookie,data,h);
+      assert.equal(response.handled,false);
+      assert.equal(response.cookie,undefined);
+    }
+    now++;
+    assert.equal(service.requireDid({cookie}),'visitor');
+    assert.throws(()=>service.checkQueued({cookie},did),{code:401});
+    await assert.rejects(request(service,'community',cookie,{type:'list'},h),{code:401});
+  });
+}
+
 test('团队与隔离钱包各自绑定唯一端口，不能共享登录会话或退出状态',async () => {
   for (const [port, mode] of [[4178,'isolated'],[4179,'team'],[4197,'team'],[4178,'unknown']]) {
     assert.throws(()=>pluginAuth(()=>{},port,mode));

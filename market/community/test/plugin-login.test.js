@@ -7,7 +7,7 @@ async function login(t, mode) {
   let signedIn = false, loaded = false;
   const modal = {
     dataset:{}, addEventListener() {}, setAttribute() {}, showModal() {},
-    querySelector(selector) { return selector === '[type=button]' ? button : status; }
+    querySelector(selector) { return selector === '[data-connect-now]' ? button : status; }
   };
   const did = 'a'.repeat(64);
   const mock = {
