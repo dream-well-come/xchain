@@ -220,7 +220,9 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     if (state.chain?.plugin) {
       const next = refund ? '请在钱包插件中核对并批准退款。' :
         trade.fundingPending || expired ? '本次仅签署锁款交易，复用原备款。' :
-          state.chain.team ? '团队订单仅使用预分配资金。请在插件中签署备款，等待出块确认后单独签署锁款。取消订单不退备款费。' :
+          state.chain.team ? (state.chain.walletAccount
+            ? '直接使用钱包可用余额。请核对金额和找零，备款到账后在原订单确认锁款。取消订单不退备款费。'
+            : '要使用领取的测试币，请升级团队钱包并重新登录。原订单可继续使用已备资金。') :
             '请先在钱包插件中备款，再单独确认锁款。备款后取消订单仍需支付备款费。';
       steps.append(Object.assign(document.createElement('p'), {textContent:next}));
     } else if (state.chain?.team) {

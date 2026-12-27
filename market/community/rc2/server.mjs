@@ -149,7 +149,10 @@ export async function createHost({ isolated, provider, store }) {
       const community = createCommunity({
         board:guardedBoard, canEditListing:true,
         snapshot: async () => {
-          const snapshot = await authorized({ op:'snapshot', ...(plugin?.mode==='team' && !withBalance ? {withBalance:false} : {}) });
+          // The signed-in extension supplies the combined spendable amount.
+          // Do not block market reads on the older protocol-only RPC scan.
+          const skipBalance = plugin?.mode === 'team' && (!withBalance || plugin.walletAccount(headers));
+          const snapshot = await authorized({ op:'snapshot', ...(skipBalance ? {withBalance:false} : {}) });
           if (plugin && (snapshot.did !== did || snapshot.chain?.plugin !== true ||
               snapshot.chain.isolated !== (plugin.mode === 'isolated') ||
               snapshot.chain.team !== (plugin.mode === 'team'))) throw new TeamError('插件网络与当前社区身份不符',503);
@@ -173,7 +176,12 @@ export async function createHost({ isolated, provider, store }) {
           if (!['quote','send','retry'].includes(op)) throw new TeamError('无效的钱包操作');
           return enqueue(() => authorized({op,data}));
         } } : {}),
-        read: community.read,
+        async read() {
+          const state = await community.read();
+          const account = plugin?.walletAccount(headers);
+          if (account && state.did === did) state.chain.walletAccount = account;
+          return state;
+        },
         readSample: community.readSample,
         execute(input) {
           if (plugin) {
@@ -189,7 +197,8 @@ export async function createHost({ isolated, provider, store }) {
       const approval = plugin ? data._approval : undefined;
       if (plugin) delete data._approval;
       if (Object.hasOwn(data, 'secret')) throw new Error('禁止提交领取秘密原文，请更新客户端');
-      return call({ op: 'transfer', did, data, approval }, queued(headers,did));
+      const capability = plugin?.walletAccount(headers) ? {walletOrderFunding:true} : {};
+      return call({ op: 'transfer', did, data, approval, ...capability }, queued(headers,did));
     },
     close() {
       // Ctrl+C can also be forwarded as SIGTERM by the unified launcher.

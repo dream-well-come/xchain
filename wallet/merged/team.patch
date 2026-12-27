@@ -96,6 +96,66 @@
        if (result.txid === j.txid && ['pending', 'detached'].includes(result.state))
          state = result.state
      } catch {
+--- a/src/fundingJournal.ts
++++ b/src/fundingJournal.ts
+@@ -5,6 +5,7 @@
+ import type { DraftRecord } from './api'
+ import type { Coin } from './core'
+ import type { Portfolio } from './portfolio'
++import type { Route } from './routes'
+ import { isHex, requireOk } from './protocol/check'
+
+ export type FundingDraft = DraftRecord & { inputs: string[] }
+@@ -24,7 +25,8 @@
+   if (Object.keys(record).length === 1) return
+   const draft = record as FundingDraft
+   requireOk(
+-    draft.sealed &&
++    (draft.route === undefined || draft.route === 'community') &&
++      draft.sealed &&
+       Array.isArray(draft.inputs) &&
+       draft.inputs.length > 0 &&
+       draft.inputs.length <= 26 &&
+@@ -45,7 +47,11 @@
+   return draft
+ }
+
+-export async function applyFundingHolds(view: Portfolio, retryId?: string): Promise<Portfolio> {
++export async function applyFundingHolds(
++  view: Portfolio,
++  retryId?: string,
++  route: Route = 'community',
++): Promise<Portfolio> {
+   const own = prefix(view.address, view.account)
+   const local = chrome.storage.local
+   const keys =
+@@ -54,13 +60,15 @@
+   view.submitting = 0
+   if (!ids.length) return view
+   const records = await local.get(ids)
+-  const history = new Map(view.history.map((e) => [e.txid, e]))
++  // A remote ordinary-only view must respect already signed funding inputs.
++  // It cannot release a hold or vouch for another attempt at the original order.
++  const history = route === 'community' ? new Map(view.history.map((e) => [e.txid, e])) : undefined
+   const held = new Set<string>()
+   const closed: Record<string, { txid: string }> = {}
+   for (const id of ids) {
+     const draft = pending(records[id])
+     if (!draft) continue
+-    const entry = history.get(draft.txid)
++    const entry = history?.get(draft.txid)
+     if (
+       entry &&
+       ((entry.state === 'confirmed' && entry.confirmations > 0) ||
+@@ -69,7 +77,7 @@
+       closed[id] = { txid: draft.txid }
+       continue
+     }
+-    if (id !== retryId) for (const input of draft.inputs) held.add(input)
++    if (route !== 'community' || id !== retryId) for (const input of draft.inputs) held.add(input)
+   }
+   if (Object.keys(closed).length) await local.set(closed)
+   // Never count an input twice after the node starts reporting the spend.
 --- a/src/main.tsx
 +++ b/src/main.tsx
 @@ -30,7 +30,8 @@
@@ -637,17 +697,138 @@
    const view = (
      combined ? raw : { ...raw, account: descriptor.account, reserved: [], locked: 0 }
    ) as Portfolio
+@@ -62,7 +64,7 @@
+     )
+   )
+     throw invalid()
+-  return combined ? applyFundingHolds(view, retryId) : view
++  return applyFundingHolds(view, retryId, route)
+ }
+
+ export function hasAccountInput(q: Quote, from: string, account: Account) {
 --- a/src/protocol/check.ts
 +++ b/src/protocol/check.ts
-@@ -9,7 +9,7 @@
+@@ -9,7 +9,8 @@
  import { encodeDigest } from '../core'
  import { ACCOUNT_PROGRAM } from './rc2'
 
 -export const origins = ['http://127.0.0.1:4178', 'http://127.0.0.1:4179']
-+export const origins = ['http://127.0.0.1:4178']
++import { communities } from '../routes'
++export const origins = communities
  export const actions = [
    'connect',
    'signMessage',
+@@ -93,6 +94,7 @@
+     'INVALID',
+   )
+ }
++export const protocolFee = 50_000
+ const maxMoney = 2100000000000000
+ function natural(n: number, max = maxMoney, min = 1) {
+   return Number.isSafeInteger(n) && n >= min && n <= max
+@@ -163,7 +165,7 @@
+   } else if (req.action === 'fundOrder') {
+     shape(p, 'amount termsHash')
+     requireOk(
+-      'amount' in p && natural(p.amount, maxMoney - 50000, 100001) && fingerprint(p.termsHash),
++      'amount' in p && natural(p.amount, maxMoney - protocolFee, 2 * protocolFee + 1) && fingerprint(p.termsHash),
+       'INVALID',
+     )
+   } else if (req.action === 'signMessage') {
+@@ -328,6 +330,7 @@
+ const money = (n: number) => coins(n) + ' 测试币'
+ export function inspect(req: RequestV1, keys: Keys, height: number, origin: string) {
+   validateRequest(req)
++  // fundOrder has no site-supplied transaction. It must use reviewFunding, never signRequest.
+   requireOk(req.action !== 'fundOrder', 'INVALID')
+   requireOk(origins.includes(origin), 'ORIGIN')
+   const a = keys.account,
+@@ -359,7 +362,7 @@
+     first = out[0]
+   const own = '76a820' + a.keys[0] + '88bd',
+     fee = prev.amount - out.reduce((v, o) => v + o.amount, 0)
+-  requireOk(natural(fee) && fee === 50000)
++  requireOk(natural(fee) && fee === protocolFee)
+   const lock = req.action === 'signLock',
+     ret = req.action === 'signRefund'
+   requireOk(tx.sequence === 0xfffffffe || (!lock && !ret && tx.sequence === 0xffffffff))
+@@ -408,7 +411,7 @@
+       buyer = p.refundAccount
+     const redeem = condition(p),
+       deadline = p.block + 36
+-    requireOk(p.fee === 50000)
++    requireOk(p.fee === protocolFee)
+     requireOk(
+       !a.keys.includes(p.claimant) &&
+         !a.keys.includes(p.refundKey) &&
+--- a/src/protocol/funding.ts
++++ b/src/protocol/funding.ts
+@@ -1,18 +1,22 @@
+ import { sha256 } from '@noble/hashes/sha2.js'
+ import { bytesToHex } from '@noble/hashes/utils.js'
+ import { paymentPending, money } from '../api'
+-import { walletBalance, hasAccountInput, combinedEnabled } from '../portfolio'
++import { walletBalance, hasAccountInput } from '../portfolio'
++import { communities } from '../routes'
++import { followerApi } from '../network'
+ import { planSpend, signSpend } from '../spend'
+ import { pack, unpack } from '../vault'
+ import { type Bundle } from '../unified'
+-import { type Snapshot, type Row, requireOk, Failure } from './check'
++import { type Snapshot, type Row, requireOk, Failure, protocolFee, validateRequest } from './check'
+ import { sameBranch, type Context } from './state'
+ import type { Quote } from '../core'
+ import { fundingId, outpoint, priorFunding } from '../fundingJournal'
+
+ const hash = (s: string) => bytesToHex(sha256(new TextEncoder().encode(s)))
+ export async function reviewFunding(c: Context, b: Bundle, s: Snapshot) {
+-  requireOk(combinedEnabled(), 'NETWORK')
++  validateRequest(c.request)
++  requireOk(communities.includes(c.origin), 'ORIGIN')
++  requireOk(__FOLLOWER__ && !__LAB__ && __API__ === followerApi, 'NETWORK')
+   const p = c.request.params
+   requireOk(
+     c.request.action === 'fundOrder' && 'amount' in p && s.status === 'active' && s.did,
+@@ -20,7 +24,7 @@
+   )
+   const from = b.ordinary.address
+   const id = fundingId(from, s.address, s.did, p.termsHash)
+-  const funds = await walletBalance(from, s.account, id)
++  const funds = await walletBalance(from, s.account, id, 'community')
+   sameBranch(funds, s)
+   requireOk(funds.account === s.address && !(await paymentPending(funds)), 'WAITING')
+   const prior = await priorFunding(id)
+@@ -50,7 +54,11 @@
+     throw new Failure('BALANCE')
+   }
+   const digest = hash(JSON.stringify([c.origin, s.did, p.termsHash, quote]))
+-  requireOk(!prior || prior.to === digest, 'WAITING')
++  requireOk(quote.fee === protocolFee && quote.amount === p.amount)
++  requireOk(
++    !prior || (prior.to === digest && prior.amount === quote.amount && prior.fee === quote.fee),
++    'WAITING',
++  )
+   const coins = (v: number) => money(v) + ' 测试币'
+   const daily = hasAccountInput(quote, from, s.account)
+   const rows: Row[] = [
+@@ -63,6 +71,9 @@
+         : '普通收款',
+     ],
+     ['备款至本人的协议账户', s.address],
++    ['商品金额', coins(quote.amount - 2 * protocolFee)],
++    ['锁款费', coins(protocolFee)],
++    ['结算费', coins(protocolFee)],
+     ['备款金额（含锁款和结算费用）', coins(quote.amount)],
+     ['本次备款手续费', coins(quote.fee)],
+     ['本单合计占用', coins(quote.amount + quote.fee)],
+@@ -97,6 +108,7 @@
+   const entry = await pack(
+     ordinary,
+     {
++      route: 'community',
+       txid: tx.txid,
+       to: f.digest,
+       amount: f.quote.amount,
 --- a/src/protocol/popup.css
 +++ b/src/protocol/popup.css
 @@ -79,9 +79,12 @@
@@ -716,6 +897,15 @@
    sameBranch,
    wallet,
    type Context,
+@@ -57,7 +59,7 @@
+ }
+ const note = {
+   connect:
+-    '允许该来源查询公开身份、账户、独立退款公钥及链状态。每次签字都要单独确认，连接不会登记身份。',
++    '允许该来源查询公开身份、账户、独立退款公钥及链状态。登录后可读取钱包合并可用余额，不含普通收款地址。每次签字都要单独确认，连接不会登记身份。',
+   signMessage: '此签名可能授权业务或确认交易条款。请在原网页核实用途和内容，钱包只能核对摘要。',
+   fundOrder:
+     '本次从可用余额备款到自己的协议账户，网页会收到并提交本次签名交易，可见付款来源、金额和找零。备款手续费不退。之后仍需单独核对和确认锁款。若放弃，可在钱包资产明细中转回未锁定的备款。',
 @@ -203,6 +205,7 @@
  async function review(
    c: Context,
@@ -724,7 +914,13 @@
  ): Promise<{
    s: Awaited<ReturnType<typeof identity>>
    rows: Row[]
-@@ -220,6 +223,7 @@
+@@ -215,11 +218,13 @@
+   if (c.request.action === 'connect' && !('registration' in c.request.params)) return info
+   checkGrant(c, s)
+   if (c.request.action === 'fundOrder') {
++    beforeQuery?.()
+     const funding = await reviewFunding(c, bundle, s)
+     return { s, rows: funding.rows, digest: funding.digest, funding }
    }
    const review = inspect(c.request, w.keys, s.height, c.origin)
    if (c.request.action !== 'signMessage') {
@@ -732,7 +928,7 @@
      const remote = await query(
        w.keys,
        c.request,
-@@ -239,8 +243,43 @@
+@@ -239,8 +244,43 @@
    el('form').hidden = true
    if (token) await post('fail', { code }).catch(() => {})
  }
@@ -777,11 +973,13 @@
    requireOk(c, 'EXPIRED')
    const { request: r, origin } = c
    validateRequest(r)
-@@ -250,29 +289,102 @@
+@@ -250,29 +290,105 @@
    const lock = r.action === 'signLock'
    const login =
      r.action === 'signMessage' && 'purpose' in r.params && r.params.purpose === 'session'
 +  const identityRequest = connect || register || login
++  const funding = r.action === 'fundOrder'
++  const refreshPreview = identityRequest || funding
    document.body.classList.toggle('login-request', login)
 +  document.body.classList.toggle('register-request', register)
    text('origin', origin)
@@ -807,7 +1005,7 @@
 +    const deadline = Math.min(c.ends, Date.now() + 35000)
 +    const progress = (message?: string) => {
 +      ensureActive()
-+      requireOk(checking && (!identityRequest || Date.now() < deadline), 'UNAVAILABLE')
++      requireOk(checking && (!refreshPreview || Date.now() < deadline), 'UNAVAILABLE')
 +      if (message) text(target, message)
 +    }
 +    let repeated = false
@@ -821,7 +1019,7 @@
 +      return read(progress)
 +    }
 +    try {
-+      const result = identityRequest
++      const result = refreshPreview
 +        ? await bounded(readConsistent(run), deadline - Date.now())
 +        : await run()
 +      progress()
@@ -832,7 +1030,7 @@
 +  }
 +  function canRetry(e: unknown) {
 +    const code = problem(e)
-+    return identityRequest && (code === 'NETWORK' || code === 'UNAVAILABLE')
++    return refreshPreview && (code === 'NETWORK' || code === 'UNAVAILABLE')
 +  }
 +  async function waitForRetry(e: unknown) {
 +    ensureActive()
@@ -859,7 +1057,8 @@
 +          progress(identityRequest ? '正在查询链上 DID 状态…' : '正在检查账户与链上记录…')
 +          const initial = local.bundle
 +            ? await review(c, local.bundle, () =>
-+                progress(register ? '正在核对 DID 登记交易和手续费…' : '正在核对链上交易…'),
++                progress(funding ? '正在核对可用余额和订单费用…' :
++                  register ? '正在核对 DID 登记交易和手续费…' : '正在核对链上交易…'),
 +              )
 +            : null
 +          return { local, w, initial }
@@ -890,7 +1089,16 @@
      : note[r.action]
    const detail: Row[] = []
    let presented: Row[] = []
-@@ -329,19 +441,8 @@
+@@ -282,7 +398,7 @@
+       const paused = !['active', 'unregistered'].includes(s.status)
+       warning =
+         (paused ? '当前身份暂停新业务。' : '') +
+-        '本次仅向上述网页验证登录身份，不支付资金，也不会签署挂单或订单。'
++        '本次签名用于登录，不支付资金，也不会签署挂单或订单。允许此网站在签名后 1 小时内读取合并可用余额，可在钱包中撤销。'
+       el('notice').classList.toggle('login', !paused)
+     }
+     if (
+@@ -329,19 +445,8 @@
    text('approve', approve)
    el('reject').onclick = cancel
    el('form').hidden = false
@@ -911,7 +1119,7 @@
      for (const [id, expected] of Object.entries({ origin, title, notice: warning, approve })) {
        requireOk(el(id).checkVisibility() && el(id).textContent === expected)
      }
-@@ -352,10 +453,104 @@
+@@ -352,10 +457,104 @@
      }
      if (lock) requireOk(field('rights').checked && field('rights').checkVisibility(), 'DENIED')
    }
@@ -924,7 +1132,7 @@
 +    if (!changed) sameBranch(a, b)
 +    requireOk(a.did === b.did && a.status === b.status && a.address === b.address, 'IDENTITY')
 +    requireOk(reviewed.digest === initial.digest)
-+    if (identityRequest) {
++    if (identityRequest || funding) {
 +      requireOk(
 +        a.network === b.network &&
 +          a.publicKey === b.publicKey &&
@@ -1017,7 +1225,7 @@
      pending = true
      field('approve').disabled = true
      const delay = field('delay').valueAsNumber
-@@ -392,16 +587,32 @@
+@@ -392,16 +591,33 @@
        }
        const approveRequest = async () => {
          const use = bundle.protocol
@@ -1042,7 +1250,8 @@
 +              })
 +            : await review(c, bundle)
 +        } catch (err) {
-+          if (!canRetry(err)) throw err
++          // Funding can retry its read-only preview, never an approval.
++          if (!identityRequest || !canRetry(err)) throw err
 +          // End this submission and clear unlocked material in finally before
 +          // the user can request another public preview.
 +          void retryPreview(err).catch(stop)
@@ -1060,7 +1269,7 @@
          }
          await alive()
          if (local.bundle) {
-@@ -411,7 +622,8 @@
+@@ -411,7 +627,8 @@
                JSON.stringify(current.w) === JSON.stringify(w),
              'IDENTITY',
            )
@@ -1070,7 +1279,7 @@
            await saveBundle(bundle, local, verifyConsent)
          }
          verifyConsent()
-@@ -440,7 +652,7 @@
+@@ -440,7 +657,7 @@
  }
  text(
    'mode',
@@ -1099,7 +1308,15 @@
  import { validNetwork } from '../network'
 
  export type Wallet = { keys: Keys; boxes: Vault[]; api: string }
-@@ -41,7 +44,7 @@
+@@ -23,6 +26,7 @@
+   status: string
+   api: string
+   epoch?: string
++  balanceUntil?: number
+ }
+ export type Context = {
+   request: RequestV1
+@@ -41,7 +45,7 @@
    const data = await chrome.storage.local.get([key, 'unifiedEpoch'])
    const grant = data[key] as Grant | undefined
    if (
@@ -1108,7 +1325,7 @@
      typeof data.unifiedEpoch === 'string' &&
      grant.epoch === data.unifiedEpoch
    )
-@@ -62,9 +65,9 @@
+@@ -62,9 +66,9 @@
  async function readStatusOrCheck(body?: string) {
    const signal = AbortSignal.timeout(12000)
    const request = () =>
@@ -1120,7 +1337,7 @@
        credentials: 'omit',
        redirect: 'error',
        cache: 'no-store',
-@@ -142,11 +145,40 @@
+@@ -142,11 +146,40 @@
    )
    return data
  }
@@ -1165,6 +1382,12 @@
    const session =
 --- a/src/protocol/worker.ts
 +++ b/src/protocol/worker.ts
+@@ -1,4 +1,4 @@
+-import { combinedEnabled } from '../portfolio'
++import { combinedEnabled, walletBalance } from '../portfolio'
+ // 来源白名单、请求寿命及逐站授权需独立专家审查。
+ import {
+   address,
 @@ -6,6 +6,7 @@
    Failure,
    fromSender,
@@ -1189,12 +1412,23 @@
 -  p.reply(code ? fail(p.request.id, code) : { v: 1, id: p.request.id, ok: true, result })
 +  const follows = p.request.action === 'connect' && !('registration' in p.request.params)
 +  p.reply(code ? fail(p.request.id, code) : {
-+    v: 1, id: p.request.id, ok: true, result, ...(follows ? { registrationFollow: true } : {}),
++    v: 1, id: p.request.id, ok: true, result, ...(follows ? { registrationFollow: true, walletOrderFunding: true } : {}),
 +  })
    if (p.windowId !== undefined) void chrome.windows.remove(p.windowId).catch(() => {})
  }
  function ensure(p: Pending) {
-@@ -90,7 +94,7 @@
+@@ -72,7 +76,9 @@
+     'DENIED',
+   )
+   ensure(p)
+-  await chrome.storage.local.set({ [key]: { ...grant, epoch } })
++  // Fast reconnects never grant, refresh or move balance access to another DID.
++  const balanceUntil = grant.balanceUntil ?? (p.grant?.did === grant.did ? p.grant?.balanceUntil : 0) ?? 0
++  await chrome.storage.local.set({ [key]: { ...grant, epoch, balanceUntil } })
+   requireOk((await grantFor(p.origin))?.epoch === epoch, 'DENIED')
+   if (p.closed) await chrome.storage.local.remove(key)
+   ensure(p)
+@@ -90,7 +96,7 @@
    const connect = r.action === 'connect' && !('registration' in r.params)
    if (!connect) requireOk(p.grant, 'DENIED')
    if (connect && p.grant && w) {
@@ -1203,17 +1437,44 @@
      requireOk(s.address === p.grant.address, 'IDENTITY')
      await navigator.locks.request('xchain-vault', () => allow(p, grantOf(s)))
      return finish(p, undefined, combinedEnabled() ? { ...s, walletFunding: true } : s)
-@@ -110,14 +114,50 @@
+@@ -110,14 +116,76 @@
    requireOk(win?.id !== undefined, 'UNAVAILABLE')
    p.windowId = win.id
  }
 -chrome.runtime.onMessageExternal.addListener((request: RequestV1, sender, reply) => {
++// A balance read must not block a user-initiated signature. Only return the
++// aggregate, never the ordinary address, the ledger, or any individual inputs.
++let readingBalance = false
++async function availableFor(origin: string) {
++  const grant = await grantFor(origin)
++  const bundle = (await inventory()).bundle
++  requireOk(grant?.balanceUntil && grant.balanceUntil > Date.now() && grant.status === 'active' && grant.did && bundle &&
++    grant.address === address(bundle.protocol.keys.account), 'DENIED')
++  const funds = await walletBalance(bundle.ordinary.address, bundle.protocol.keys.account)
++  requireOk(funds.account === grant.address && Number.isSafeInteger(funds.available) &&
++    funds.available >= 0 && funds.available <= 21000000e8, 'MISMATCH')
++  requireOk(grant.balanceUntil > Date.now() && JSON.stringify(grant) === JSON.stringify(await grantFor(origin)) &&
++    bundle.proof === (await inventory()).bundle?.proof, 'DENIED')
++  return { address:grant.address, did:grant.did, network:'xctest2',
++    available:funds.available, height:funds.height, tip:funds.tip }
++}
 +let opening = false
-+type ShowRegistration = Omit<RequestV1,'action'> & ({ action:'openRegistration' } | { action:'registrationStatus' })
++type ShowRegistration = Omit<RequestV1,'action'> & ({ action:'openRegistration' } | { action:'registrationStatus' } | { action:'walletBalance' })
 +chrome.runtime.onMessageExternal.addListener((request: RequestV1 | ShowRegistration, sender, reply) => {
    const id = isHex(request?.id, 16) ? request.id : ''
    try {
      const origin = fromSender(sender)
++    if (request?.action === 'walletBalance') {
++      shape(request, 'v id network action params')
++      shape(request.params, '')
++      requireOk(id && request.v === 1, 'INVALID')
++      requireOk(request.network === 'xctest2', 'NETWORK')
++      requireOk(!active && !readingBalance && !opening, 'BUSY')
++      readingBalance = true
++      void availableFor(origin).then(result => reply({v:1,id,ok:true,result}))
++        .catch(e => reply(fail(id,problem(e)))).finally(() => { readingBalance = false })
++      return true
++    }
 +    // No site-provided address, amount, or transaction. Only the authorized
 +    // top-level market can read progress or open the wallet. Never grant access
 +    // from a poll, send any ordinary balance, or unlock a signing key here.
@@ -1248,7 +1509,6 @@
 +      return true
 +    }
      validateRequest(request)
-+    requireOk(request.action !== 'fundOrder', 'INVALID')
      if (active && Date.now() >= active.ends) finish(active, 'EXPIRED')
      if (active && active.origin === origin && active.request.id === id) throw new Failure('REPLAY')
 -    requireOk(!active, 'BUSY')
@@ -1256,6 +1516,30 @@
      const p: Pending = {
        request,
        origin,
+@@ -180,6 +248,10 @@
+               p.grant && JSON.stringify(await grantFor(p.origin)) === JSON.stringify(p.grant),
+               'DENIED',
+             )
++            const r = p.request
++            if (r.action === 'signMessage' && 'purpose' in r.params &&
++                r.params.purpose === 'session' && p.grant.status === 'active')
++              await allow(p, { ...p.grant, balanceUntil:Date.now() + 3600000 })
+           }
+           ensure(p)
+           finish(p, undefined, message.result)
+--- a/src/spend.ts
++++ b/src/spend.ts
+@@ -14,9 +14,8 @@
+   type Coin,
+   type Quote,
+ } from './core'
+-import { address, isHex, program, type Account } from './protocol/check'
++import { address, isHex, program, protocolFee as FUNDING_FEE, type Account } from './protocol/check'
+
+-const FUNDING_FEE = 50_000
+ const feeFor = (size: number, rate: number) => Math.ceil((size * rate) / 1000)
+ const protocolInput = (redeem: Uint8Array) => INPUT_BYTES + 1 + 3 + redeem.length
+ const protocolScript = (redeem: Uint8Array) => 'aa20' + hex(sha256(sha256(redeem))) + '87'
 --- a/src/unified.ts
 +++ b/src/unified.ts
 @@ -1,3 +1,4 @@

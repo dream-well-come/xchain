@@ -15,7 +15,7 @@ from market import Market, Wallet, register
 from plugin import Approval, Portal
 from terms import MarketError
 from test_market import Node
-from test_web_proof import EphemeralKey, LOCAL, TX, account
+from test_web_proof import EphemeralKey, LOCAL, TEAM, TX, account
 
 
 class OfflineNode(Node):
@@ -41,6 +41,8 @@ class Device(EphemeralKey):
 
 
 class PluginTradeTests(unittest.TestCase):
+    origin = LOCAL
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -52,7 +54,8 @@ class PluginTradeTests(unittest.TestCase):
         # 保留宿主自带的访客身份，买卖双方必须独立通过插件登录。
         guest, wallet = self.register_identity()
         self.market = Market(self.chain, {guest: wallet}, self.worker.signer.pubkey, self.worker.hold)
-        self.portal = Portal(self.market, self.node, LOCAL)
+        self.portal = (Portal(self.market, None, TEAM, team_home=Path(tmp.name))
+                       if self.origin==TEAM else Portal(self.market, self.node, LOCAL))
         self.devices = {}
         self.seller, self.buyer = self.login(), self.login()
         self.sale = dict(seller=self.seller, fingerprint='dataset-v1:' + sha256(b'fixture').hex(),
@@ -84,7 +87,7 @@ class PluginTradeTests(unittest.TestCase):
                         address=script_address(acct.redeem), height=self.chain.height, tip=self.chain.tip)
         prompt = self.portal.connect(snapshot)['prompt']
         self.assertEqual(prompt['params']['purpose'], 'session')
-        self.assertEqual(self.portal.authorize(key.reply(prompt)), dict(did=did))
+        self.assertEqual(self.portal.authorize(key.reply(prompt,self.origin)), dict(did=did))
         self.devices[did] = key, refund
         return did
 
@@ -93,10 +96,16 @@ class PluginTradeTests(unittest.TestCase):
         acct = self.market.wallets[self.buyer].account
         key = self.devices[self.buyer][0] if self.protocol else Key.generate()
         script = acct.lock if self.protocol else p2pqh(key.pubkey)
-        coin = self.node.credit(params['amount'] + 50_000, script)
+        # Model a faucet payment. Only the requested principal and fees go to
+        # the order, with ordinary change returning to the original address.
+        total = params['amount'] + 50_000
+        coin = self.node.credit(100 * 100_000_000 if self.origin==TEAM and not self.protocol else total, script)
         self.chain.sync()
         note = Record.data_hash(bytes.fromhex(params['termsHash']))
-        outputs = [TxOutput(params['amount'], acct.lock), TxOutput(0, note.script)]
+        outputs = [TxOutput(params['amount'], acct.lock)]
+        if coin.value > total:
+            outputs.append(TxOutput(coin.value-total,script))
+        outputs.append(TxOutput(0,note.script))
         tx = Transaction([TxInput(coin.txid, coin.vout)], outputs)
         if self.protocol:
             # 只用协议日常权限，整笔交易不含普通地址输入。
@@ -111,7 +120,7 @@ class PluginTradeTests(unittest.TestCase):
         action, params = prompt['action'], prompt['params']
         if action == 'signMessage':
             self.assertEqual(params['purpose'], expected)
-            return key.reply(prompt)
+            return key.reply(prompt,self.origin)
         self.assertEqual((did, action), (self.buyer, expected))
         if action == 'fundOrder':
             result = self.fund_order(params)
@@ -133,6 +142,8 @@ class PluginTradeTests(unittest.TestCase):
         signer = self.market.wallets[did].signer
         transfer = 'action' in data
         args = dict(op='transfer', data=data) if transfer else dict(op='submit', record=data, context={})
+        if transfer and self.origin==TEAM:
+            args['walletOrderFunding'] = True
 
         def invoke(receipt):
             with signer.operation(did, args, receipt):
@@ -188,6 +199,13 @@ class PluginTradeTests(unittest.TestCase):
         funding = self.transfer(self.buyer, 'lock', 'fundOrder', **fields)
         self.assertEqual(funding['status'], 'fundingPending')
         sent = self.node.sent
+        if self.origin==TEAM:
+            # Team mode cannot mine. The order must wait for a separately
+            # observed block and an independent lock approval, including retries.
+            self.assertIn(funding['txId'], self.node.pool)
+            self.assertEqual(self.transfer(self.buyer,'lock',**fields), funding)
+            self.assertEqual(self.node.sent,sent)
+            self.node.mine()
         lock = self.transfer(self.buyer, 'lock', 'signLock', **fields)
         self.assertEqual(lock['status'], 'pending')
         self.assertEqual(self.node.sent, sent + 1)
@@ -261,6 +279,11 @@ class PluginTradeTests(unittest.TestCase):
 
     def test_protocol_funding_settlement_and_timeout_refund(self):
         self.two_orders(protocol=True)
+
+
+class TeamBalanceTradeTests(PluginTradeTests):
+    """Same two devices and sales on the team path, without allocations.json."""
+    origin = TEAM
 
 
 if __name__ == '__main__':

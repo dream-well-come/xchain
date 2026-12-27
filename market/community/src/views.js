@@ -1,5 +1,5 @@
 import { mindPackLink } from './mindpack-entry.js';
-import { coinText } from './coins.js';
+import { coinText, walletBalanceText } from './coins.js';
 import { esc, icon, action, dataTitle, nameOf, money, stars, when, modelSelect } from './ui.js';
 import { licenses, modes, deliveries, responsesFor, fitsAsset, canSample, canEditListing, canEditDemand, identityIssue, offchainListings, settlementRangeIssue } from './community.js';
 import { available, paginate, tagStats } from './tags.js';
@@ -63,7 +63,7 @@ function header(s, tab, demo) {
   const wallet = s.chain?.plugin
     ? `<button class="soft" data-wallet-connect title="xChain Wallet · ${s.chain.team ? '团队测试链' : '本机隔离链'}">${s.chain.guest ? '连接钱包' :
       `<span data-wallet-did title="${esc(s.did)}">DID ${esc(s.did.slice(0,8))}…${esc(s.did.slice(-6))}</span>
-       <span class="protocol-balance">协议余额 ${coinText(s.chain.protocolBalance)}</span>`}</button>` : '';
+       <span class="protocol-balance" data-wallet-balance>${walletBalanceText(s.chain)}</span>`}</button>` : '';
   return `<header><div class="wrap row">
     <div class="market-title"><div class="brand"><span></span>${brand}</div>${s.workspace ? mindPackLink() : ''}</div>
     <nav>${tabs.map(([key, label]) => action('tab', key, icon(key) + label, tab === key ? 'active' : '')).join('')}</nav>

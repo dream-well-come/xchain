@@ -159,6 +159,9 @@ class Trial:
     def run(self):
         user = self.seller
         form, before = self.guest_login()
+        label = user.launcher.locator('[data-wallet-balance]')
+        expect(label).to_have_text(qa.re.compile(r'^可用 [0-9.]+ 测试币$'), timeout=65000)
+        available = label.inner_text()
         self.publish(form)
         self.withdraw()
         after = user.state()
@@ -166,14 +169,15 @@ class Trial:
                                ('withdraw',False),('withdraw',True)]
         assert sorted(l['id'] for l in before['listings']) == sorted(l['id'] for l in after['listings'])
         assert sorted(t['id'] for t in before['trades']) == sorted(t['id'] for t in after['trades'])
-        assert before['chain']['protocolBalance'] == after['chain']['protocolBalance']
+        assert before['chain']['walletAccount'] == after['chain']['walletAccount'] == user.address
+        expect(label).to_have_text(available, timeout=65000)
         assert not user.errors
         user.launcher.click()
         user.page.locator('[data-disconnect]').click()
         user.page.locator('[data-plugin-panel]').wait_for(state='hidden')
         user.did = None
         assert user.state()['chain']['guest']
-        print('PASS listings, orders and protocol balance unchanged, seller logged out', flush=True)
+        print('PASS listings, orders and available balance unchanged, seller logged out', flush=True)
 
 
 def main():
@@ -199,10 +203,10 @@ def main():
     qa.EXTENSION = qa.EXTENSION.with_name('dist-unified')
     qa.SERVICE = qa.SITE
     manifest = json.loads((qa.EXTENSION/'manifest.json').read_bytes())
-    assert manifest['version'] == '2.2.3'
+    assert manifest['version'] == '2.2.4'
     assert manifest['externally_connectable']['matches'] == [qa.SITE+'/*']
     with sync_playwright() as pw, qa.actor(pw, 'seller') as seller:
-        worker = next(w for w in seller.ctx.service_workers if w.url == qa.PREFIX+'protocol-unified-2.2.3.js')
+        worker = next(w for w in seller.ctx.service_workers if w.url == qa.PREFIX+'protocol-unified-2.2.4.js')
         assert worker.evaluate('chrome.runtime.getManifest().version') == manifest['version']
         print('Checking local team market, QA wallet', manifest['version'], flush=True)
         Trial(seller).run()

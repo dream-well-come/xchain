@@ -32,6 +32,14 @@ function formatUnits(units) {
 }
 
 export const coinText = value => coins(value) + ' 测试币';
+// The extension already includes spendable protocol income in the total.
+export function walletBalanceText(chain) {
+  if (!chain.team) return '协议余额 ' + coinText(chain.protocolBalance);
+  if (!chain.walletAccount) return '升级钱包查看余额';
+  if (chain.balanceIssue) return '余额待核对';
+  if (chain.walletAvailable == null) return '余额同步中…';
+  return '可用 ' + coinText(chain.walletAvailable);
+}
 export function marketCoins(value) {
   if (typeof value !== 'bigint' && !Number.isSafeInteger(value) &&
       !(typeof value === 'string' && /^-?[0-9]+$/.test(value))) throw Error('测试币金额无效');

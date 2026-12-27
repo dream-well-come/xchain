@@ -1,0 +1,231 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+const did = 'a'.repeat(64), address = 'xctesttwo:pve6cgvhvvhz60lfwqwkw9nzv89nrhrphgw6avhs0fw6quna4rx06yvtsahs7';
+const balance = {network:'xctest2', did, address, height:3400, tip:'b'.repeat(64), available:10_000_000_000};
+
+// Exercise the real session, dialog handlers and extension message envelope without a wallet or network.
+async function fixture(t, {team = true, legacy = false, guest = false} = {}) {
+  const requests = [], posts = [], controls = new Map(), labels = [{},{}], note = {};
+  const modal = {
+    dataset:{}, addEventListener() {}, setAttribute() {}, showModal() {},
+    querySelector(key) {
+      if (key === '[data-refresh-balance]' && !this.innerHTML.includes('data-refresh-balance')) return null;
+      if (!controls.has(key)) controls.set(key,{});
+      return controls.get(key);
+    }
+  };
+  const state = {did:guest ? 'visitor' : did, chain:{plugin:true, team, isolated:!team, guest,
+    height:3400, protocolBalance:'100000', walletAccount:team && !legacy && !guest ? address : undefined}};
+  const mock = {state, modal, labels, note, requests, posts, reloads:0,
+    reply:() => ({result:balance}), actions:() => requests.map(r => r.action)};
+  const globals = {
+    location:{origin:'http://127.0.0.1:' + (team ? 4178 : 4179), reload() { mock.reloads++; }},
+    document:{createElement:() => modal, addEventListener() {}, hidden:false,
+      querySelector:key => key === '#community' ? {append(){}} : key === '[data-balance-note]' ? note : null,
+      querySelectorAll:key => key === '[data-wallet-balance]' ? labels : []},
+    self:globalThis, top:globalThis,
+    chrome:{runtime:{async sendMessage(_, request) {
+      requests.push(request);
+      return {v:1, id:request.id, ok:true, ...await mock.reply(request)};
+    }}},
+    async fetch(path, opts) {
+      posts.push({path, body:JSON.parse(opts.body)});
+      if (path === '/api/plugin/connect')
+        return Response.json({prompt:{id:'login', action:'signMessage', params:{purpose:'session'}}});
+      return Response.json({did});
+    }
+  };
+  for (const [key,value] of Object.entries(globals)) {
+    const before = Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{value,configurable:true});
+    t.after(() => before ? Object.defineProperty(globalThis,key,before) : delete globalThis[key]);
+  }
+  const plugin = await import('../src/plugin-wallet.js?balance=' + crypto.randomUUID());
+  return {...plugin, mock};
+}
+
+test('团队钱包自动读取已到账总额且不重复加协议收入，刷新市场保留余额，手动刷新同步更新两处', async t => {
+  const {mock,useWallet,refreshBalance,showWallet} = await fixture(t);
+  let now = 100_000;
+  t.mock.method(Date,'now',() => now);
+  const pending = Promise.withResolvers();
+  mock.reply = () => pending.promise;
+  useWallet(mock.state);
+  const first = refreshBalance(true);
+  assert.deepEqual(mock.actions(),['walletBalance']);
+  assert.deepEqual(mock.requests[0].params,{});
+  assert.equal(mock.state.chain.walletAvailable,null);
+  pending.resolve({result:balance});
+  await first;
+  assert.equal(mock.state.chain.walletAvailable,'10000000000');
+  assert.deepEqual(mock.labels.map(n => n.textContent),['可用 100 测试币','可用 100 测试币']);
+  showWallet();
+  assert.match(mock.modal.innerHTML,/data-wallet-balance>可用 100 测试币/);
+  assert.doesNotMatch(mock.modal.innerHTML,/协议余额|协议可用余额/);
+  const next = {...mock.state, chain:{...mock.state.chain, walletAvailable:null}};
+  now += 9999;
+  useWallet(next);
+  assert.equal(next.chain.walletAvailable,'10000000000');
+  assert.equal(mock.requests.length,1);
+  mock.reply = () => ({result:{...balance, available:1}});
+  now++;
+  await refreshBalance();
+  assert.equal(next.chain.walletAvailable,'1');
+  assert.equal(mock.labels[0].textContent,'可用 0.00000001 测试币');
+  mock.reply = () => ({result:{...balance, available:0}});
+  const button = mock.modal.querySelector('[data-refresh-balance]');
+  const manual = button.onclick();
+  assert.equal(button.disabled,true);
+  await manual;
+  assert.equal(button.disabled,false);
+  assert.deepEqual(mock.labels.map(n => n.textContent),['可用 0 测试币','可用 0 测试币']);
+  assert.equal(mock.note.textContent,'');
+  assert.deepEqual(mock.actions(),Array(3).fill('walletBalance'));
+  assert.deepEqual(mock.posts,[]);
+});
+
+test('身份、网络、区块或金额不符及插件异常均不伪造零余额，恢复后清除提示', async t => {
+  const {mock,useWallet,refreshBalance} = await fixture(t);
+  useWallet(mock.state);
+  await refreshBalance();
+  const invalid = [{network:'mainnet'}, {address:'other'}, {did:'d'.repeat(64)}, {height:3399}, {height:3400.5},
+    {tip:'0'.repeat(64)}, {tip:'invalid'}, {available:-1}, {available:'0'}, {available:null},
+    {available:0.1}, {available:2_100_000_000_000_001}];
+  for (const reply of [
+    ...invalid.map(patch => () => ({result:{...balance,...patch}})),
+    () => ({id:'wrong', result:balance}), () => { throw Error('offline'); },
+    () => ({ok:false, error:{code:'BUSY'}})
+  ]) {
+    mock.reply = reply;
+    await refreshBalance(true);
+    assert.equal(mock.state.chain.walletAvailable,null);
+    assert.deepEqual(mock.labels.map(n => n.textContent),['余额待核对','余额待核对']);
+    assert.ok(mock.note.textContent);
+  }
+  assert.match(mock.note.textContent,/稍后会自动刷新/);
+  mock.reply = () => ({result:{...balance, height:3401, available:2_100_000_000_000_000}});
+  await refreshBalance(true);
+  assert.equal(mock.labels[0].textContent,'可用 21000000 测试币');
+  assert.equal(mock.note.textContent,'');
+  assert.ok(mock.actions().every(a => a === 'walletBalance'));
+});
+
+test('后台页不发起查询，旧账户延迟返回的余额不能写入新账户', async t => {
+  const {mock,useWallet,refreshBalance} = await fixture(t);
+  document.hidden = true;
+  useWallet(mock.state);
+  await refreshBalance(true);
+  assert.deepEqual(mock.requests,[]);
+  document.hidden = false;
+  const pending = Promise.withResolvers();
+  mock.reply = () => pending.promise;
+  const first = refreshBalance(true);
+  const next = {...mock.state, chain:{...mock.state.chain, walletAccount:'other'}};
+  useWallet(next);
+  const updated = Promise.withResolvers();
+  mock.reply = () => updated.promise;
+  pending.resolve({result:balance});
+  await first;
+  assert.equal(next.chain.walletAvailable,null);
+  assert.notEqual(mock.labels[0].textContent,'可用 100 测试币');
+  assert.deepEqual(mock.actions(), ['walletBalance', 'walletBalance']);
+  updated.resolve({result:{...balance,address:'other',available:10}});
+  await refreshBalance(true);
+  assert.equal(next.chain.walletAvailable,'10');
+});
+
+test('余额超时不弹签名，迟到回执不覆盖用户重新刷新的结果', async t => {
+  const {mock,useWallet,refreshBalance} = await fixture(t);
+  const pending = Promise.withResolvers();
+  let rejectTimeout;
+  t.mock.method(globalThis,'setTimeout',fn => { rejectTimeout = fn; });
+  mock.reply = () => pending.promise;
+  useWallet(mock.state);
+  const first = refreshBalance();
+  rejectTimeout();
+  await first;
+  assert.equal(mock.labels[0].textContent,'余额待核对');
+  mock.reply = () => ({result:{...balance,available:7}});
+  await refreshBalance(true);
+  pending.resolve({result:balance});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(mock.state.chain.walletAvailable,'7');
+  assert.deepEqual(mock.actions(),['walletBalance','walletBalance']);
+});
+
+for (const [name,options,action] of [
+  ['团队新会话',{},'fundOrder'], ['团队旧会话',{legacy:true},'signFunding'], ['隔离链',{team:false},'fundOrder']
+]) test(name + '仅允许对应的备款指令，签名、退款和锁款不可混用', async t => {
+  const {mock,useWallet,refreshBalance,showWallet,approve} = await fixture(t,options);
+  useWallet(mock.state);
+  await refreshBalance(true);
+  showWallet();
+  if (options.legacy || options.team === false) {
+    assert.deepEqual(mock.requests,[]);
+    assert.doesNotMatch(mock.modal.innerHTML,/data-refresh-balance|data-wallet-balance/);
+    if (options.legacy) {
+      assert.match(mock.modal.innerHTML,/下载新版插件/);
+      assert.doesNotMatch(mock.modal.innerHTML,/协议可用余额/);
+    } else assert.match(mock.modal.innerHTML,/协议可用余额 · 0\.001 测试币/);
+  } else assert.deepEqual(mock.actions(),['walletBalance']);
+  const start = mock.requests.length;
+  const prompt = {id:'order', action, params:{order:'T'}};
+  const wrong = action === 'fundOrder' ? 'signFunding' : 'fundOrder';
+  for (const [request,actor,kind] of [
+    [{...prompt,action:wrong},did,'lock'], [prompt,'other','lock'], [prompt,did,'refund'],
+    [{...prompt,action:'signRefund'},did,'lock'], [{...prompt,action:'signLock'},did,'seal'],
+    [{action:'signMessage',params:{purpose:'session'}},did,'seal']
+  ]) await assert.rejects(approve(request,actor,kind),/请核对当前身份/);
+  assert.equal(mock.requests.length,start);
+  const pending = Promise.withResolvers();
+  mock.reply = () => pending.promise;
+  const approval = approve(prompt,did,'lock');
+  await assert.rejects(approve(prompt,did,'lock'),/请核对当前身份/);
+  await refreshBalance(true);
+  assert.equal(mock.requests.length,start+1);
+  pending.resolve({result:{approved:true}});
+  assert.deepEqual(await approval,{id:'order',result:{approved:true}});
+  for (const [action,kind] of [['signLock','lock'],['signRefund','refund'],['signMessage','seal']])
+    await approve({...prompt,action},did,kind);
+  assert.deepEqual(mock.actions().slice(start),[action,'signLock','signRefund','signMessage']);
+  assert.deepEqual(mock.requests[start].params,prompt.params);
+});
+
+for (const [name,team,capability] of [
+  ['团队新版',true,true], ['未声明',true,undefined], ['明确关闭',true,false],
+  ['字符串',true,'true'], ['隔离链',false,true]
+]) test('登录只转交团队钱包明确声明的订单备款能力 · ' + name, async t => {
+  const {mock,useWallet,refreshBalance,showWallet,approve} = await fixture(t,{team,guest:true});
+  const snapshot = {network:'xctest2',did,address,status:'active',walletFunding:true,
+    publicKey:'public',refundPublicKey:'refund',height:balance.height,tip:balance.tip};
+  mock.reply = ({action}) => action === 'connect'
+    ? {result:{...snapshot,walletOrderFunding:true}, registrationFollow:capability !== undefined, walletOrderFunding:capability} : {result:{signature:'ok'}};
+  useWallet(mock.state);
+  await refreshBalance(true);
+  await assert.rejects(approve({action:'fundOrder'},'visitor','lock'),/请核对当前身份/);
+  showWallet();
+  assert.doesNotMatch(mock.modal.innerHTML,/data-refresh-balance|data-wallet-balance/);
+  await mock.modal.querySelector('[data-connect-now]').onclick();
+  assert.equal(mock.reloads,1);
+  assert.deepEqual(mock.actions(),['connect','signMessage','connect']);
+  assert.deepEqual(mock.posts.map(p => p.path),['/api/plugin/connect','/api/plugin/authorize']);
+  const expected = team && capability === true ? {...snapshot,walletOrderFunding:true} : snapshot;
+  assert.deepEqual(mock.posts[0].body,{snapshot:expected});
+});
+
+test('待登记阶段不发送订单备款能力，错误的登录挑战不能代替登记请求', async t => {
+  const {mock,useWallet,showWallet} = await fixture(t,{guest:true});
+  const snapshot = {network:'xctest2',did:null,address,status:'unregistered',walletFunding:true};
+  const registrationTxId = 'e'.repeat(64);
+  mock.reply = ({action}) => action === 'connect'
+    ? {result:snapshot,registrationFollow:true,walletOrderFunding:true}
+    : {result:{address,did:null,phase:'ready',registrationTxId}};
+  useWallet(mock.state);
+  showWallet();
+  await mock.modal.querySelector('[data-connect-now]').onclick();
+  assert.deepEqual(mock.posts,[{path:'/api/plugin/connect',body:{snapshot:{...snapshot,registrationTxId}}}]);
+  assert.deepEqual(mock.actions(),['connect','registrationStatus']);
+  assert.equal(mock.reloads,0);
+  assert.match(mock.modal.querySelector('[role=status]').textContent,/登记请求不符/);
+});

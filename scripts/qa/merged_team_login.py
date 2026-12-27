@@ -10,7 +10,7 @@ from playwright.sync_api import expect, sync_playwright
 import lite_team_trade as qa
 
 
-def check(pw, role):
+def check(pw, role, ordinary=False):
     with qa.actor(pw,role) as user:
         checked = []
         prefix = qa.SITE + '/api/extension/v1/'
@@ -30,6 +30,19 @@ def check(pw, role):
                 return route.abort()
             return route.continue_()
 
+        def community(route):
+            req = route.request
+            # Do not advertise the original QA seller's files as online during this read.
+            if req.method == 'POST' and req.url == qa.SITE+'/api/presence':
+                return route.fulfill(json={})
+            if req.method != 'GET' and not (req.method == 'POST' and req.url in (
+                    qa.SITE+'/api/plugin/connect',qa.SITE+'/api/plugin/authorize',qa.SITE+'/api/plugin/logout')):
+                print('Blocked write',req.url.split('?')[0].rsplit('/',1)[-1][:25],flush=True)
+                user.errors.append('unexpected community operation')
+                return route.abort()
+            return route.continue_()
+
+        user.ctx.route(qa.SITE + '/api/**',community)
         user.ctx.route(qa.SITE + '/api/extension/**',readonly)
 
         def observe(response):
@@ -54,15 +67,15 @@ def check(pw, role):
                         name != 'check' or req.post_data_json['action']!='connect'):
                     user.errors.append('unexpected wallet action')
         user.ctx.on('response',observe)
-        worker=next(w for w in user.ctx.service_workers if w.url==qa.PREFIX+'protocol-unified-2.2.3.js')
+        worker=next(w for w in user.ctx.service_workers if w.url==qa.PREFIX+'protocol-unified-2.2.4.js')
         meta=worker.evaluate("""async () => [chrome.runtime.getManifest().version,
           !!(await chrome.storage.local.get('unifiedWallet')).unifiedWallet]""")
         print(role, 'Chrome version and existing QA device',meta,flush=True)
-        assert meta == ['2.2.3',True]
+        assert meta == ['2.2.4',True]
         try:
             user.login()
         except Exception:
-            print('Checked endpoints', checked[-7:],flush=True)
+            print('Checked endpoints', checked[-7:],user.errors[-3:],flush=True)
             status=user.page.locator('[data-plugin-panel] [role=status]')
             if status.count():
                 msg=status.inner_text()
@@ -72,19 +85,26 @@ def check(pw, role):
                 print('Login UI',qa.re.sub('[^一-鿿，。 ]','',msg)[:100],flush=True)
             raise
         state=user.state()
-        order, = (o for o in state['trades'] if o['id']==qa.record['order'])
-        assert order['status']=='confirmed' and order['settlement']=='claimed' and order['delivered']
-        assert order['txId']==qa.record['txId']
-        expected=100000 if role=='seller' else 0
-        assert int(state['chain']['protocolBalance'])==expected
-        page=user.ctx.new_page()
-        page.goto(qa.PREFIX+'index.html')
-        assert page.url==qa.PREFIX+'index.html'
-        page.locator('input[name=pass]').fill(user.secret)
-        page.get_by_role('button',name='解锁',exact=True).click()
-        expect(page.locator('#wallet-route')).to_have_value('community',timeout=25000)
-        expect(page.locator('.amount strong')).to_have_text('0.001' if expected else '0',timeout=45000)
-        assert not user.errors and all((name,200) in checked for name in ('balance','check','status'))
+        assert state['chain']['walletAccount']==user.address and 'protocolBalance' not in state['chain']
+        expected = '0.00011115' if ordinary else '0.001' if role=='seller' else '0'
+        label = '可用 ' + expected + ' 测试币'
+        expect(user.launcher.locator('[data-wallet-balance]')).to_have_text(label,timeout=65000)
+        if ordinary:
+            # Confirmed trades from other parties are public market history.
+            assert not any(user.did in (o.get('buyer'),o.get('seller')) for o in state['trades'])
+        else:
+            order, = (o for o in state['trades'] if o['id']==qa.record['order'])
+            assert order['status']=='confirmed' and order['settlement']=='claimed' and order['delivered']
+            assert order['txId']==qa.record['txId']
+            page=user.ctx.new_page()
+            page.goto(qa.PREFIX+'index.html')
+            assert page.url==qa.PREFIX+'index.html'
+            page.locator('input[name=pass]').fill(user.secret)
+            page.get_by_role('button',name='解锁',exact=True).click()
+            expect(page.locator('#wallet-route')).to_have_value('community',timeout=25000)
+            expect(page.locator('.amount strong')).to_have_text(expected,timeout=45000)
+            assert ('balance',200) in checked
+        assert not user.errors and all((name,200) in checked for name in ('check','status'))
         assert not any(p=='/api/transfer' for p,_,_ in user.events)
         user.page.bring_to_front()
         did = user.launcher.locator('[data-wallet-did]')
@@ -103,6 +123,11 @@ def check(pw, role):
         panel = user.page.locator('[data-plugin-panel]')
         expect(panel.locator('[data-current-did]')).to_have_text(user.did)
         expect(panel).to_contain_text('1 小时')
+        refresh = panel.locator('[data-refresh-balance]')
+        refresh.click()
+        expect(refresh).to_be_enabled(timeout=45000)
+        expect(panel.locator('[data-wallet-balance]')).to_have_text(label,timeout=10000)
+        print('PASS header and refreshed dialog',label,flush=True)
         # A disposable in-page clipboard keeps the host clipboard unchanged.
         user.page.evaluate("""() => {
             Object.defineProperty(navigator, 'clipboard', { configurable:true, value:{
@@ -124,13 +149,15 @@ def check(pw, role):
         assert user.state()['chain']['guest']
         expect(user.launcher).to_have_text('连接钱包')
         expect(user.page.locator('[data-wallet-did], [data-current-did]')).to_have_count(0)
-        print('PASS',role,'2.2 signed login, original DID, paid order, community portfolio, logout',flush=True)
+        assert not user.errors
+        print('PASS',role,'signed login, original DID,', 'ordinary funds' if ordinary else 'paid order', 'and logout',flush=True)
         return True
 
 
 def main():
-    if not __debug__ or sys.argv[1:]!=['--team-login']:
-        raise SystemExit('Specify --team-login with assertions enabled')
+    ordinary = sys.argv[1:]==['--check-ordinary']
+    if not __debug__ or not ordinary and sys.argv[1:]!=['--team-login']:
+        raise SystemExit('Specify --team-login or --check-ordinary with assertions enabled')
     os.umask(0o077)
     assert qa.HOME.is_absolute() and qa.HOME==qa.HOME.resolve()
     qa.private(qa.HOME,True)
@@ -138,15 +165,18 @@ def main():
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     qa.devices.update(qa.read('devices.json'))
     qa.record.update(qa.read(qa.RECEIPT.name))
-    assert qa.record['verified'] and qa.record['delivered'] and qa.record['network']=='xctest2'
+    if ordinary:
+        assert set(qa.devices) == {'seller'} and qa.HASH.fullmatch(qa.record['sellerRegistration'])
+    else:
+        assert qa.record['verified'] and qa.record['delivered'] and qa.record['network']=='xctest2'
     qa.EXTENSION=qa.EXTENSION.with_name('dist-unified')
     qa.SERVICE=qa.SITE
-    assert json.loads((qa.EXTENSION/'manifest.json').read_bytes())['version']=='2.2.3'
+    assert json.loads((qa.EXTENSION/'manifest.json').read_bytes())['version']=='2.2.4'
     with sync_playwright() as pw:
-        for role in qa.ROLES:
+        for role in (('seller',) if ordinary else qa.ROLES):
             # Refresh only an unsigned or cancelled login across a new block.
             for attempt in range(3):
-                if check(pw,role):
+                if check(pw,role,ordinary):
                     break
                 print('Recheck login at next stable tip',flush=True)
                 time.sleep(5)

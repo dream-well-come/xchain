@@ -1,5 +1,5 @@
 import { walletBuilds } from './wallet-release.js';
-import { coinText } from './coins.js';
+import { coinText, walletBalanceText, maxMoney } from './coins.js';
 import { esc } from './ui.js';
 
 // The old local fixture also uses 4178. Do not enable its team extension
@@ -9,10 +9,9 @@ const isolatedOrigin = location.origin === 'http://127.0.0.1:4179';
 export let pluginEntry = isolatedOrigin;
 const build = teamPluginOrigin ? walletBuilds.team : walletBuilds.isolated;
 const network = teamPluginOrigin ? '团队测试链' : '本机隔离链';
-const funding = teamPluginOrigin ? 'signFunding' : 'fundOrder';
-const actions = new Set(['connect','signMessage',funding,'signLock','signRefund']);
-if (teamPluginOrigin) actions.add('openRegistration').add('registrationStatus');
-const version = teamPluginOrigin ? '2.2.3' : '2.1.0';
+const actions = new Set(['connect','signMessage','fundOrder','signLock','signRefund']);
+if (teamPluginOrigin) actions.add('openRegistration').add('registrationStatus').add('walletBalance').add('signFunding');
+const version = teamPluginOrigin ? '2.2.4' : '2.1.0';
 const missing = '请使用 Chrome 打开此页面，加载解压后的' + network + '插件 ' + version + '，再重新连接。';
 let current, busy = false;
 
@@ -27,7 +26,7 @@ async function wallet(action, params) {
   try {
     response = await Promise.race([
       runtime.sendMessage(build.id,message).catch(() => { throw Error(missing); }),
-      new Promise((_,reject) => { timer = setTimeout(() => reject(Error('等待插件确认超时，请核对操作状态')),180000); })
+      new Promise((_,reject) => { timer = setTimeout(() => reject(Error('等待插件确认超时，请核对操作状态')),action === 'walletBalance' ? 35000 : 180000); })
     ]);
   } finally { clearTimeout(timer); }
   if (response?.v !== 1 || response.id !== id) throw Error('插件响应不匹配，请核对原操作');
@@ -42,12 +41,14 @@ async function wallet(action, params) {
   }
   if (!response.result || (action === 'connect' && !params.registration && response.result.network !== 'xctest2'))
     throw Error('插件网络或返回结果不符');
-  if (action === 'connect' && !params.registration && teamPluginOrigin && response.registrationFollow === true)
-    return {...response.result, registrationFollow:true};
+  if (action === 'connect' && !params.registration && teamPluginOrigin)
+    return {...response.result, registrationFollow:response.registrationFollow === true,
+      walletOrderFunding:response.walletOrderFunding === true};
   return response.result;
 }
 
 export async function approve(prompt, actor, transferAction) {
+  const funding = teamPluginOrigin && !current?.chain?.walletAccount ? 'signFunding' : 'fundOrder';
   const allowed = transferAction === 'lock' ? [funding,'signLock'] :
     transferAction === 'refund' ? ['signRefund'] :
     transferAction === 'seal' || !transferAction ? ['signMessage'] : [];
@@ -82,7 +83,7 @@ function sameWallet(a,b) {
 async function progress(snapshot) {
   const result = await wallet('registrationStatus',{});
   if (result.phase === 'ready' && result.registrationTxId === undefined)
-    throw Error('登记状态已变化。请在扩展程序中重新加载 2.2.3，再刷新社区，勿重复转账。');
+    throw Error('登记状态已变化。请在扩展程序中重新加载 2.2.4，再刷新社区，勿重复转账。');
   if (result.address !== snapshot.address || !['pending','active','incoming','duplicate','empty','ready'].includes(result.phase) ||
       ((result.did != null || result.phase === 'active') && !isTxId(result.did)) ||
       (result.phase === 'ready' && (result.did !== null || !isTxId(result.registrationTxId))))
@@ -144,7 +145,9 @@ async function login(status, resume) {
   let next;
   for (let attempt = 0; ; attempt++) {
     try {
-      const {registrationFollow, ...publicSnapshot} = snapshot;
+      const {registrationFollow,walletOrderFunding,...publicSnapshot} = snapshot;
+      if (teamPluginOrigin && walletOrderFunding === true && snapshot.status === 'active' && isTxId(snapshot.did))
+        publicSnapshot.walletOrderFunding = true;
       if (registrationTxId) {
         status.textContent = '登记款已到账，正在核对这笔交易。无需再次转账。';
         publicSnapshot.registrationTxId = registrationTxId;
@@ -170,7 +173,7 @@ async function login(status, resume) {
     const sign = next.prompt;
     if (sign?.action !== 'signMessage' || sign.params.purpose !== 'session') throw Error('登录请求无效');
     status.textContent = teamPluginOrigin && snapshot.status === 'unregistered'
-      ? '当前插件使用旧版登记流程。升级到 2.2.3 可免去登记前的登录签名。'
+      ? '当前插件使用旧版登记流程。升级到 2.2.4 可免去登记前的登录签名。'
       : '请在插件中确认登录签名。此操作不支付资金。';
     next = await post('authorize',{id:sign.id,result:await wallet(sign.action,sign.params)});
   }
@@ -207,6 +210,50 @@ async function login(status, resume) {
   }
 }
 
+let reading, lastRead = 0;
+function paintBalance() {
+  for (const node of document.querySelectorAll('[data-wallet-balance]'))
+    node.textContent = walletBalanceText(current.chain);
+  const note = document.querySelector('[data-balance-note]');
+  if (note) note.textContent = current.chain.balanceIssue || '';
+}
+
+// Never block the market or request a new permission while refreshing a balance.
+export async function refreshBalance(force = false) {
+  const {did,chain} = current;
+  if (!teamPluginOrigin || chain.guest || !chain.walletAccount || busy || document.hidden) return;
+  if (reading) {
+    if (reading.did === did && reading.account === chain.walletAccount) return reading.promise;
+    await reading.promise;
+    if (current.did === did && current.chain.walletAccount === chain.walletAccount) return refreshBalance(true);
+    return;
+  }
+  if (!force && Date.now()-lastRead < 10000) return;
+  const account = chain.walletAccount;
+  const valid = () => current.did === did && current.chain.walletAccount === account && !current.chain.guest;
+  reading = { did, account, promise:(async () => {
+    try {
+      const value = await wallet('walletBalance',{});
+      if (!valid()) return;
+      if (value.network !== 'xctest2' || value.did !== did || value.address !== account ||
+          !Number.isSafeInteger(value.height) || value.height < current.chain.height || !isTxId(value.tip) ||
+          !Number.isSafeInteger(value.available) || value.available < 0 || BigInt(value.available) > maxMoney)
+        throw Error('钱包身份或区块不一致，请检查当前钱包后刷新。');
+      Object.assign(current.chain,{walletAvailable:String(value.available),balanceIssue:''});
+    } catch (error) {
+      if (!valid()) return;
+      current.chain.walletAvailable = null;
+      current.chain.balanceIssue = error.code === 'BUSY' ? '钱包正在处理其他请求，稍后会自动刷新。' :
+        '未能核对钱包可用余额，请检查插件和连接后刷新。';
+    } finally {
+      reading = undefined;
+      lastRead = Date.now();
+      if (valid()) paintBalance();
+    }
+  })() };
+  return reading.promise;
+}
+
 export function showWallet(preserveDraft) {
   if (!current || document.querySelector('[data-plugin-panel]')) return;
   const guest = current.chain.guest;
@@ -226,17 +273,29 @@ export function showWallet(preserveDraft) {
       '<div class="row"><b>当前 DID</b><button type="button" class="link" data-copy-did>复制 DID</button></div>'+
       '<code data-current-did>'+esc(current.did)+'</code>'+
       '<small>本次登录自签名授权成功起有效 1 小时，刷新不会延长。</small>'+
-      '<h3>协议可用余额 · '+coinText(current.chain.protocolBalance)+'</h3>'+
-      (teamPluginOrigin ? '<p>本页仅显示协议账户可用金额。团队订单需单独预分配，普通地址余额不能直接用于新单备款。</p>' : '')+
+      (teamPluginOrigin ? (current.chain.walletAccount ?
+        '<div class="row"><h3 data-wallet-balance>'+walletBalanceText(current.chain)+'</h3><button class="link" type="button" data-refresh-balance>刷新余额</button></div>'+
+        '<small data-balance-note>'+esc(current.chain.balanceIssue || '')+'</small>'+
+        '<p>包括已到账的测试币和可用的交易收入，买数据时直接使用。待确认、已备款和已锁定的金额不计入可用余额。</p>' :
+        '<p>请更新至团队钱包 '+version+' 并重新登录，即可查看可用余额和使用领取的测试币下单。</p><a class="soft" href="/wallet-extension.zip" download>下载新版插件</a>') :
+        '<h3>协议可用余额 · '+coinText(current.chain.protocolBalance)+'</h3>')+
       '<p>请在 Chrome 工具栏打开 xChain Wallet 查看总余额、转账或收款。'+
       (teamPluginOrigin ? '领取测试币请点插件首页的「领取测试币」。' : '')+
-      '断开社区登录后，插件中的网站权限仍可单独管理。</p>')+
+      (teamPluginOrigin && current.chain.walletAccount ?
+        '断开登录后，网站读取余额的授权最多保留至签名后 1 小时。可随时在插件中撤销网站授权。' :
+        '断开社区登录后，插件中的网站权限仍可单独管理。')+'</p>')+
     '<p role="status" aria-live="polite"></p><footer class="row">'+
     (guest ? '<a class="soft" href="/wallet-extension.zip" download>下载插件</a><button type="button" class="primary" data-connect-now>连接并授权 DID</button>' :
       '<button type="button" class="outline" data-disconnect>断开连接</button>')+'</footer></form>';
   const button = modal.querySelector(guest ? '[data-connect-now]' : '[data-disconnect]');
   const status = modal.querySelector('[role=status]');
   if (!guest) {
+    const refresh = modal.querySelector('[data-refresh-balance]');
+    if (refresh) refresh.onclick = async () => {
+      refresh.disabled = true;
+      try { await refreshBalance(true); }
+      finally { refresh.disabled = false; }
+    };
     const copy = modal.querySelector('[data-copy-did]');
     const did = modal.querySelector('[data-current-did]').textContent;
     copy.onclick = async () => {
@@ -337,7 +396,10 @@ export function showWallet(preserveDraft) {
     } catch (e) {
       status.textContent = e.message;
       if (guest) button.textContent = '重新连接';
-    } finally { busy = button.disabled = false; }
+    } finally {
+      busy = button.disabled = false;
+      if (guest && preserveDraft && !current.chain.guest && current.chain.walletAccount) void refreshBalance(true);
+    }
   }
   document.querySelector('#community').append(modal);
   modal.showModal();
@@ -353,7 +415,13 @@ export function useWallet(state) {
     location.reload();
     throw Error('钱包身份已变更');
   }
+  const same = current?.did === state.did && current?.chain.walletAccount === chain.walletAccount;
+  if (teamPluginOrigin && chain.walletAccount && !chain.guest) {
+    chain.walletAvailable = same ? current.chain.walletAvailable : null;
+    chain.balanceIssue = same ? current.chain.balanceIssue : '';
+  }
   current = state;
+  if (teamPluginOrigin && chain.walletAccount && !chain.guest) void refreshBalance(!same);
   if (location.hash === '#wallet') {
     history.replaceState(null,'',location.pathname);
     showWallet();

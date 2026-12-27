@@ -66,13 +66,128 @@ function pluginFor(mode,result) {
   return pluginAuth(async ({action}) => action === 'connect' ? {prompt:{id:'login'}} : result,
     mode === 'team' ? 4178 : 4179,mode);
 }
-async function start(service) {
+async function start(service,snapshot={}) {
   const h = service.mode === 'team' ? teamHeaders : {};
-  const challenge=await request(service,'plugin/connect','',{snapshot:{}},h);
+  const challenge=await request(service,'plugin/connect','',{snapshot},h);
   assert.equal(challenge.code,200);
   const cookie=challenge.cookie.split(';')[0];
   return {cookie,authorize:()=>request(service,'plugin/authorize',cookie,{id:'login',result:{}},h)};
 }
+
+const marketAddress='xctesttwo:pve6cgvhvvhz60lfwqwkw9nzv89nrhrphgw6avhs0fw6quna4rx06yvtsahs7';
+const fundedWallet={network:'xctest2',walletFunding:true,walletOrderFunding:true,
+  status:'active',did,address:marketAddress};
+const sessionPrompt={id:'login',action:'signMessage',params:{purpose:'session'}};
+function teamWallet(result={did},prompt=sessionPrompt) {
+  return pluginAuth(async ({action}) => action === 'connect' ? {prompt} : result,4178,'team');
+}
+
+test('团队钱包只有签名登录成功后才可用余额下单，退出立即失效',async () => {
+  const service=teamWallet();
+  const challenge=await start(service,fundedWallet);
+  assert.equal(service.walletAccount(challenge),undefined);
+  await assert.rejects(request(service,'transfer',challenge.cookie,{},teamHeaders),{code:401});
+  const login=await challenge.authorize();
+  const cookie=login.cookie.split(';')[0];
+  assert.notEqual(cookie,challenge.cookie);
+  assert.equal(service.walletAccount(challenge),undefined);
+  await assert.rejects(challenge.authorize(),{code:403});
+  assert.equal(service.requireDid({cookie}),did);
+  assert.equal(service.walletAccount({cookie}),marketAddress);
+  assert.equal(service.walletAccount({cookie:cookie+'; '+cookie}),undefined);
+  await request(service,'plugin/logout',cookie,{},teamHeaders);
+  assert.equal(service.walletAccount({cookie}),undefined);
+  assert.throws(()=>service.checkQueued({cookie},did),{code:401});
+});
+
+test('团队钱包登录挑战三分钟失效，授权成功一小时后不可再用余额',async t => {
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const service=teamWallet();
+  const stale=await start(service,fundedWallet);
+  now+=180_000;
+  await assert.rejects(stale.authorize(),{code:403});
+  assert.equal(service.walletAccount(stale),undefined);
+  const challenge=await start(service,fundedWallet);
+  now+=179_999;
+  const cookie=(await challenge.authorize()).cookie.split(';')[0];
+  now+=3_599_999;
+  assert.equal(service.walletAccount({cookie}),marketAddress);
+  now++;
+  assert.equal(service.walletAccount({cookie}),undefined);
+  await assert.rejects(request(service,'transfer',cookie,{},teamHeaders),{code:401});
+});
+
+test('余额下单仅接受已激活的团队钱包和合法的市场地址，拒绝混入登记交易',async () => {
+  const unexpected=async () => assert.fail('非法快照不应发起签名挑战');
+  const service=pluginAuth(unexpected,4178,'team');
+  for (const changes of [
+    {walletOrderFunding:false},{walletOrderFunding:1},{walletOrderFunding:'true'},
+    {walletFunding:undefined},{walletFunding:1},{network:'mainnet'},
+    {status:'unregistered'},{status:'pending'},{status:undefined},{registrationTxId:did},
+    {did:null},{did:[did]},{did:did.toUpperCase()},{did:did.slice(1)},
+    {address:marketAddress.slice(1)},{address:[marketAddress]},
+    {address:'xctesttwo:yv4lcyh7k73amq37v0mpqrjzn2h7remm6em9jxy6z40k8gsquetesf6yxw8ul'}
+  ]) {
+    await assert.rejects(start(service,{...fundedWallet,...changes}),{code:403});
+  }
+  await assert.rejects(start(pluginAuth(unexpected,4179),fundedWallet),{code:403});
+});
+
+test('余额下单须通过同一 DID 的登录签名校验，其他用途、登记和错误回执均不可代替',async () => {
+  for (const prompt of [
+    {...sessionPrompt,action:'connect'},{...sessionPrompt,params:{purpose:'listing'}},{id:'login'}
+  ]) {
+    await assert.rejects(start(teamWallet({did},prompt),fundedWallet),{code:403});
+  }
+  for (const result of [{did:'b'.repeat(64)},{did,prompt:sessionPrompt},{did,pending:true},
+                         {did,registrationRequired:true},{}]) {
+    const service=teamWallet(result);
+    const challenge=await start(service,fundedWallet);
+    await assert.rejects(challenge.authorize(),{code:403});
+    assert.equal(service.walletAccount(challenge),undefined);
+    await assert.rejects(challenge.authorize(),{code:403});
+  }
+});
+
+test('后端拒绝登录签名时不授予余额权限，原挑战不可复用',async () => {
+  let attempts=0;
+  const service=pluginAuth(async ({action,data}) => {
+    if (action === 'connect') return {prompt:sessionPrompt};
+    attempts++;
+    assert.equal(action,'authorize');
+    assert.equal(data.id,sessionPrompt.id);
+    throw Error('登录签名无效');
+  },4178,'team');
+  const challenge=await start(service,fundedWallet);
+  await assert.rejects(challenge.authorize(),/登录签名无效/);
+  assert.equal(service.requireDid(challenge),'visitor');
+  assert.equal(service.walletAccount(challenge),undefined);
+  await assert.rejects(challenge.authorize(),{code:403});
+  assert.equal(attempts,1);
+});
+
+test('相同 DID 的旧版会话不能通过回执或新版登录获得余额下单能力',async () => {
+  const service=teamWallet();
+  const legacy={...fundedWallet};
+  delete legacy.walletOrderFunding;
+  const pending=await start(service,legacy);
+  const login=await request(service,'plugin/authorize',pending.cookie,
+    {id:'login',result:{},walletOrderFunding:true,snapshot:fundedWallet},teamHeaders);
+  const old={cookie:login.cookie.split(';')[0]};
+  assert.equal(service.requireDid(old),did);
+  assert.equal(service.walletAccount(old),undefined);
+  const fresh=await (await start(service,fundedWallet)).authorize();
+  const current={cookie:fresh.cookie.split(';')[0]};
+  assert.equal(service.requireDid(current),did);
+  assert.equal(service.walletAccount(current),marketAddress);
+  assert.equal(service.walletAccount(old),undefined);
+  await request(service,'plugin/logout',old.cookie,{},teamHeaders);
+  assert.equal(service.walletAccount(current),marketAddress);
+  const again=await (await start(service,legacy)).authorize();
+  assert.equal(service.walletAccount({cookie:again.cookie.split(';')[0]}),undefined);
+  assert.equal(service.walletAccount(current),marketAddress);
+});
 
 for (const mode of ['team','isolated']) {
   test(mode+' 的 DID 登录从授权成功起固定有效一小时，读写均不续期',async t => {

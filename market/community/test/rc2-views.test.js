@@ -17,26 +17,44 @@ function fixture() {
       amount: listing.price, commission: '100000', sellerNet: '900000', lockFee: '50000', settleFee: '50000' }] };
 }
 
-test('插件登录后各市场页显示当前 DID 首尾和协议余额，访客仅显示连接入口', () => {
+test('各市场页展示当前 DID 和团队钱包可用余额，隔离链显示协议余额，访客仅显示连接入口', () => {
   const s = fixture();
   s.trades = [];
   const did = '12345678'+'a'.repeat(50)+'abcdef';
   for (const team of [true,false]) {
-    Object.assign(s.chain, {plugin:true, team, isolated:!team, protocolBalance:'100000'});
+    Object.assign(s.chain, {plugin:true, team, isolated:!team, protocolBalance:'100000',
+      walletAccount:team ? 'daily' : undefined, walletAvailable:team ? '10000000000' : undefined});
     for (const tab of ['plaza','demands','trades']) {
       const header = () => render(s, { tab }).split('</header>')[0];
       s.did = did;
       s.chain.guest = false;
       const signed = header();
       assert.ok(signed.includes('data-wallet-did title="'+did+'">DID 12345678…abcdef'));
-      assert.match(signed,/协议余额 0\.001 测试币/);
+      if (team) {
+        assert.match(signed,/data-wallet-balance>可用 100 测试币/);
+        assert.doesNotMatch(signed,/协议余额/);
+      } else assert.match(signed,/协议余额 0\.001 测试币/);
       s.did = 'visitor';
       s.chain.guest = true;
       const guest = header();
       assert.match(guest,/连接钱包/);
-      assert.doesNotMatch(guest,/data-wallet-did|12345678|协议余额/);
+      assert.doesNotMatch(guest,/data-wallet-did|12345678|data-wallet-balance|协议余额|可用 100/);
     }
   }
+});
+
+test('团队钱包区分未升级、同步中、待核对与确认可用为零', () => {
+  const s = fixture();
+  Object.assign(s.chain, {plugin:true, team:true, isolated:false, guest:false, protocolBalance:'0'});
+  const header = () => render(s, {tab:'plaza'}).split('</header>')[0];
+  assert.match(header(),/升级钱包查看余额/);
+  Object.assign(s.chain,{walletAccount:'daily',walletAvailable:null});
+  assert.match(header(),/余额同步中/);
+  s.chain.balanceIssue = '连接失败';
+  assert.match(header(),/余额待核对/);
+  assert.doesNotMatch(header(),/协议余额|可用 0 测试币/);
+  Object.assign(s.chain,{balanceIssue:'',walletAvailable:'0'});
+  assert.match(header(),/可用 0 测试币/);
 });
 
 test('RC2 隔离链才可切换身份，发布、评估和需求展示支持的方式与金额下限', () => {

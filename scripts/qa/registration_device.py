@@ -49,8 +49,8 @@ def main():
     chrome = Path(os.environ['CHROME_BIN'])
     assert chrome.is_file() and chrome.is_absolute() and chrome.name == 'Google Chrome for Testing'
     manifest = json.loads((DIST / 'manifest.json').read_text())
-    worker = 'protocol-unified-2.2.3.js'
-    assert manifest['version'] == '2.2.3' and manifest['background']['service_worker'] == worker
+    worker = 'protocol-unified-2.2.4.js'
+    assert manifest['version'] == '2.2.4' and manifest['background']['service_worker'] == worker
     assert manifest['key'] == json.loads((DIST.parent / 'dist-team/manifest.json').read_text())['key']
     root = home / 'qa-did-221'
     profile = root / 'qa-seller'

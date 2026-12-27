@@ -15,6 +15,7 @@ from xchain import address, CScript, Transaction, TxOutput, p2pqh, script_addres
 from xchain.protocol import Account, CREDENTIAL, Coin, fund, Record
 from market import Wallet
 from terms import canonical, commitment, identity_state, require, MarketError
+from wallet_summary import _confirmed, _reservations
 from web_proof import check_message, ORIGINS
 
 BACKEND = Path(__file__).resolve().parents[3] / 'wallet/upstream/backend'
@@ -85,6 +86,7 @@ class BrowserSigner(WebKey):
         self.portal = portal
         self.refund = WebKey(refund)
         self.intent = None
+        self.wallet_order_funding = False
 
     @contextmanager
     def operation(self, did, args, approval):
@@ -94,10 +96,15 @@ class BrowserSigner(WebKey):
             previous,result = self.portal.actions.take(approval)
             require(previous['request']==request, '签名与当前身份或请求不符')
         self.intent = (request,previous,result)
+        # The gateway supplies this only from the authenticated session,
+        # outside the page's data. The request hash binds this choice to
+        # this operation; another login for the same DID cannot switch it.
+        self.wallet_order_funding = args.get('walletOrderFunding') is True
         try:
             yield
         finally:
             self.intent = self.prepared = self.refund.prepared = None
+            self.wallet_order_funding = False
 
     def listing_fields(self):
         previous = self.intent[1]
@@ -144,7 +151,8 @@ class BrowserSigner(WebKey):
         key.prepared = checked_tx(receipt,key.pubkey,tx,coin,redeem)
 
     def funding(self, market, order, amount):
-        if getattr(self.portal, 'team_home', None):
+        team = getattr(self.portal, 'team_home', None)
+        if team and not self.wallet_order_funding:
             terms = commitment('order',order)
             account = market.wallets[order['buyer']].account
             coin = self.portal.preallocated(self.pubkey,'order',amount+FEE)
@@ -160,7 +168,7 @@ class BrowserSigner(WebKey):
                 market.db.execute('INSERT INTO order_funding VALUES (?,?,0)',(order['id'],signed.txid))
             require(client.broadcast(signed)==signed.txid, '广播待核实，请核对原交易号')
             return dict(status='fundingPending',txId=signed.txid)
-        require(self.portal.lab, '团队链未开放插件新单余额支付')
+        require(self.portal.lab or team, '请在已连接的团队市场或本机隔离环境中备款')
         terms = commitment('order',order)
         result = self.ask('fundOrder',dict(amount=amount,termsHash=terms.hex()))
         raw = result.get('raw')
@@ -180,8 +188,19 @@ class BrowserSigner(WebKey):
             # In that case restrict both accepted scripts to the protocol account.
             funding_sources(tx,account.lock,next(iter(ordinary),account.lock),p2pqh(self.pubkey),terms)
             points = [(i.txid,i.vout) for i in tx.inputs]
+            if team:
+                # The page never supplies prevouts. Match each RPC value to
+                # an independently indexed, mature output on this branch.
+                require(chain.index.complete and chain.index.tip==(chain.height,chain.tip),
+                        '备款索引尚未同步，请稍后核对')
+                require(not _reservations(market.db).intersection(points),
+                        '备款输入已被其他交易预留，请刷新钱包')
+                available = {}
+                for script in {s.script for s in sources}:
+                    available.update(_confirmed(chain,script))
             prev = chain.client.get_outputs(points,include_mempool=True)
             require(len(set(points))==len(points)==len(prev) and
+                    (not team or all(available.get(point)==out for point,out in zip(points,prev))) and
                     chain.client.get_outputs(points,include_mempool=False)==prev and
                     all(p and s.verifies(tx,n,p) and chain.index.output_evidence(*points[n])['status']=='unspent'
                         for n,(s,p) in enumerate(zip(sources,prev))) and tx.fee(prev)==FEE,
@@ -196,8 +215,9 @@ class BrowserSigner(WebKey):
         with market.db:
             market.db.execute('INSERT INTO order_funding VALUES (?,?,0)',(order['id'],tx.txid))
         require(chain.client.broadcast(tx)==tx.txid, '广播待核实，请先核对原交易号')
-        self.portal.lab.mine()
-        chain.sync()
+        if self.portal.lab:
+            self.portal.lab.mine()
+            chain.sync()
         return dict(status='fundingPending',txId=tx.txid)
 
 

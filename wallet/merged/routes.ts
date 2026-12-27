@@ -1,6 +1,8 @@
 // Network destinations are constants. Never take a service URL from a site or backup.
 export const remote = 'https://wallet.xchain-team.workers.dev'
 export const market = 'http://127.0.0.1:4178'
+// Optional site permissions are appended only to the temporary custom build.
+export const communities: string[] = [market]
 export const bridge = market + '/api/extension'
 export type Route = 'remote' | 'community'
 

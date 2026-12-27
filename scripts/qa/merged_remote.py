@@ -21,7 +21,7 @@ from merged_browser import DIST, EXT, REMOTE, STATUS, button, check_manifest, di
 
 
 HOST = 'wallet.xchain-team.workers.dev'
-WORKER = 'protocol-unified-2.2.3.js'
+WORKER = 'protocol-unified-2.2.4.js'
 INDEX = EXT + 'index.html'
 
 

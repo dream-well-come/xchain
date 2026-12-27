@@ -292,7 +292,7 @@ def actor(pw, role):
     try:
         ctx.set_default_timeout(TIMEOUT)
         worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker')
-        name = 'protocol-unified-2.2.3.js' if EXTENSION.name=='dist-unified' else 'protocol-worker.js'
+        name = 'protocol-unified-2.2.4.js' if EXTENSION.name=='dist-unified' else 'protocol-worker.js'
         if worker.url!=PREFIX+name:
             worker=ctx.wait_for_event('serviceworker',predicate=lambda w:w.url==PREFIX+name)
         assert worker.url == PREFIX+name

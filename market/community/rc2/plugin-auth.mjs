@@ -51,6 +51,12 @@ export function pluginAuth(call, port, mode = 'isolated') {
   }
   return {
     mode, requireDid, checkQueued:requireDid, close:() => sessions.clear(),
+    // Attach a wallet capability to a single signed session. Another login
+    // with the same DID cannot change how this session funds an order.
+    walletAccount(headers) {
+      const user = session(headers);
+      return user?.did && user.did === user.funding?.did ? user.funding.address : undefined;
+    },
     async guard(req,res,path) {
       const h = req.headers;
       if ('http://' + h.host !== origin || h['x-demo-did'] !== undefined ||
@@ -66,11 +72,26 @@ export function pluginAuth(call, port, mode = 'isolated') {
           reply(res,200,{ok:true});
           return true;
         }
+        let funding;
         if (action === 'authorize') {
-          if (!data.id || session(h)?.pending !== data.id) deny('授权请求已失效，请重新连接');
+          const pending = session(h);
+          if (!data.id || pending?.pending !== data.id) deny('授权请求已失效，请重新连接');
+          funding = pending.funding;
           sessions.delete(token(h));
         } else if (action !== 'connect' || requireDid(h) !== visitor) deny('请先断开当前连接');
+        else if (data.snapshot && Object.hasOwn(data.snapshot,'walletOrderFunding')) {
+          const s = data.snapshot;
+          if (mode !== 'team' || s.walletOrderFunding !== true || s.status !== 'active' ||
+              s.network !== 'xctest2' || s.walletFunding !== true || Object.hasOwn(s,'registrationTxId') ||
+              typeof s.did !== 'string' || !/^[a-f0-9]{64}$/.test(s.did) || addressType(s.address) !== 'P2SH32')
+            deny('请使用当前团队钱包重新连接');
+          funding = {did:s.did,address:s.address};
+        }
         const result = await call({ op:'plugin', action, data });
+        if (funding && (action === 'connect' ?
+          result.prompt?.action !== 'signMessage' || result.prompt.params?.purpose !== 'session' :
+          result.did !== funding.did || result.prompt || result.pending || result.registrationRequired))
+          deny('钱包授权身份不一致，请重新连接');
         if (Object.hasOwn(result,'registrationRequired')) {
           if (mode !== 'team' || action !== 'authorize' || result.registrationRequired !== true ||
               result.amount !== 150000 || addressType(result.address) !== 'P2PQH' ||
@@ -81,9 +102,9 @@ export function pluginAuth(call, port, mode = 'isolated') {
               typeof result.txId !== 'string' || !/^[a-f0-9]{64}$/.test(result.txId) ||
               Object.keys(result).length !== 2) deny('登记回执不符，请核对原交易');
           rotate(req,res,null,0);
-        } else if (result.prompt?.id) rotate(req,res,{pending:result.prompt.id},180);
+        } else if (result.prompt?.id) rotate(req,res,{pending:result.prompt.id,funding},180);
         else if (action === 'authorize' && typeof result.did === 'string' && /^[a-f0-9]{64}$/.test(result.did))
-          rotate(req,res,{did:result.did},3600);
+          rotate(req,res,{did:result.did,funding},3600);
         else deny('未能确认插件身份');
         reply(res,200,result);
         return true;

@@ -1,11 +1,11 @@
-"""团队插件预分配回归。使用临时设备、合成区块和独立数据库，无网络或真实账户。"""
+"""团队插件余额支付与旧版预分配回归。临时设备、合成区块和独立数据库。"""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from xchain import Transaction, TxInput, TxOutput, address, p2pqh, script_address, sha256
+from xchain import CScript, Transaction, TxInput, TxOutput, address, p2pqh, script_address, sha256
 from xchain.protocol import CREDENTIAL, Coin, Payment, Record
 from chain import Chain
 from market import Market, Wallet
@@ -469,6 +469,166 @@ class TeamPluginTests(unittest.TestCase):
         self.assertEqual(prompt['action'], 'signFunding')
         self.assertEqual(prompt['params']['termsHash'], commitment('order', self.order).hex())
         return self.reply(prompt, key)
+
+    def balance_fund(self, receipt=None, *, capability=True, page_flag=False):
+        wallet = self.market.wallets[self.did]
+        args = dict(op='transfer', data=dict(action='lock', tradeId=self.order['id']))
+        if capability is not None:
+            args['walletOrderFunding'] = capability
+        if page_flag:
+            args['data']['walletOrderFunding'] = True
+        with wallet.signer.operation(self.did, args, receipt):
+            return self.market._funding(self.order, wallet, 200_000)
+
+    def balance_prompt(self):
+        with self.assertRaises(Approval) as approval:
+            self.balance_fund()
+        prompt = approval.exception.prompt
+        self.assertEqual(prompt['action'], 'fundOrder')
+        self.assertEqual(prompt['params'], dict(amount=200_000, termsHash=commitment('order',self.order).hex()))
+        return prompt
+
+    def balance_receipt(self, sources, *, fee=50_000, amount=200_000, to=None, change=None,
+                        terms=None, bad_signature=False):
+        prompt = self.balance_prompt()
+        note = Record.data_hash(terms or bytes.fromhex(prompt['params']['termsHash']))
+        outputs = [TxOutput(amount,to or self.acct.lock)]
+        rest = sum(c.value for c,_ in sources) - amount - fee
+        if rest:
+            outputs.append(TxOutput(rest,change or sources[-1][0].prevout.script))
+        outputs.append(TxOutput(0,note.script))
+        tx = Transaction([TxInput(c.txid,c.vout) for c,_ in sources],outputs)
+        for i,(coin,key) in enumerate(sources):
+            if coin.prevout.script==self.acct.lock:
+                digest = tx.sighash(i,coin.prevout,self.acct.redeem)
+                tx = tx.with_script(i,CScript([key.sign(digest),key.pub,0,self.acct.redeem]))
+            else:
+                tx = tx.sign(i,coin.prevout,key)
+        if bad_signature:
+            raw = tx.inputs[0].script
+            tx = tx.with_script(0,raw[:20]+bytes([raw[20]^1])+raw[21:])
+        return dict(id=prompt['id'], result=dict(raw=tx.serialize().hex(),txid=tx.txid))
+
+    def test_session_only_payment_mode_and_unconsumed_legacy_allocation(self):
+        self.prepare_funding()
+        ordinary = Device()
+        coin = self.node.credit(300_000,p2pqh(ordinary.pub))
+        self.chain.sync()
+        for flag in (None,False,1,'true'):
+            with self.assertRaises(Approval) as legacy:
+                self.balance_fund(capability=flag,page_flag=True)
+            self.assertEqual(legacy.exception.prompt['action'],'signFunding')
+        # Changing capability under an outstanding approval invalidates it.
+        with self.assertRaises(MarketError):
+            self.balance_fund(self.balance_receipt([(coin,ordinary)]),capability=None)
+        with self.assertRaises(MarketError):
+            self.balance_fund(self.funding_reply())
+        receipt = self.balance_receipt([(coin,ordinary)])
+        # A second browser logging into this DID cannot switch an active
+        # operation to a different funding method.
+        self.session(self.did)
+        result = self.balance_fund(receipt)
+        tx = self.node.pool[result['txId']]
+        self.assertEqual(tx.inputs[0].txid,coin.txid)
+        self.assertEqual(tx.outputs[1],TxOutput(50_000,p2pqh(ordinary.pub)))
+        self.assertEqual(self.portal.preallocated(self.key.pub,'order',250_000).txid,self.source['txid'])
+        self.assertEqual(self.fund(),result)
+        self.assertEqual(len(self.node.pool),1)
+
+    def test_mixed_wallet_inputs_keep_change_and_wait_for_external_confirmation(self):
+        self.prepare_funding()
+        self.path.unlink()
+        ordinary = Device()
+        a = self.node.credit(130_000,p2pqh(ordinary.pub))
+        b = self.node.credit(150_000,self.acct.lock)
+        self.chain.sync()
+        before = self.node.sent
+        receipt = self.balance_receipt([(a,ordinary),(b,self.key)])
+        result = self.balance_fund(receipt)
+        tx = self.node.pool[result['txId']]
+        self.assertEqual(tx.outputs[:2],(TxOutput(200_000,self.acct.lock),TxOutput(30_000,self.acct.lock)))
+        self.assertEqual(result,dict(status='fundingPending',txId=tx.txid))
+        self.assertEqual(self.balance_fund(),result)
+        with self.assertRaises(MarketError):
+            self.balance_fund(receipt)
+        self.node.mine()
+        self.chain.sync()
+        self.assertEqual(self.balance_fund(),Coin.at(tx))
+        self.assertEqual(self.node.sent,before+1)
+
+    def test_wallet_refuses_invalid_proofs_key_reuse_change_and_wrong_order(self):
+        self.prepare_funding()
+        a,b = Device(),Device()
+        cash = self.node.credit(300_000,p2pqh(a.pub))
+        other = self.node.credit(300_000,p2pqh(b.pub))
+        refund = self.node.credit(300_000,p2pqh(self.refund.pub))
+        daily = self.node.credit(300_000,p2pqh(self.key.pub))
+        self.chain.sync()
+        before = self.node.sent
+        for change in (dict(fee=49_999),dict(amount=199_999),dict(terms=sha256(b'other')),
+                       dict(to=self.internal.account.lock),dict(change=p2pqh(b.pub)),dict(bad_signature=True)):
+            with self.subTest(change=tuple(change)), self.assertRaises(MarketError):
+                self.balance_fund(self.balance_receipt([(cash,a)],**change))
+        for inputs in ([(cash,a),(other,b)],[(refund,self.refund)],[(daily,self.key)]):
+            with self.assertRaises(MarketError):
+                self.balance_fund(self.balance_receipt(inputs))
+        duplicate = self.balance_receipt([(cash,a),(other,b)])
+        raw = duplicate['result']['raw']
+        duplicate['result']['raw'] = raw.replace(bytes.fromhex(other.txid)[::-1].hex(),
+                                                bytes.fromhex(cash.txid)[::-1].hex(),1)
+        self.assertNotEqual(raw,duplicate['result']['raw'])
+        with self.assertRaises(MarketError):
+            self.balance_fund(duplicate)
+        stale = self.balance_receipt([(cash,a)])
+        self.order['amount'] = '100001'
+        with self.assertRaises(MarketError):
+            self.balance_fund(stale)
+        self.assertEqual(self.node.sent,before)
+        self.assertFalse(self.market.db.execute('SELECT * FROM order_funding').fetchall())
+
+    def test_wallet_rejects_reserved_mempool_and_unconfirmed_sources(self):
+        self.prepare_funding()
+        source = self.node.credit(300_000,self.acct.lock)
+        self.chain.sync()
+        with self.market.db:
+            self.market.db.execute('INSERT INTO order_funding VALUES (?,?,0)',('another',source.txid))
+        with self.assertRaisesRegex(MarketError,'预留'):
+            self.balance_fund(self.balance_receipt([(source,self.key)]))
+        ordinary = Device()
+        cash = self.node.credit(300_000,p2pqh(ordinary.pub))
+        self.chain.sync()
+        spend = Transaction([TxInput(cash.txid,0)],[TxOutput(250_000,p2pqh(ordinary.pub))])
+        self.node.broadcast(spend)
+        before = self.node.sent
+        for coin in (cash,Coin.at(spend)):
+            with self.assertRaises(MarketError):
+                self.balance_fund(self.balance_receipt([(coin,ordinary)]))
+        self.assertEqual(self.node.sent,before)
+
+    def test_wallet_rejected_preflight_and_unknown_broadcast_are_never_replayed(self):
+        self.prepare_funding()
+        ordinary = Device()
+        inputs = [(self.node.credit(300_000,p2pqh(ordinary.pub)),ordinary)]
+        self.chain.sync()
+        before = self.node.sent
+        self.node.allowed = False
+        with self.assertRaises(MarketError):
+            self.balance_fund(self.balance_receipt(inputs))
+        self.assertEqual(self.node.sent,before)
+        self.assertFalse(self.market.db.execute('SELECT * FROM order_funding').fetchall())
+        self.node.allowed, self.node.timeout = True, True
+        receipt = self.balance_receipt(inputs)
+        with self.assertRaises(TimeoutError):
+            self.balance_fund(receipt)
+        self.chain.close()
+        self.open_market()
+        self.node.timeout = False
+        saved = self.market.db.execute('SELECT txid FROM order_funding WHERE id=?',(self.order['id'],)).fetchone()
+        self.assertEqual(saved[0],receipt['result']['txid'])
+        for mode in (True,None):
+            with self.assertRaises(MarketError):
+                self.balance_fund(capability=mode)
+        self.assertEqual(self.node.sent,before+1)
 
     def test_funding_binds_order_and_daily_signature_then_waits_for_confirmation(self):
         self.prepare_funding()
