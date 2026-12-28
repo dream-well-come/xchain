@@ -39,7 +39,10 @@ WRITE = ('/v1/protocol/check', '/v1/preflight', '/v1/broadcast')
 
 def index_path():
     root = Path(os.environ.get('WEB3AI_LITE_HOME', ''))
-    if (os.getenv('WEB3AI_PLUGIN') != 'team' or os.getenv('PORT') != '4178'
+    if 'WEB3AI_PUBLIC_ORIGIN' in os.environ:
+        from seed import configure
+        configure()
+    elif (os.getenv('WEB3AI_PLUGIN') != 'team' or os.getenv('PORT') != '4178'
             or os.getenv('WEB3AI_TEAM') == '1' or os.getenv('WALLET_ISOLATED', '0') != '0'
             or not root.is_absolute() or not root.is_dir() or root.is_symlink()
             or root.resolve() == Path.home().resolve()

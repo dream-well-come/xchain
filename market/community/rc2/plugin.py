@@ -16,7 +16,7 @@ from xchain.protocol import Account, CREDENTIAL, Coin, fund, Record
 from market import Wallet
 from terms import canonical, commitment, identity_state, require, MarketError
 from wallet_summary import _confirmed, _reservations
-from web_proof import check_message, ORIGINS
+from web_proof import check_message, team_origin, ORIGINS
 
 BACKEND = Path(__file__).resolve().parents[3] / 'wallet/upstream/backend'
 sys.path.insert(0, str(BACKEND))
@@ -127,7 +127,7 @@ class BrowserSigner(WebKey):
         origin = self.portal.origin
         require(set(res)=={'publicKey','signature'} and res['publicKey']==self.pubkey.hex()
                 and check_message(self.pubkey,digest,sig,purpose,origin), '钱包身份或业务签名不符')
-        return b'WEB1'+bytes([ORIGINS.index(origin)])+sig
+        return b'WEB1'+bytes([2 if self.portal.hosted else ORIGINS.index(origin)])+sig
 
     def payment(self, market, order, payment, coin, *, refund=False):
         require((self.portal.lab or getattr(self.portal,'team_home',None)) and payment.fee==FEE and not int(order['commission']),
@@ -153,6 +153,7 @@ class BrowserSigner(WebKey):
     def funding(self, market, order, amount):
         team = getattr(self.portal, 'team_home', None)
         if team and not self.wallet_order_funding:
+            require(not self.portal.hosted, '请使用支持订单备款的本站钱包重新登录')
             terms = commitment('order',order)
             account = market.wallets[order['buyer']].account
             coin = self.portal.preallocated(self.pubkey,'order',amount+FEE)
@@ -234,12 +235,16 @@ class Portal:
         require(team_home is None or lab is None and team_home.is_absolute(), '插件模式冲突')
         self.team_home = team_home
         self.market, self.lab, self.origin = market, lab, origin.encode()
-        require(self.origin==ORIGINS[0 if lab else 1], '插件接入来源无效')
+        self.hosted = 'WEB3AI_PUBLIC_ORIGIN' in os.environ
+        require(self.origin==(ORIGINS[0] if lab else team_origin()), '插件接入来源无效')
+        if self.hosted:
+            require(team_home and not lab and not market.wallets and not market.team_funds,
+                    '服务器只接受本站插件验签，不允许预设钱包')
         self.actions, self.sessions = Intents(), Intents()
         self.allocations = {}
         self.chain = market.chain
         self.market.db.execute('CREATE TABLE IF NOT EXISTS web_notes(ref TEXT PRIMARY KEY,author TEXT,body BLOB,sig BLOB)')
-        self.guest = next(iter(market.wallets))
+        self.guest = next(iter(market.wallets),None)
         self.hidden = set(market.wallets)
         if team_home:
             db = market.db
@@ -252,6 +257,8 @@ class Portal:
         return coin
 
     def _registration_source(self, pub):
+        if self.hosted:
+            return self._find_registration(pub, set()), False
         return self._allocation(pub, 'registration', CREDENTIAL + FEE, discover=True)
 
     def _allocation(self, pub, purpose, amount, *, discover=False):
@@ -358,8 +365,13 @@ class Portal:
             raise MarketError('钱包账户描述不符') from None
         require(sha256(pub)==a.keys[0] and sha256(refund) not in a.keys and
                 snapshot.get('address')==script_address(a.redeem), '钱包地址或权限不符')
-        self.chain.register_descriptors(accounts=(a,))
-        require(snapshot.get('height')==self.chain.height and snapshot.get('tip')==self.chain.tip,
+        if self.hosted:
+            # A visitor can request a challenge but cannot append arbitrary
+            # descriptors to the permanent chain index before proving ownership.
+            self.chain.sync()
+        else:
+            self.chain.register_descriptors(accounts=(a,))
+        require(type(snapshot.get('height')) is int and snapshot['height']==self.chain.height and snapshot.get('tip')==self.chain.tip,
                 '钱包与社区链尖不同，请重新连接')
         did = snapshot.get('did')
         if snapshot['status']=='unregistered':
@@ -367,7 +379,10 @@ class Portal:
                     '团队链需使用已登记的钱包身份')
         else:
             binary(did,32)
-            require(identity_state(self.chain.index,did,a)[0]=='active', '此 DID 未在当前链激活')
+            if self.hosted:
+                require(self.chain.tx(did), '此 DID 未在当前链登记')
+            else:
+                require(identity_state(self.chain.index,did,a)[0]=='active', '此 DID 未在当前链激活')
         return a, pub, refund, did
 
     def connect(self, snapshot):
@@ -375,7 +390,7 @@ class Portal:
             # A deposit reference can request only the unsigned registration
             # for that exact output. It is never proof of a login or ownership.
             try:
-                require(self.team_home and not self.lab and self.origin == ORIGINS[1]
+                require(self.team_home and not self.lab and self.origin == team_origin()
                         and set(snapshot) == {'network','walletFunding','status','did','address','height','tip',
                                               'account','publicKey','refundPublicKey','registrationTxId'}
                         and snapshot['status'] == 'unregistered' and snapshot['did'] is None
@@ -460,6 +475,12 @@ class Portal:
             if did is None:
                 require(self.chain.index.check_identity(None,a,'register')['status']=='ok', '身份已变更，请重新连接')
                 return self._registration_prompt(item)
+            if self.hosted and a not in self.chain.accounts:
+                # Discover externally registered credentials only when the
+                # presented identity lock actually occurs in confirmed history.
+                require(self.chain.db.execute('SELECT 1 FROM rc_txs WHERE instr(raw,?)>0 LIMIT 1',
+                                              (a.identity_lock,)).fetchone(), '尚未核实身份凭证')
+                self.chain.register_descriptors(accounts=(a,))
         else:
             require((self.lab or self.team_home) and self.chain.index.check_identity(None,a,'register')['status']=='ok','身份登记已变化')
             tx,coin=item['tx'],item['coin']
@@ -468,6 +489,9 @@ class Portal:
                     require(not self.chain.status('register/'+sha256(a.identity_lock).hex()), REGISTRATION_UNAVAILABLE)
                 require((coin,item['configured'])==self._team_deposit(item), '登记专款已变化，请重新连接')
             _,sig=checked_tx(result,pub,tx,coin)
+            if self.hosted:
+                self.chain.register_descriptors(accounts=(a,))
+                require(self.chain.index.check_identity(None,a,'register')['status']=='ok', '身份登记已变化')
             signed=tx.with_script(0,CScript([sig,pub]))
             did=self.chain.submit('register/'+sha256(a.identity_lock).hex(),signed)
             if self.team_home:

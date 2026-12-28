@@ -531,7 +531,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         receiveDraft = null;
         const progress = document.createElement('p');
         progress.className = 'notice';
-        progress.textContent = '正在本机接收并核对 MindPack 经验包…';
+        progress.textContent = '正在本机接收并核对工具草稿…';
         page.prepend(progress);
         try {
           const draft = await receive(state);

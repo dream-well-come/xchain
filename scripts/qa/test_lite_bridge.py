@@ -1,5 +1,6 @@
 """In-memory ASGI requests and a synthetic team history. No node or wallet credentials."""
 import asyncio
+from contextlib import redirect_stdout
 import io
 import json
 import os
@@ -199,6 +200,64 @@ runpy.run_path(str(t.TEAM_DIR/'lite_bridge.py'), run_name='__main__')
         with patch.object(bridge,'Remote',Wrong), self.assertRaises(RuntimeError):
             with bridge.application():
                 self.fail('accepted invalid checkpoint')
+
+    def test_local_follower_sdk_market_and_wallet(self):
+        """Replace only HTTP transport. Exercise the SDK's real single and batch validation."""
+        sys.path.insert(0, str(TEAM_DIR.parents[1] / 'market/community/rc2'))
+        from chain import Chain
+        from seed import LocalFollower
+        from xchain import Client, NetworkError
+        from xchain.team import TeamReader
+        fixture = Synthetic()
+        rules = dict(**fixture.rules(), signature_context='XCHAIN-xctest2-tx-v1', profile='xchain-v1-testnet2',
+                     pq_active=True, expiry_active=True, pq_check_points=48000, expiry_version=0x58430001,
+                     vm_budget_active=True, transaction_bytes=None, script_bytes=None, pq_unlock_bytes=None,
+                     standard_transaction_bytes=100000)
+        peer = dict(addr='127.0.0.1:24680', inbound=False, subver='XCR2Team102119', version=80000,
+                    synced_blocks=2073, synced_headers=2073)
+        answers = dict(getxchainrules=rules, getbestblockhash=TEAM, getpeerinfo=[peer],
+                       getnetworkinfo=dict(networkactive=True,connections=1,relayfee=0),
+                       getblockchaininfo=dict(initialblockdownload=False,blocks=2073,headers=2073,bestblockhash=TEAM),
+                       gettxout=None)
+        sent = []
+        def rpc(method, *args):
+            if method == 'getblock':
+                return fixture._read_many(method, [args], None)[1][0]
+            if method == 'getrawtransaction':
+                return fixture.tx(fixture.heights[args[2]]).serialize().hex()
+            if method == 'testmempoolaccept':
+                return [dict(allowed=True, txid=Transaction.parse(bytes.fromhex(args[0][0])).txid)]
+            if method == 'sendrawtransaction':
+                sent.append(Transaction.parse(bytes.fromhex(args[0])).txid)
+                return sent[-1]
+            return answers[method] if method in answers else fixture.call(method, *args)
+
+        def post(query, method):
+            def reply(row):
+                return dict(id=row['id'], result=rpc(row['method'], *row['params']))
+            return ([reply(q) for q in query] if isinstance(query, list) else reply(query)), 200
+
+        cookie = self.home / '.cookie'
+        cookie.touch(mode=0o600)
+        self.enterContext(patch.dict(os.environ, WEB3AI_FOLLOWER_COOKIE=str(cookie)))
+        self.enterContext(patch.object(Client, '_post', side_effect=post))
+        node = LocalFollower()
+        self.assertIsInstance(node.reader, TeamReader)
+        self.assertEqual(node.reader.peer, '127.0.0.1:24680')
+        market = Chain(node, ':memory:', [])
+        self.addCleanup(market.close)
+        wallet = bridge.Wallet(node, node, bridge.Index(':memory:'))
+        self.addCleanup(wallet.index.db.close)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(bridge.prepare(wallet), market.height)
+        self.assertEqual(wallet.status()['tip'], market.tip)
+        self.assertEqual(node.get_outputs([(TID, 0)]), (None,))
+        tx = fixture.tx(1)
+        self.assertEqual(node.broadcast(tx), tx.txid)
+        peer['addr'] = '127.0.0.1:24681'
+        with self.assertRaises(NetworkError):
+            node.call('sendrawtransaction', tx.serialize().hex())
+        self.assertEqual(sent, [tx.txid])
 
 
 if __name__ == '__main__':

@@ -257,9 +257,10 @@ class Market:
 
     def snapshot(self, did, *, blocked=None):
         self.chain.sync()
-        wallet = self._wallet(did,reading=True)
+        # A read-only visitor has no signing account, identity, order or balance.
+        wallet = self._wallet(did,reading=True) if did is not None else None
         states = {k:self._identity(k,signing=False) for k in self.wallets}
-        user_state = self._identity(did)
+        user_state = self._identity(did) if wallet else ('active','')
         if blocked is None:
             blocked = set()
         granted = set()
@@ -341,7 +342,7 @@ class Market:
             if (t.get('lockTxId') and t['listingId'] not in listings and t.get('listingSignature')
                     and did in (t['seller'],t['buyer'])):
                 signed_listings.restore(listings,t)
-        fee=wallet.order_fee(self.policy,not wallet.supports_data)
+        fee=wallet.order_fee(self.policy,not wallet.supports_data) if wallet else None
         return dict(did=did, identities=[dict(did=k,name=w.name,ownerDid=w.owner_did,status=states[k][0]) for k,w in self.wallets.items()],
                     listings=sorted(reversed(listings.values()),key=lambda l:l['publishedAt'],reverse=True),
                     statements=statements[::-1], reviews=list(reviews.values())[::-1],

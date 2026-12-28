@@ -4,12 +4,16 @@ export function mindPackPort(market: MarketPort) {
   return market === 4197 ? 4797 : market === 4179 ? 4788 : 4789;
 }
 
-export function renderWebUiHtml(marketPort: MarketPort = 4173, autoCheckup = true): string {
+export function renderWebUiHtml(marketPort: MarketPort = 4173, autoCheckup = true, site?: string): string {
+  if (site !== undefined && (marketPort !== 4178 || site.length > 261 || site.endsWith('.localhost') ||
+      ['https://wallet.xchain-team.workers.dev', 'https://faucet.xchain-team.workers.dev'].includes(site) ||
+      !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(site) ||
+      new URL(site).origin !== site)) throw Error('请指定可信社区的 HTTPS 来源，不含端口、路径或参数');
   const team = marketPort === 4197;
-  const marketOrigin = 'http://127.0.0.1:' + marketPort;
+  const marketOrigin = site ?? 'http://127.0.0.1:' + marketPort;
   const source = 'http://127.0.0.1:' + mindPackPort(marketPort);
-  const targets = team || marketPort === 4179 ? [marketOrigin] : ['http://127.0.0.1:4178','http://127.0.0.1:4173'];
-  const options = targets.map(url => `<option${url.endsWith(':' + marketPort) ? ' selected' : ''}>${url}</option>`).join('');
+  const targets = site || team || marketPort === 4179 ? [marketOrigin] : ['http://127.0.0.1:4178','http://127.0.0.1:4173'];
+  const options = targets.map(url => `<option${url === marketOrigin ? ' selected' : ''}>${url}</option>`).join('');
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -262,7 +266,7 @@ summary{cursor:pointer;font-weight:500}
 }
 </style>
 </head>
-<body data-market-port="${marketPort}">
+<body ${site ? 'data-market-origin="' + site + '"' : 'data-market-port="' + marketPort + '"'}>
 <div id="app"></div>
 <dialog id="sheet" aria-labelledby="sheetTitle"></dialog>
 <dialog id="modal" aria-labelledby="modalTitle"></dialog>
@@ -1183,9 +1187,9 @@ function openMarket(){
     +items.map(u=>'<label class="agree"><input type="checkbox" name="unitForSale" value="'+esc(u.unit_id)+'">'+esc(u.title)+'</label>').join('')
     +(items.length?'':'<p>暂时没有可上架的经验。</p>')
     +'<label class="field">公开合集标签（选填）<input id="marketGroup" maxlength="17" placeholder="同一合集使用相同名称"></label>'
-    +'<label class="field">本机社区地址<select id="marketHost">${options}</select></label>'
+    +'<label class="field">${site ? '指定社区地址' : '本机社区地址'}<select id="marketHost">${options}</select></label>'
     +'${team ? '<p class="help">请先在同一浏览器配置中<a href="http://127.0.0.1:4197/login.html" target="_blank" rel="noreferrer">登录团队账户</a>。若登录已过期，请登录后重新发起交接。</p>' : ''}'
-    +'<p class="help">请确认端口运行的是可信社区服务。原件交给该页面后，在社区核对身份、定价、授权和样本并确认发布。</p>'
+    +'<p class="help">${site ? '请核对域名。该站点的网页代码将能读取你选择的脱敏原件，确认信任后再继续。' : '请确认端口运行的是可信社区服务。'}在社区核对身份、定价、授权和样本并确认发布。</p>'
     +'<p id="marketStatus" role="status"></p>',
     '<button class="btn secondary" data-a="closeModal">关闭</button>'
     + (items.length?'<button class="btn primary" data-a="sendMarket">交接已选经验</button>':''));
@@ -1198,24 +1202,26 @@ function sendMarket(button){
   if(/[,，、]/.test(group)) return notify('请只填一个合集名称');
   if(location.origin!=='${source}') return notify('请通过 ${source} 打开 MindPack');
   const origin=$('#marketHost').value;
-  if(!${JSON.stringify(targets)}.includes(origin)) return notify('请核对本机社区地址');
+  if(!${JSON.stringify(targets)}.includes(origin)) return notify('请核对社区地址');
   const nonce=crypto.randomUUID().replaceAll('-','');
   const target=window.open(origin+'/#handoff='+nonce,'_blank');
   if(!target) return notify('请允许在新窗口打开社区');
   button.disabled=true;
-  out.textContent='正在等待本机社区…';
+  out.textContent='正在等待社区响应…';
   const stop=(text)=>{out.textContent=text;button.disabled=false;};
   const timer=setTimeout(()=>{
     window.removeEventListener('message',ready);
-    stop('社区未响应，请检查本机地址与社区版本。');
+    stop('社区未响应，请检查来源设置和社区版本。');
   },60000);
   async function ready(event){
-    if(event.source!==target || event.origin!==origin || event.data?.type!=='ds-ready/1' ||
+    if(!event.isTrusted || event.source!==target || event.origin!==origin || event.data?.type!=='ds-ready/1' ||
        event.data.nonce!==nonce || event.ports.length!==1) return;
     clearTimeout(timer);
     window.removeEventListener('message',ready);
     const port=event.ports[0];
+    const closed=()=>!modal.open || !button.isConnected || target.closed;
     try{
+      if(closed()) throw Error('交接窗口已关闭，请重新发起');
       const result=await fetch('/api/xchain/community/pack',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ids})});
       if(!result.ok) throw new Error((await result.json()).error);
       const pack=await result.formData();
@@ -1225,10 +1231,12 @@ function sendMarket(button){
       const summary=ids.length===1?(first.public_preview.summary.trim()||'包含经验、技能和脱敏轨迹。'):'包含 '+ids.length+' 份已审核经验、技能和脱敏轨迹。';
       const tags=['MindPack',ids.length===1?'单份经验':'经验合集'];
       if(group) tags.push('合集·'+group);
+      if(closed()) throw Error('交接窗口已关闭，请重新发起');
       port.postMessage({nonce,members,asset:{title:title.slice(0,80).toWellFormed(),summary:summary.slice(0,500).toWellFormed(),tags}});
       out.textContent='请在社区窗口复核并确认发布。';
+      const until=Date.now()+600000;
       const check=setInterval(()=>{
-        if(target.closed){clearInterval(check);port.close();stop('社区窗口已关闭，请到社区核对挂单状态。');}
+        if(target.closed || Date.now()>until){clearInterval(check);port.close();stop('回执等待已结束，请到社区核对挂单状态。');}
       },2000);
       port.onmessage=({data})=>{
         clearInterval(check);

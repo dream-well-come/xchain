@@ -9,11 +9,12 @@ import { createBoard } from '../src/board.js';
 import { teamAuth, TeamError } from './team-auth.mjs';
 import { pluginAuth } from './plugin-auth.mjs';
 import { startWalletBridge } from './wallet-bridge.mjs';
+import { seedConfig, privateBoard, workerEnv } from './seed.mjs';
 import { serveDemo } from '../demo/server.js';
 
-function bridge(args) {
+function bridge(args, env, site) {
   const worker = spawn(process.env.XCHAIN_PYTHON || 'python3',
-    ['-B', fileURLToPath(new URL('gateway.py', import.meta.url)), ...args], { stdio: ['pipe','pipe','inherit'] });
+    [site ? '-IB' : '-B', fileURLToPath(new URL('gateway.py', import.meta.url)), ...args], { env, stdio: ['pipe','pipe','inherit'] });
   return gatewayBridge(worker);
 }
 
@@ -51,7 +52,10 @@ export function gatewayBridge(worker) {
   let tail = next().then(row => {
     if (row.ready !== true) throw Error('RC2 未就绪');
   });
+  let waiting = 0;
   function call(data, check) {
+    if (waiting >= 96) return Promise.reject(new TeamError('服务繁忙，请稍后核对原操作',503));
+    waiting++;
     const result = tail.then(async () => {
       if (stopped || !worker.stdin.writable) throw new TeamError('RC2 服务已停止，请核对原交易',503);
       const payload = JSON.stringify(data) + '\n';
@@ -66,7 +70,7 @@ export function gatewayBridge(worker) {
       }
       return response.result;
     });
-    tail = result.catch(() => {});
+    tail = result.catch(() => {}).finally(() => { waiting--; });
     return result;
   }
   return { call, ready:tail, failed, stop };
@@ -86,23 +90,26 @@ export async function createHost({ isolated, provider, store }) {
     throw new Error('请指定 --isolated 和节点程序，或 --provider 和宿主模块并配置 XCHAIN_STORE');
   }
   process.umask(0o077);
+  const site = seedConfig(process.env,provider,store);
+  if (site) privateBoard(process.env.WEB3AI_LITE_HOME);
+  const env = site ? workerEnv(process.env) : process.env;
   const pluginMode = process.env.WEB3AI_PLUGIN;
   if (pluginMode && pluginMode !== (isolated ? 'isolated' : 'team')) throw Error('插件环境与社区节点不符');
   const team = !pluginMode && provider && process.env.WEB3AI_TEAM === '1'
     ? teamAuth(process.env.WEB3AI_HOME,Number(process.env.PORT || 4173)) : null;
   const plugin = pluginMode
-    ? pluginAuth((...args) => call(...args), Number(process.env.PORT), pluginMode) : null;
+    ? pluginAuth((...args) => call(...args), Number(process.env.PORT), pluginMode, site) : null;
   const guard = plugin || team;
   const db = new DatabaseSync(isolated ? ':memory:' : resolve(store));
   const board = createBoard(db);
   db.exec('CREATE TABLE IF NOT EXISTS assets (owner TEXT, fingerprint TEXT, body TEXT, PRIMARY KEY(owner,fingerprint))');
   const assets = did => db.prepare('SELECT body FROM assets WHERE owner=?').all(did).map(r => JSON.parse(r.body));
-  const gateway = bridge(isolated ? ['--isolated', isolated] : ['--provider', provider]);
+  const gateway = bridge(isolated ? ['--isolated', isolated] : ['--provider', provider], env, site);
   const { call } = gateway;
   try { await gateway.ready; } catch (e) { gateway.stop(); db.close(); throw e; }
   // The wallet index warms independently. A slow or failed wallet must not
   // block the public market or retire the community gateway.
-  const extension = plugin?.mode === 'team' ? startWalletBridge() : null;
+  const extension = plugin?.mode === 'team' ? startWalletBridge({site, env}) : null;
 
   // 对需求占用和点击重试，在同一宿主内串行重读与提交。
   let writes = Promise.resolve();
@@ -118,13 +125,16 @@ export async function createHost({ isolated, provider, store }) {
     finally { ticking = false; }
   },3000).unref();
   const queued = (headers, did) => guard ? () => guard.checkQueued(headers, did) : undefined;
+  let pendingWrites = 0;
   function enqueue(task) {
+    if (pendingWrites >= 32) throw new TeamError('订单队列繁忙，请稍后核对原操作',503);
+    pendingWrites++;
     const result = writes.then(task);
-    writes = result.catch(() => {});
+    writes = result.catch(() => {}).finally(() => { pendingWrites--; });
     return result;
   }
   return {
-    team, plugin, extension,
+    team, plugin, extension, site,
     failed:gateway.failed,
     ...(team ? { teamHealth() {
       if (!healthRead) healthRead = call({op:'teamHealth'}).finally(() => { healthRead = null; });

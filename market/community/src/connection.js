@@ -32,6 +32,13 @@ async function resultOf(response, ollama) {
   return result;
 }
 
+export let modelOrigins;
+export function configureModelOrigins(origins) {
+  if (!Array.isArray(origins) || origins.some(o => !o.startsWith('https://') || new URL(o).origin !== o))
+    throw Error('模型来源配置无效');
+  modelOrigins = Object.freeze([...origins]);
+}
+
 export function createConnection({ endpoint, modelId, apiKey = '', protocol = 'openai' }) {
   if (!['openai', 'schema', 'ollama'].includes(protocol)) throw new Error('请选择受支持的模型协议');
   const raw = typeof endpoint === 'string' ? endpoint.trim() : '';
@@ -40,6 +47,7 @@ export function createConnection({ endpoint, modelId, apiKey = '', protocol = 'o
       url.username || url.password || /^https?:\/\/[^/]*@/i.test(raw)) {
     throw new Error('请填写完整的服务地址，不可包含账号、口令、查询参数或片段');
   }
+  if (modelOrigins && !modelOrigins.includes(url.origin)) throw new Error('本站未开放此模型地址');
   const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
   if (!local && url.protocol !== 'https:') throw new Error('线上服务须用 HTTPS，HTTP 仅允许本机回环地址');
   if (url.origin === globalThis.location?.origin) throw new Error('请使用独立于社区站点的模型服务地址');

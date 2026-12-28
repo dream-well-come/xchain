@@ -1,6 +1,6 @@
 import { walletIdentity, action, esc, icon, money, nameOf } from './ui.js';
 import { measure, transferProgress } from './file-progress.js';
-import { connectPeer } from './rtc.js';
+import { connectPeer, relayOnly } from './rtc.js';
 import { orderOf, transferKeys, transferFile } from './transfer.js';
 import { cloudSale, cloudPurchase } from './cloud.js';
 import { buyerId, readLocal, readSecret, checkedFile, saveLocalFile, partials, digest, cacheFile, removeLocal } from './vault.js';
@@ -558,7 +558,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     const associate = link ? '<label>请重新输入原链接<input type="url" autocomplete="off" required maxlength="2048"></label>' :
       `<label>本机无加密副本，请重新关联${pack ? '原 ZIP 或全组文件' : payload}<input type="file" ${pack ? 'multiple' : 'required'}></label>
         ${pack ? '<label>或重新选择原文件夹<input type="file" webkitdirectory multiple></label>' : ''}`;
-    steps.innerHTML = `<p>直传需双方同时在线，系统会按订单自动配对。连接会交换网络地址，优先直连，必要时经配置的中继转发密文。中断后双方重新连接可续传。</p>
+    steps.innerHTML = `<p>直传需双方同时在线，系统会按订单自动配对。${relayOnly ? '本站仅通过中继转发密文，中继不可用时停止连接。' : '连接会交换网络地址，优先直连，必要时经配置的中继转发密文。'}中断后双方重新连接可续传。</p>
       ${canCloud ? '<p>也可选择云盘密文，无需同时在线。买家先登记本机公钥，卖家再上传本单密文并加密发送地址。</p>' : ''}
       ${rc2 ? '<small>xctest2 测试链。请仅使用无敏感信息的测试资料。</small>' : host.demo ? '<small>演示身份可切换。传输真实文件，锁款与结算为模拟，请只用测试数据。</small>' : ''}
       ${!buyer && link ? '<p>仅加密传输链接，不下载远端文件。解密后由买家自行核实并签收。</p>' : ''}

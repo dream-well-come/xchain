@@ -1,4 +1,7 @@
-import { pluginEntry, teamPluginOrigin, useWallet, showWallet, approve } from '../src/plugin-wallet.js';
+import { configureTools } from '../src/mindpack-entry.js';
+import { configureRelay } from '../src/rtc.js';
+import { configureModelOrigins } from '../src/connection.js';
+import { configureSeedWallet, pluginEntry, teamPluginOrigin, useWallet, showWallet, approve } from '../src/plugin-wallet.js';
 import { catalog } from './catalog.js';
 import { mountCommunity } from '../src/app.js';
 import { saveLocalFile, hasLocal, sellerId } from '../src/vault.js';
@@ -7,16 +10,33 @@ import { syncSellerOrders } from '../src/rc2-package.js';
 import { transferDialog } from '../src/transfer-dialog.js';
 import { marketRoute } from '../src/market-route.js';
 
+const hosted = location.protocol === 'https:';
+if (hosted) {
+  try {
+    const response = await fetch('/api/seed-config', {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(10000)});
+    if (!response.ok) throw Error();
+    const config = await response.json();
+    configureSeedWallet(config);
+    configureTools(config);
+    configureRelay(config.relayOnly);
+    configureModelOrigins(config.modelOrigins);
+  } catch {
+    const error = '本站配置暂不可用，请核对网址后刷新。';
+    document.querySelector('#community').textContent = error;
+    throw Error(error);
+  }
+}
+
 const teamEntry = location.origin === 'http://127.0.0.1:4197';
 // Probe the mode before sending a saved demo identity on the shared 4178 port.
-let probe = teamPluginOrigin;
-let did = teamEntry || pluginEntry || probe ? null : sessionStorage.getItem('demo-did');
+let probe = teamPluginOrigin && !hosted;
+let did = hosted || teamEntry || pluginEntry || probe ? null : sessionStorage.getItem('demo-did');
 let teamDid;
 export async function request(input, endpoint = '/api/community', signal) {
   const headers = did ? { 'X-Demo-Did': did } : {};
-  const response = await fetch(endpoint, input
+  const response = await fetch(endpoint, { redirect:'error', credentials:'same-origin', ...(input
     ? { method: 'POST', signal, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
-    : { headers, signal });
+    : { headers, signal }) });
   if (response.status === 401) {
     if (pluginEntry) { showWallet(); throw Error('请先连接钱包并授权 DID'); }
     if (teamPluginOrigin) throw Error('请刷新并在团队版钱包中确认当前 DID');
@@ -45,7 +65,7 @@ async function read(poll = false) {
     }
     probe = false;
   }
-  if (pluginEntry || state.chain?.plugin || (teamPluginOrigin && state.chain?.team)) {
+  if (hosted || pluginEntry || state.chain?.plugin || (teamPluginOrigin && state.chain?.team)) {
     did = null;
     useWallet(state);
   }
@@ -112,7 +132,7 @@ mountCommunity(document.querySelector('#community'), {
     }[fingerprint];
   },
   switchDemoIdentity(value) {
-    if (teamDid || pluginEntry) return;
+    if (hosted || teamDid || pluginEntry) return;
     did = value;
     sessionStorage.setItem('demo-did', did);
   }

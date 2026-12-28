@@ -4,10 +4,18 @@ import { esc } from './ui.js';
 
 // The old local fixture also uses 4178. Do not enable its team extension
 // until the market confirms plugin mode and the corresponding network.
-export const teamPluginOrigin = location.origin === 'http://127.0.0.1:4178';
+const hosted = location.protocol === 'https:';
+export const teamPluginOrigin = hosted || location.origin === 'http://127.0.0.1:4178';
 const isolatedOrigin = location.origin === 'http://127.0.0.1:4179';
 export let pluginEntry = isolatedOrigin;
-const build = teamPluginOrigin ? walletBuilds.team : walletBuilds.isolated;
+let build = hosted ? undefined : teamPluginOrigin ? walletBuilds.team : walletBuilds.isolated;
+export function configureSeedWallet({origin, wallet}) {
+  const team = walletBuilds.team;
+  if (!hosted || build || origin !== location.origin || wallet?.id !== team.id ||
+      wallet.file !== team.file || !/^[a-f0-9]{64}$/.test(wallet.sha256) || wallet.sha256 === team.sha256)
+    throw Error('本站钱包配置不匹配');
+  build = wallet;
+}
 const network = teamPluginOrigin ? '团队测试链' : '本机隔离链';
 const actions = new Set(['connect','signMessage','fundOrder','signLock','signRefund']);
 if (teamPluginOrigin) actions.add('openRegistration').add('registrationStatus').add('walletBalance').add('signFunding');
@@ -17,7 +25,7 @@ let current, busy = false;
 
 async function wallet(action, params) {
   if (!pluginEntry || !current?.chain?.plugin || !actions.has(action) || self !== top)
-    throw Error('请从本机数据市场打开对应网络的插件');
+    throw Error('请从当前数据市场打开对应网络的插件');
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) throw Error(missing);
   const id = crypto.randomUUID().replaceAll('-','');
@@ -269,6 +277,7 @@ export function showWallet(preserveDraft) {
         ? '<p>已有 DID 可直接签名登录。首次使用会自动检查登记款，仅在余额不足时提示领币。登记需 0.0015 测试币，准备登记款另收转账手续费。</p>'
         : '<p>首次登记可领取 1 测试币。隔离链重启后，身份、订单和余额会清空。</p>')+
       '<details><summary>安装插件</summary><p>下载并解压插件。在 Chrome 的扩展程序管理页开启开发者模式，选择「加载已解压的扩展程序」，选中含 manifest.json 的目录。</p>'+
+      (hosted ? '<p>请使用本站专用版本，在独立 Chrome 配置中安装。请先核对运营方公布的摘要，不要卸载现有钱包。</p>' : '')+
       (teamPluginOrigin ? '<p>已有旧版请先下载加密备份，保留原资料。官方 Team 独立版不支持网页授权。</p>' : '')+'<p>插件 ID<br><code>'+build.id+'</code></p><p>SHA-256<br><code>'+build.sha256+'</code></p></details>' :
       '<div class="row"><b>当前 DID</b><button type="button" class="link" data-copy-did>复制 DID</button></div>'+
       '<code data-current-did>'+esc(current.did)+'</code>'+
@@ -406,10 +415,10 @@ export function showWallet(preserveDraft) {
 }
 export function useWallet(state) {
   const chain = state.chain;
-  if (chain?.plugin !== true || !(teamPluginOrigin || isolatedOrigin) ||
+  if (!build || chain?.plugin !== true || !(teamPluginOrigin || isolatedOrigin) ||
       chain.team !== teamPluginOrigin || chain.isolated !== isolatedOrigin ||
       (teamPluginOrigin && (!Number.isSafeInteger(chain.height) || chain.height < 2073)))
-    throw Error('数据市场和插件网络不匹配，请核对本机服务');
+    throw Error('数据市场和插件网络不匹配，请核对链状态');
   pluginEntry = true;
   if (current && current.did !== state.did && !busy) {
     location.reload();

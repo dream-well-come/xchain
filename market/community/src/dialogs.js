@@ -51,8 +51,8 @@ function publish(s, model, draft, edit, demandId) {
       : '<p>发布指纹、公开挂单信息和你自愿展示的样本。请勿在摘要或证据中填写原文、密钥或私密链接。</p>'}
     ${s.chain && offchainListings(s) && !draft?.importTxId ? '<div class="notice">使用当前身份在链下签名，立即生效，不收取挂单费用。买家备款时，成交条款摘要随备款交易上链。</div>' : ''}
     ${draft?.importTxId ? row('外部交易编号', draft.importTxId) + '<p>导入只关联原交易，不会签发新交易。挂单字段须与原交易一致。</p>' : ''}
-    ${draft?.handoff ? `<div class="notice">来自 MindPack · 请核对发布身份和脱敏内容。<br><span data-handoff-owner>${esc(s.did)}</span>
-      <a class="link" data-backup-zip download="mindpack-dataset.zip">下载本次原件 ZIP</a></div>` : ''}
+    ${draft?.handoff ? `<div class="notice">来自 ${draft.handoff.origin?.startsWith('https://') ? esc(draft.handoff.origin) : 'MindPack'} · 请核对发布身份和脱敏内容。<br><span data-handoff-owner>${esc(s.did)}</span>
+      <a class="link" data-backup-zip download="${draft.handoff.origin?.startsWith('https://') ? 'dataset' : 'mindpack-dataset'}.zip">下载本次原件 ZIP</a></div>` : ''}
     ${s.canTransfer && (picking || draft?.file) ? '<p class="note">确认后在本浏览器保存加密副本，请保留原件。直传挂单会显示设备近期在线状态，选择实时直传时双方需同时在线。</p>' : ''}
     ${target ? `<div class="notice">目标需求 · ${esc(target.title)}，预算 ${money(target.budget,s.chain)}。挂单发布后再由你提交响应。</div>` : ''}
     ${hidden('fingerprint', asset.fingerprint)}

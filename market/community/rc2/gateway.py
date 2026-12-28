@@ -10,6 +10,8 @@ from contextlib import ExitStack, nullcontext
 if os.name=='nt':
     sys.exit('RC2 领款服务需要 Unix 套接字与文件锁，请在 Linux、macOS 或 WSL2 中运行')
 
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # Support -I without adding the caller's working directory.
 from xchain.crypto import SigningCancelled, SigningUnavailable, SignatureMismatch
 from xchain.protocol.guard import IdentityRefused
 from claimant import exclusive, request
@@ -167,6 +169,10 @@ if __name__=='__main__':
     mode.add_argument('--isolated',type=Path)
     mode.add_argument('--provider',type=Path)
     args=parser.parse_args()
+    if 'WEB3AI_PUBLIC_ORIGIN' in os.environ:
+        require(args.provider and args.provider.resolve(strict=True)==HERE.parents[2]/'scripts/team/lite_site.py'
+                and os.getenv('WEB3AI_PLUGIN')=='team' and not os.getenv('WEB3AI_TEAM'),
+                '服务器只允许团队插件模式')
     if args.isolated:
         from sandbox import Sandbox, node, temporary_root
         with ExitStack() as stack:
@@ -186,6 +192,7 @@ if __name__=='__main__':
             portal=None
             if os.getenv('WEB3AI_PLUGIN')=='team':
                 from plugin import Portal
-                require(os.environ['PORT']=='4178' and session is None, '团队插件入口不匹配')
-                portal=Portal(market,None,'http://127.0.0.1:4178',team_home=Path(os.environ['WEB3AI_LITE_HOME']))
+                from web_proof import team_origin, valid_port
+                require(valid_port() and session is None, '团队插件入口不匹配')
+                portal=Portal(market,None,team_origin().decode(),team_home=Path(os.environ['WEB3AI_LITE_HOME']))
             gateway(market,database,session,portal=portal)

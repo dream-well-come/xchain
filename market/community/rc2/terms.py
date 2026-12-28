@@ -1,5 +1,6 @@
 """本应用的链下订单约定。只用 RC2 通用 DATA、LOCK、PAID，不扩展共识。"""
 import json
+import os
 import re
 from dataclasses import dataclass
 from xchain import TxOutput, sha256, verify
@@ -111,7 +112,7 @@ def _party(chain, order, role, lock_height):
 
 def approved(pubkey, digest, signature, purpose):
     # 旧版节点和签名记录可以在仅有 RC2 SDK 的环境中独立核对。
-    if len(signature) == 2421:
+    if len(signature) == 2421 and 'WEB3AI_PUBLIC_ORIGIN' not in os.environ:
         return verify(pubkey, digest, signature)
     if len(signature) != 2425 or not signature.startswith(b'WEB1'):
         return False

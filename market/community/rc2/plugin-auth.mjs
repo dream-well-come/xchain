@@ -18,13 +18,14 @@ async function body(req) {
   return data;
 }
 
-export function pluginAuth(call, port, mode = 'isolated') {
-  if (!(mode === 'isolated' && port === 4179 || mode === 'team' && port === 4178))
+export function pluginAuth(call, port, mode = 'isolated', site = null) {
+  if (site ? mode !== 'team' : !(mode === 'isolated' && port === 4179 || mode === 'team' && port === 4178))
     throw Error('请在当前钱包允许的来源启动');
-  const origin = 'http://127.0.0.1:' + port;
+  const origin = site?.origin ?? 'http://127.0.0.1:' + port;
   // HTTP cookies are not port-scoped. A logout in one network must not
   // clobber the other network's session or its pending login challenge.
-  const name = 'web3ai_plugin_' + mode;
+  const name = site ? '__Host-web3ai_seed' : 'web3ai_plugin_' + mode;
+  const scope = site ? 'Path=/; Secure' : 'Path=/api';
   function token(headers) {
     const parts = (headers.cookie || '').split(';').map(v => v.trim()).filter(v => v.startsWith(name+'='));
     return parts.length === 1 ? parts[0].slice(name.length+1) : '';
@@ -47,7 +48,7 @@ export function pluginAuth(call, port, mode = 'isolated') {
     if (item && sessions.size >= 256) deny('授权过多，请稍后再试',429);
     const key = item ? randomBytes(32).toString('hex') : '';
     if (item) sessions.set(key, { ...item, until:Date.now() + seconds*1000 });
-    res.setHeader('Set-Cookie', name+'='+key+'; Path=/api; Max-Age='+seconds+'; SameSite=Strict; HttpOnly');
+    res.setHeader('Set-Cookie', name+'='+key+'; '+scope+'; Max-Age='+seconds+'; SameSite=Strict; HttpOnly');
   }
   return {
     mode, requireDid, checkQueued:requireDid, close:() => sessions.clear(),
@@ -59,10 +60,10 @@ export function pluginAuth(call, port, mode = 'isolated') {
     },
     async guard(req,res,path) {
       const h = req.headers;
-      if ('http://' + h.host !== origin || h['x-demo-did'] !== undefined ||
+      if (h.host !== (site?.host ?? '127.0.0.1:'+port) || h['x-demo-did'] !== undefined ||
           (h.origin !== undefined && h.origin !== origin) ||
           (h['sec-fetch-site'] && h['sec-fetch-site'] !== 'same-origin') ||
-          (req.method !== 'GET' && h.origin !== origin)) deny('请从本机数据市场发起操作');
+          (req.method !== 'GET' && h.origin !== origin)) deny('请从当前数据市场发起操作');
       if (path.startsWith('/api/plugin/')) {
         if (req.method !== 'POST') deny('仅接受 POST',405);
         const data = await body(req);
@@ -87,7 +88,9 @@ export function pluginAuth(call, port, mode = 'isolated') {
             deny('请使用当前团队钱包重新连接');
           funding = {did:s.did,address:s.address};
         }
-        const result = await call({ op:'plugin', action, data });
+        const result = await call({ op:'plugin', action, data }, () => {
+          if (req.aborted || res.destroyed) deny('请求已取消');
+        });
         if (funding && (action === 'connect' ?
           result.prompt?.action !== 'signMessage' || result.prompt.params?.purpose !== 'session' :
           result.did !== funding.did || result.prompt || result.pending || result.registrationRequired))

@@ -1,6 +1,37 @@
-// Only the paired local tool may receive a handoff channel. Its origin is never
-// taken from a query parameter, a fragment or another window's message.
+const localTool = 'http://127.0.0.1:4789';
+let market, tools, allowOnce;
+
+export function isSite(url) {
+  return typeof url === 'string' && url.length <= 261 && !url.endsWith('.localhost') &&
+    !['https://wallet.xchain-team.workers.dev', 'https://faucet.xchain-team.workers.dev'].includes(url) &&
+    /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(url) &&
+    URL.canParse(url) && new URL(url).origin === url;
+}
+
+// Only the same-origin site configuration can enable one-time prompts.
+export function configureTools({ origin, toolOrigins, allowUserTools }) {
+  if (market || location.protocol !== 'https:' || origin !== location.origin || !isSite(origin) ||
+      !Array.isArray(toolOrigins) || toolOrigins.some(url => url !== localTool &&
+        (url === origin || !isSite(url)))) throw Error('社区工具来源配置无效');
+  market = origin;
+  tools = new Set(toolOrigins);
+  allowOnce = allowUserTools === true;
+}
+
+export function canAskForTool(marketOrigin, tool) {
+  return allowOnce === true && marketOrigin === market && tool !== market && isSite(tool) && !tools.has(tool);
+}
+
+export function handoffOrigin(marketOrigin, selected) {
+  if (market && marketOrigin === market) {
+    const tool = selected ?? localTool;
+    return tools.has(tool) ? tool : '';
+  }
+  return selected == null ? mindPackOrigin(marketOrigin) : '';
+}
+
 export function mindPackOrigin(marketOrigin) {
+  if (market && marketOrigin === market && tools.has(localTool)) return localTool;
   switch (marketOrigin) {
     case 'http://127.0.0.1:4173':
     case 'http://127.0.0.1:4178': return 'http://127.0.0.1:4789';

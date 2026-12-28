@@ -1,6 +1,14 @@
-# Web3AI 合版简化版 V0.9
+# Web3AI 数据交易社区 · 种子测试版
 
-[合版 V0.8](https://github.com/dream-well-come/xchain/releases/tag/V0.8) 保留原工作台。本分支 `release/web3ai-lite-v0.9` 以数据市场为首页，接入独立 MindPack 与 Web3AI 统一钱包 2.2.4（基于 xChain Wallet 2.1.0）。仅供本地测试，重启隔离链会清空本轮登记、测试币、挂单与订单。
+从合版简化版 V0.9 分出的服务器版本，使用单域 HTTPS、独立领款服务、站点专用 Chrome 钱包和团队 xctest2。交易、抽样和评价规则沿用 V0.9。仅供受控的测试币和非敏感数据试用。
+
+[部署步骤](deploy/seed/README.md) · [审查与实测报告](SEED-REVIEW.md) · [站点钱包](wallet/SEED.md) · [接入 MindPack 和自建工具](market/community/MINDPACK.md)
+
+## 原 V0.9 本机版使用说明
+
+以下为原有下载和本机操作说明。服务器版请使用上面的部署步骤。
+
+[合版 V0.8](https://github.com/dream-well-come/xchain/releases/tag/V0.8) 保留原工作台。原分支 `release/web3ai-lite-v0.9` 以数据市场为首页，接入独立 MindPack 与 Web3AI 统一钱包 2.2.4（基于 xChain Wallet 2.1.0）。仅供本地测试，重启隔离链会清空本轮登记、测试币、挂单与订单。
 
 [从源码构建](00-SOURCE.md) · [插件安装](wallet/README.md) · [可用余额与第三方接入](WALLET-BALANCE.md) · [导航和交接](NAVIGATION.md) · [隔离链实测](LITE-TESTS.md) · [2.1 团队链验收](TEAM-LITE-TESTS.md) · [首次登记与发布验收](DID-REGISTRATION.md) · [2.2.0 历史验收](WALLET-UNIFIED.md) · [组件和许可](SOURCES.md)
 

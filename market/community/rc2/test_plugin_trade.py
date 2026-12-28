@@ -42,6 +42,7 @@ class Device(EphemeralKey):
 
 class PluginTradeTests(unittest.TestCase):
     origin = LOCAL
+    cipher = None
 
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -49,13 +50,13 @@ class PluginTradeTests(unittest.TestCase):
         self.node = OfflineNode()
         self.chain = Chain(self.node, ':memory:', ())
         self.addCleanup(self.chain.close)
-        self.worker = Operator(self.chain, Key.generate(), Path(tmp.name) / 'custody')
+        self.worker = Operator(self.chain, Key.generate(), Path(tmp.name) / 'custody', cipher=self.cipher)
         self.addCleanup(self.worker.vault.close)
-        # 保留宿主自带的访客身份，买卖双方必须独立通过插件登录。
-        guest, wallet = self.register_identity()
-        self.market = Market(self.chain, {guest: wallet}, self.worker.signer.pubkey, self.worker.hold)
-        self.portal = (Portal(self.market, None, TEAM, team_home=Path(tmp.name))
-                       if self.origin==TEAM else Portal(self.market, self.node, LOCAL))
+        # 公开域没有预设账户，买卖双方必须各自通过插件登录。
+        guests = dict([self.register_identity()]) if self.origin in (LOCAL, TEAM) else {}
+        self.market = Market(self.chain, guests, self.worker.signer.pubkey, self.worker.hold)
+        self.portal = (Portal(self.market, self.node, LOCAL) if self.origin == LOCAL else
+                       Portal(self.market, None, self.origin, team_home=Path(tmp.name)))
         self.devices = {}
         self.seller, self.buyer = self.login(), self.login()
         self.sale = dict(seller=self.seller, fingerprint='dataset-v1:' + sha256(b'fixture').hex(),
@@ -99,7 +100,7 @@ class PluginTradeTests(unittest.TestCase):
         # Model a faucet payment. Only the requested principal and fees go to
         # the order, with ordinary change returning to the original address.
         total = params['amount'] + 50_000
-        coin = self.node.credit(100 * 100_000_000 if self.origin==TEAM and not self.protocol else total, script)
+        coin = self.node.credit(100 * 100_000_000 if self.origin!=LOCAL and not self.protocol else total, script)
         self.chain.sync()
         note = Record.data_hash(bytes.fromhex(params['termsHash']))
         outputs = [TxOutput(params['amount'], acct.lock)]
@@ -142,7 +143,7 @@ class PluginTradeTests(unittest.TestCase):
         signer = self.market.wallets[did].signer
         transfer = 'action' in data
         args = dict(op='transfer', data=data) if transfer else dict(op='submit', record=data, context={})
-        if transfer and self.origin==TEAM:
+        if transfer and self.origin!=LOCAL:
             args['walletOrderFunding'] = True
 
         def invoke(receipt):
@@ -199,7 +200,7 @@ class PluginTradeTests(unittest.TestCase):
         funding = self.transfer(self.buyer, 'lock', 'fundOrder', **fields)
         self.assertEqual(funding['status'], 'fundingPending')
         sent = self.node.sent
-        if self.origin==TEAM:
+        if self.origin!=LOCAL:
             # Team mode cannot mine. The order must wait for a separately
             # observed block and an independent lock approval, including retries.
             self.assertIn(funding['txId'], self.node.pool)

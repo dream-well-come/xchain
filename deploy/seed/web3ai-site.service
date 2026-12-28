@@ -1,0 +1,41 @@
+[Unit]
+Description=Web3AI xctest2 community
+After=network-online.target web3ai-claim.service
+Wants=network-online.target web3ai-claim.service
+StartLimitIntervalSec=120
+StartLimitBurst=15
+
+[Service]
+Type=exec
+User=web3ai
+Group=web3ai
+WorkingDirectory=/opt/web3ai
+EnvironmentFile=/etc/web3ai/site.env
+EnvironmentFile=-/etc/web3ai/relay.env
+InaccessiblePaths=/var/lib/web3ai/claim
+ExecStartPre=/usr/bin/test ! -r /var/lib/web3ai/claim/claim.key
+ExecStartPre=/usr/bin/test -S /var/lib/web3ai/market/claim.sock
+ExecStart=/bin/bash /opt/web3ai/deploy/seed/start.sh web
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+ReadWritePaths=/var/lib/web3ai/market
+
+[Install]
+WantedBy=multi-user.target

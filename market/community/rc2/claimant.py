@@ -35,13 +35,33 @@ def request(path, **message):
 
 
 class Operator:
-    def __init__(self, chain, signer, private_file):
+    def __init__(self, chain, signer, private_file, *, cipher=None):
+        require(cipher is not None or 'WEB3AI_PUBLIC_ORIGIN' not in os.environ, '服务器领款库需要加密密钥')
+        self.cipher = cipher
         self.chain, self.signer = chain, signer
         self.receiver = Receiver(signer)
         self.vault = sqlite3.connect(private_file)
         os.chmod(private_file,0o600)
         self.vault.execute('''CREATE TABLE IF NOT EXISTS custody(
             id TEXT PRIMARY KEY, body BLOB, signature TEXT, secret BLOB UNIQUE)''')
+
+    def _pack(self, order, signature, secret):
+        if self.cipher is None:
+            return canonical(order), signature, secret
+        nonce = os.urandom(12)
+        aad = b'web3ai-claim-v1\0' + order['id'].encode()
+        data = canonical([order, signature, secret.hex()])
+        # Only the id and the one-way uniqueness check stay queryable.
+        return nonce + self.cipher.encrypt(nonce, data, aad), None, sha256(secret)
+
+    def _unpack(self, oid, body, signature, secret):
+        if self.cipher is None:
+            return json.loads(body), signature, secret
+        aad = b'web3ai-claim-v1\0' + oid.encode()
+        order, sig, raw = json.loads(self.cipher.decrypt(body[:12], body[12:], aad))
+        require(signature is None and order['id'] == oid and sha256(bytes.fromhex(raw)) == secret,
+                '领款保管记录不匹配')
+        return order, sig, bytes.fromhex(raw)
 
     def hold(self, order=None, signature=None, envelope=None):
         if order is None and signature is None and envelope is None:
@@ -50,12 +70,12 @@ class Operator:
         require(len(secret) == 32 and sha256(secret).hex() == order['secretHash'], '秘密不匹配')
         self.chain.sync()
         check_terms(self.chain, order, signature, self.signer.pubkey)
-        body = canonical(order)
+        oid = order['id']
         with self.vault:
             self.vault.execute('INSERT OR IGNORE INTO custody VALUES (?,?,?,?)',
-                               (order['id'], body, signature, secret))
-            row = self.vault.execute('SELECT body FROM custody WHERE id=?', (order['id'],)).fetchone()
-            require(row and row[0] == body, '禁止跨订单重复使用秘密或替换订单')
+                               (oid, *self._pack(order, signature, secret)))
+            row = self.vault.execute('SELECT * FROM custody WHERE id=?', (oid,)).fetchone()
+            require(row and canonical(self._unpack(*row)[0]) == canonical(order), '禁止跨订单重复使用秘密或替换订单')
         return dict(proof=self.signer.sign(commitment('custody', order), network='xctest2').hex())
 
     def tick(self, pause_test_order=None):
@@ -73,7 +93,7 @@ class Operator:
                 p = self.chain.payment(oid)
                 if not p or not p.block+p.wait <= self.chain.height+1 <= p.deadline:
                     continue
-                order = json.loads(body)
+                order, sig, secret = self._unpack(oid, body, sig, secret)
                 check_terms(self.chain, order, sig, self.signer.pubkey, historical=True)
                 require(conditions(order, lock['height']) == p, '实际锁与订单不一致')
                 tx = self.chain.tx(lock['txId'])
@@ -155,7 +175,8 @@ def pulse_server(path, heartbeat):
                 path.unlink()
 
 
-def serve(path, database, client, accounts, signer, private_file, *, pause_test_order=None, interval=1, team_health=False):
+def serve(path, database, client, accounts, signer, private_file, *, pause_test_order=None, interval=1,
+          team_health=False, cipher=None):
     path = Path(path)
     os.umask(0o077)
     for parent in (path.parent, Path(private_file).parent):
@@ -169,7 +190,7 @@ def serve(path, database, client, accounts, signer, private_file, *, pause_test_
                 path.unlink()
             else:
                 raise ValueError('领款服务已在运行')
-        op = Operator(Chain(client, database, accounts),signer,private_file)
+        op = Operator(Chain(client, database, accounts),signer,private_file,cipher=cipher)
 
     heartbeat = Heartbeat()
 

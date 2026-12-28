@@ -1,12 +1,18 @@
 import { digest } from './vault.js';
 
+export let relayOnly = false;
+export function configureRelay(required) {
+  if (typeof required !== 'boolean') throw Error('中继设置无效');
+  relayOnly = required;
+}
+
 // 宿主按订单配对并交换连接公钥和 SDP，连接后业务数据只走 DataChannel。
 export async function connectPeer({ role, signal, exchange, publicKey, context, iceServers = [] }) {
   signal?.throwIfAborted();
   if (!['buyer', 'seller'].includes(role)) throw new Error('未知传输角色');
   if (!context || !publicKey) throw new Error('缺少订单或连接公钥');
   if (!globalThis.RTCPeerConnection) throw new Error('当前浏览器不支持 WebRTC');
-  const pc = new RTCPeerConnection({ iceServers });
+  const pc = new RTCPeerConnection({ iceServers, ...(relayOnly ? {iceTransportPolicy:'relay'} : {}) });
   const { promise, resolve, reject } = Promise.withResolvers();
   let closed = false, peerKey;
   const timer = setTimeout(() => fail(new Error('连接超时，请确认对方在线并重新连接')), 120_000);

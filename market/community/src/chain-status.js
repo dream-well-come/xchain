@@ -7,7 +7,7 @@ const lastSuccess = document.querySelector('#chain-time');
 const note = document.querySelector('#chain-note');
 const teamEntry = location.origin === 'http://127.0.0.1:4197';
 const sharedEntry = location.origin === 'http://127.0.0.1:4178';
-let teamPlugin = false;
+let teamPlugin = location.protocol === 'https:';
 if (teamEntry) document.getElementById('chain-profile').hidden = false;
 const preference = 'web3ai.chain.refreshSeconds';
 let timer;
@@ -39,7 +39,7 @@ async function loadStatus() {
     note.textContent = '';
   }
   try {
-    const response = await fetch('/api/chain-status', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    const response = await fetch('/api/chain-status', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8000) });
     if (response.status === 401 && teamEntry) location.replace('/login.html');
     if (!response.ok) throw new Error();
     const status = await response.json();

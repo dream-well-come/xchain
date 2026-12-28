@@ -275,13 +275,18 @@ function validateLocalRequest(
 }
 
 export function startWebServer(port = 4789): http.Server {
-  const target = process.env.WEB3AI_MARKET_PORT;
+  const site = process.env.WEB3AI_PUBLIC_ORIGIN;
+  if (site !== undefined && process.env.WEB3AI_MARKET_PORT !== undefined)
+    throw Error('社区 HTTPS 来源与本机市场端口不能同时设置');
+  const target = site === undefined ? process.env.WEB3AI_MARKET_PORT : '4178';
   const marketPort = target === '4197' ? 4197 : target === '4179' ? 4179 : target === '4178' ? 4178 : 4173;
   const paired = port === mindPackPort(marketPort);
   // Reserve the two dedicated ports even if a mismatched launcher omits its environment.
   if ((target && target !== String(marketPort)) || (!paired && (target || port === 4788 || port === 4797))) {
     throw new Error('请核对 MindPack 与本机市场端口配对');
   }
+  const html = renderWebUiHtml(marketPort, !target, site);
+  const scriptHash = crypto.createHash('sha256').update(html.match(/<script>([\s\S]*?)<\/script>/)![1]).digest('base64');
   const host = `127.0.0.1:${port}`;
   const origin = 'http://' + host;
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
@@ -311,8 +316,9 @@ export function startWebServer(port = 4789): http.Server {
         return sendJson(res, 403, { error: guard.error });
       }
       if (method === 'GET' && url.pathname === '/') {
+        if (site) res.setHeader('Content-Security-Policy', `default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'sha256-${scriptHash}'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'`);
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        res.end(renderWebUiHtml(marketPort, !process.env.WEB3AI_MARKET_PORT));
+        res.end(html);
         return;
       }
 

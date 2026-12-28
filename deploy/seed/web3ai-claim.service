@@ -1,0 +1,38 @@
+[Unit]
+Description=Web3AI xctest2 independent settlement service
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=15
+
+[Service]
+Type=exec
+User=web3ai
+Group=web3ai
+WorkingDirectory=/opt/web3ai
+EnvironmentFile=/etc/web3ai/site.env
+Environment=WEB3AI_CLAIM_HOME=/var/lib/web3ai/claim
+ExecStart=/bin/bash /opt/web3ai/deploy/seed/start.sh claim
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+ReadWritePaths=/var/lib/web3ai/market /var/lib/web3ai/claim
+
+[Install]
+WantedBy=multi-user.target

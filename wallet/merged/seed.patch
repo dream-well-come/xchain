@@ -1,0 +1,160 @@
+--- a/src/routes.ts
++++ b/src/routes.ts
+@@ -1,7 +1,7 @@
+ // Network destinations are constants. Never take a service URL from a site or backup.
+ export const remote = 'https://wallet.xchain-team.workers.dev'
+-export const market = 'http://127.0.0.1:4178'
+-// Optional site permissions are appended only to the temporary custom build.
++import { market } from './site'
++export { market }
+ export const communities: string[] = [market]
+ export const bridge = market + '/api/extension'
+ export type Route = 'remote' | 'community'
+--- a/src/api.ts
++++ b/src/api.ts
+@@ -67,15 +67,13 @@
+       r = await send()
+     }
+   } catch {
+-    throw Error(route === 'community' ? '无法连接社区，请确认 4178 团队市场已启动' : '无法连接钱包服务，请检查网络')
++    throw Error(route === 'community' ? '无法连接社区服务，请核对网络和站点' : '无法连接钱包服务，请检查网络')
+   }
+   if (r.status === 401 || r.status === 403) throw new Rejected('钱包服务暂时拒绝连接，请联系管理员')
+   const data = await r.json().catch(() => null)
+   if (!r.ok) {
+-    const reason =
+-      typeof data?.detail === 'string' && data.detail.length <= 100
+-        ? data.detail
+-        : '服务暂时不可用，请稍后刷新'
++    // A network service cannot supply instructions for the wallet UI.
++    const reason = r.status === 429 ? '请求过多，请稍后再试' : '服务暂时不可用，请稍后核查原交易'
+     if ([400, 409, 413, 415, 422, 429].includes(r.status)) throw new Rejected(reason)
+     throw Error(reason)
+   }
+@@ -84,7 +82,7 @@
+ }
+ export async function balance(route: Route, address: string, combined?: { account: string; daily: string }) {
+   if (combined && route !== 'community')
+-    throw Error('合并余额只支持本机钱包服务')
++    throw Error('合并余额只支持社区钱包服务')
+   const query = combined ? '?' + new URLSearchParams(combined) : ''
+   const s = await request<Snapshot>(route, 'wallet/' + encodeURIComponent(address) + query)
+   if (s.address !== address || !validNetwork(s, route === 'remote' ? remote : __API__))
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -632,7 +632,7 @@
+   // nor the amount can be supplied by a web page. Check again under the
+   // payment lock just before signing any wallet-internal transfer.
+   async function registrationStatus() {
+-    if (route !== 'community' || !account || !bundle) throw Error('请从本机社区办理登记')
++    if (route !== 'community' || !account || !bundle) throw Error('请从社区钱包办理登记')
+     const { phase } = await registrationState(bundle.protocol.keys)
+     if (phase === 'active') return 'DID 已登记，请回到社区签名登录。'
+     if (phase === 'pending') return '身份登记待核实，请等待确认，勿重复转账。'
+@@ -993,7 +993,7 @@
+               <FileKey2 />
+               恢复钱包
+             </button>
+-            <small>仅供内部测试，请勿转入真实资产</small>
++            <small>仅供测试，请勿转入真实资产</small>
+           </div>
+         )
+       case 'create':
+@@ -1018,6 +1018,7 @@
+       case 'recover':
+         return (
+           <form className="upgrade" onSubmit={submit}>
++            <small>当前社区为 {market}，合并余额会向该站点发送普通收款地址和协议账户。</small>
+             <p>可恢复官方 Team、本机跟随版及统一版备份，保留原收款地址和身份。仅在本机验签，不导入旧网站授权。</p>
+             {backupField}
+             {fileBackup?.format === 'xchain-unified-v2' && (
+@@ -1028,7 +1029,7 @@
+                 <Notice>
+                   {fileBackup.protocol.api === remote
+                     ? '官方 Team 备份。恢复后默认通过官方服务查询普通余额，请重新备份并授权社区。'
+-                    : '恢复后默认通过本机社区汇总余额，请重新授权网页。'} 原订单数据仍在原浏览器。
++                    : '恢复后默认通过指定社区汇总余额，请重新授权网页。'} 原订单数据仍在原浏览器。
+                 </Notice>
+                 <button className="btn" disabled={busy || reading}>
+                   {busy ? '正在核验备份…' : '恢复钱包'}
+@@ -1044,6 +1045,7 @@
+           <form onSubmit={submit} className="unlock">
+             <Emblem />
+             <h2>欢迎回来</h2>
++            <small>解锁后通过 {location.hash === '#did' || route === 'community' ? market : remote} 查询账户。社区模式会关联普通收款地址和协议账户。</small>
+             <div className="mono">{shorten(address, 15)}</div>
+             <Password label="钱包密码" name="pass" hint="输入钱包密码" />
+             <button className="btn" disabled={busy}>
+@@ -1088,7 +1090,7 @@
+             </div>
+             <Notice>
+               解锁后自动同步，无需配置。钱包密码只在本机使用。
+-              网页身份与签名只通过本机 4178 社区核对。服务不可用时不会自动换线或重新付款。
++              网页身份与签名只通过 {market} 核对。服务不可用时不会自动换线或重新付款。
+             </Notice>
+             {issue && <Notice warning>{issue}</Notice>}
+             <button className="btn" disabled={syncing} onClick={refresh}>
+@@ -1101,7 +1103,7 @@
+         return (
+           <div className="stack">
+             <h2>首次登记 DID</h2>
+-            <p>通过本机社区核对账户。已有登记款会直接使用，不用再转账。</p>
++            <p>通过 {market} 核对账户。已有登记款会直接使用，不用再转账。</p>
+             {busy && <Notice>正在核对身份和到账情况…</Notice>}
+             {fundsState === 'empty' && <div className="panel"><span>普通收款地址</span><code>{address}</code>
+               <button className="btn" disabled={busy} onClick={openFaucet}>复制地址并领取测试币 <ExternalLink /></button>
+@@ -1138,9 +1140,10 @@
+               <select id="wallet-route" value={route} disabled={busy}
+                 onChange={(e) => void changeRoute(e.target.value as Route)}>
+                 <option value="remote">官方远程 · 普通收款</option>
+-                <option value="community">本机社区 · 合并余额</option>
++                <option value="community">团队社区 · 合并余额</option>
+               </select>
+             </div>
++            <small>社区服务 {market}。登记或汇总余额时，该服务可关联普通收款地址和协议账户。</small>
+             <section className="balance">
+               <div className="cap">
+                 {combinedEnabled(route) ? '可用余额' : '普通收款可用余额'}{' '}
+@@ -1212,7 +1215,7 @@
+               <small>
+                 {combinedEnabled(route)
+                   ? '可用余额包含普通收款和已确认的应用收入。备款、锁款、待确认和未成熟资金暂不可用。'
+-                  : '仅向官方服务查询普通收款地址。切换到本机社区可查看协议账户收入、备款和锁款。'}
++                  : '仅向官方服务查询普通收款地址。切换到团队社区可查看协议账户收入、备款和锁款。'}
+               </small>
+               {snap && !masked && (
+                 <>
+--- a/src/protocol/popup.ts
++++ b/src/protocol/popup.ts
+@@ -59,7 +59,7 @@
+ }
+ const note = {
+   connect:
+-    '允许该来源查询公开身份、账户、独立退款公钥及链状态。登录后可读取钱包合并可用余额，不含普通收款地址。每次签字都要单独确认，连接不会登记身份。',
++    '允许该来源查询公开身份、账户、独立退款公钥及链状态。登录后网页可读取合并可用余额。社区服务在登记或核对余额时可关联普通收款地址和协议账户。连接不会登记身份，每次签字都要单独确认。',
+   signMessage: '此签名可能授权业务或确认交易条款。请在原网页核实用途和内容，钱包只能核对摘要。',
+   fundOrder:
+     '本次从可用余额备款到自己的协议账户，网页会收到并提交本次签名交易，可见付款来源、金额和找零。备款手续费不退。之后仍需单独核对和确认锁款。若放弃，可在钱包资产明细中转回未锁定的备款。',
+@@ -362,7 +362,9 @@
+           progress('正在读取钱包…')
+           const { local, w } = await snapshot()
+           progress(identityRequest ? '正在查询链上 DID 状态…' : '正在检查账户与链上记录…')
+-          const initial = local.bundle
++          // No public key or account lookup on an unapproved HTTPS connection.
++          // approveRequest performs the full network and identity check after consent.
++          const initial = local.bundle && !connect
+             ? await review(c, local.bundle, () =>
+                 progress(funding ? '正在核对可用余额和订单费用…' :
+                   register ? '正在核对 DID 登记交易和手续费…' : '正在核对链上交易…'),
+@@ -417,6 +419,11 @@
+     ]
+     rows(presented)
+     verifyDisplay(presented, lock)
++  } else if (w) {
++    requireOk(connect, 'DENIED')
++    presented = [['网页使用的账户', address(w.keys.account)], ['身份状态', '允许后通过上述站点核对']]
++    rows(presented)
++    verifyDisplay(presented, false)
+   } else {
+     warning =
+       '将创建 xChain 通用钱包。收发和网页授权共用一个钱包密码，钥匙和权限各自独立。请在钱包首页保存一份加密备份。' +

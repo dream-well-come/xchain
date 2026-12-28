@@ -12,7 +12,8 @@ HERE = Path(__file__).resolve().parent
 HOST, PORT = '127.0.0.1', 24972
 ORIGIN = 'chrome-extension://bpapooifejpapdoniekijamckafeijom'
 ADAPTER = Path(os.environ.get('WEB3AI_TEAM_ADAPTER', str(HERE)))
-if not ADAPTER.is_absolute() or not (ADAPTER / 'remote.py').is_file():
+HOSTED = 'WEB3AI_PUBLIC_ORIGIN' in os.environ
+if not ADAPTER.is_absolute() or not (ADAPTER / 'remote.py').is_file() or HOSTED and ADAPTER != HERE:
     raise SystemExit('请指定可信的团队适配器绝对目录')
 # Import the user's chosen team transport first. Only the Lite tree supplies
 # warm(), the wallet server and its 2.1.0 network and payment rules.
@@ -25,6 +26,9 @@ from server.ledger import Index, require
 from server.protocol import Protocol
 from server.service import TEAM, Wallet
 from xchain.team import CHECKPOINT, GENESIS
+if HOSTED:
+    sys.path.insert(0, str(HERE.parents[1] / 'market/community/rc2'))
+    from seed import transport as Remote
 
 
 def index_path():
@@ -96,6 +100,8 @@ def team_app(wallet):
 
 
 def main():
+    if HOSTED:
+        raise SystemExit('服务器仅允许私有钱包桥，不启动本机钱包 HTTP 服务')
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if os.environ.get('WALLET_ISOLATED', '0') != '0':

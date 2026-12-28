@@ -10,8 +10,9 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const wallet = join(root, 'wallet');
 const site = communityOrigin(process.argv.slice(2));
-const outputRoot = site ? join(root, '.stage/community-wallet', new URL(site).hostname) : wallet;
-const sites = ['http://127.0.0.1:4178', ...(site ? [site] : [])];
+const seed = process.argv[2] === '--seed';
+const outputRoot = site ? join(root, '.stage', seed ? 'seed-wallet' : 'community-wallet', new URL(site).hostname) : wallet;
+const sites = seed ? [site] : ['http://127.0.0.1:4178', ...(site ? [site] : [])];
 const extension = join(wallet, 'upstream/extension');
 const keys = JSON.parse(await readFile(join(wallet, 'extension-keys.json'), 'utf8'));
 const version = '2.1.0';
@@ -49,7 +50,10 @@ try {
       for (const file of ['routes.ts', 'merged.css', 'vite.config.ts']) {
         await writeFile(join(stage, file === 'vite.config.ts' ? '' : 'src', file), await readFile(join(overlay, file)))
       }
-      if (site) await appendFile(join(stage, 'src/routes.ts'), '\ncommunities.push(' + JSON.stringify(site) + ')\n')
+      if (seed) {
+        execFileSync('patch', ['-p1', '-F0', '-i', join(overlay, 'seed.patch')], { cwd:stage, stdio:'inherit' })
+        await writeFile(join(stage, 'src/site.ts'), 'export const market = ' + JSON.stringify(site) + '\n')
+      } else if (site) await appendFile(join(stage, 'src/routes.ts'), '\ncommunities.push(' + JSON.stringify(site) + ')\n')
       execFileSync(process.execPath, [join(tools, 'typescript/bin/tsc'), '--noEmit'], { cwd:stage, stdio:'inherit' })
     }
     const release = merged ? '2.2.4' : version
@@ -64,7 +68,7 @@ try {
     assert.equal(manifest.version, release);
     assert.equal(manifest.manifest_version, 3);
     assert.deepEqual(manifest.permissions, ['storage']);
-    const expected = merged ? ['http://127.0.0.1:4178', 'https://wallet.xchain-team.workers.dev'] : [origin]
+    const expected = merged ? [sites[0], 'https://wallet.xchain-team.workers.dev'] : [origin]
     assert.deepEqual(manifest.host_permissions, expected.map(v => v + '/*'));
     assert.deepEqual(manifest.externally_connectable, {
       matches: merged ? sites.map(v => v + '/*') : ['http://127.0.0.1:4178/*', 'http://127.0.0.1:4179/*'],
@@ -119,6 +123,10 @@ with ZipFile(sys.argv[1]) as z:
     catch (err) { if (err.code !== 'ENOENT') throw err; }
     await rename(join(stage, dir), join(outputRoot, dir));
     for (const name of [file, file + '.sha256']) await rename(join(stage, name), join(outputRoot, name));
+  }
+  if (seed) {
+    await writeFile(join(stage, 'release.json'), JSON.stringify({...builds.team, origin:site}, null, 2) + '\n');
+    await rename(join(stage, 'release.json'), join(outputRoot, 'release.json'));
   }
   if (site) console.log('Custom wallet:', site, outputRoot);
   else await writeFile(join(root, 'market/community/src/wallet-release.js'),

@@ -21,11 +21,11 @@ const blocked = /^(?:forwarded|via|x-forwarded(?:-.+)?|x-real-ip|cf-connecting-i
 const utf8 = buf => new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(buf);
 const object = data => data && typeof data === 'object' && !Array.isArray(data);
 
-function validate(req, path) {
+function validate(req, path, host) {
   const h = req.headers;
   // Chrome can omit Origin on a GET. A same-origin web page can set custom
   // headers, but cannot suppress its browser-controlled Fetch Metadata.
-  if (req.socket.remoteAddress !== '127.0.0.1' || h.host !== '127.0.0.1:4178' ||
+  if (req.socket.remoteAddress !== '127.0.0.1' || h.host !== host ||
       h['x-web3ai-wallet'] !== '2.2' ||
       (h.origin !== undefined && h.origin !== origin) ||
       (req.method === 'POST' && h.origin !== origin) ||
@@ -54,8 +54,8 @@ function send(res, response) {
   reply(res,response.status,response.body);
 }
 
-export function startWalletBridge({env = process.env, launch = spawn} = {}) {
-  if (env.WEB3AI_PLUGIN !== 'team' || env.PORT !== '4178' || env.WEB3AI_TEAM === '1' ||
+export function startWalletBridge({env = process.env, launch = spawn, site = null} = {}) {
+  if (env.WEB3AI_PLUGIN !== 'team' || (!site && env.PORT !== '4178') || env.WEB3AI_TEAM === '1' ||
       (env.WALLET_ISOLATED ?? '0') !== '0') return null;
   // Keep the original environment on recovery. Never pick up another
   // market's transport or index from subsequent process.env mutations.
@@ -164,7 +164,7 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
 
   function handle(req,res) {
     const method = req.method, path = req.url.slice(prefix.length);
-    const status = validate(req,path);
+    const status = validate(req,path,site?.host ?? '127.0.0.1:4178');
     if (status) return send(res,denied(status));
     if (!ready) {
       // Only a fresh read may start a replacement worker, never a queued write.

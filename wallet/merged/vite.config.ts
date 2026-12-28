@@ -5,12 +5,12 @@ import { market, remote, communities } from './src/routes'
 
 const icons = Object.fromEntries([16, 32, 48, 128].map(n => [n, 'icon' + n + '.png']))
 const version = '2.2.4'
-const variant = communities.length === 1 ? '' : '-' + createHash('sha256').update(communities.join(',')).digest('hex').slice(0, 12)
+const variant = communities.length === 1 && !market.startsWith('https:') ? '' : '-' + createHash('sha256').update(communities.join(',')).digest('hex').slice(0, 12)
 const worker = 'protocol-unified-' + version + variant + '.js'
 const manifest = {
   manifest_version: 3,
   minimum_chrome_version: '120',
-  name: 'xChain 通用钱包 · Web3AI 团队版',
+  name: market.startsWith('https:') ? 'xChain 通用钱包 · Web3AI 种子版' : 'xChain 通用钱包 · Web3AI 团队版',
   version,
   description: '团队测试币收发、领币、社区余额、DID 授权和订单签名。仅供 xctest2 测试。',
   permissions: ['storage'],

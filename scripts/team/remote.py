@@ -6,10 +6,14 @@ from pathlib import Path
 from xchain import Client, Transaction, RPCError
 from xchain.team import GENESIS,CHECKPOINT
 from xchain.network import check_rules
-from deploy import worker
 ANCHOR='59460c0c92a4012954741cab6a98df49337c2deee5998724aae2323562da98f6'
 MAX_REPLY = 64 * 1024 * 1024
 OFFLINE = '团队连接中断，请重新核对原交易'
+
+def worker(action):
+    # The local follower does not need the deployment or SSH tooling.
+    from deploy import worker as command
+    return command(action)
 
 def decode(d):
     return Decimal(d['decimalAmount']) if set(d)=={'decimalAmount'} else d
