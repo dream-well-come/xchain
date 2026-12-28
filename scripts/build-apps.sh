@@ -2,7 +2,6 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-cp ui/workspace.{css,js} mindpack/public/
 cp ui/workspace.{css,js} market/community/src/
 npm --prefix mindpack ci
 npm --prefix mindpack run build

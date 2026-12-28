@@ -16,14 +16,13 @@ export function renderWebUiHtml(marketPort: MarketPort = 4173, autoCheckup = tru
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/favicon.ico" type="image/x-icon">
-<title>MindPack</title>
-<link rel="stylesheet" href="/workspace.css">
+<title>MindPack · 个人 AI 经验资产库</title>
 <style>
 :root{
-  --ink:var(--ws-ink);--dim:var(--ws-muted);--sub:#657087;--line:var(--ws-line);
-  --p:var(--ws-blue);--p2:var(--ws-hover);--tint:var(--ws-tint);
+  --ink:#191a30;--dim:#666d83;--sub:#787e94;--line:#e6e7f0;
+  --p:#6750dd;--p2:#5642c5;--tint:#f0edff;--side:234px;
   --shadow:0 2px 5px rgba(32,30,70,.035);
-  font:14px/1.55 var(--ws-font);
+  font:14px/1.55 "Inter","Segoe UI","PingFang SC","Microsoft YaHei",Arial,sans-serif;
   color:var(--ink);background:#fff;
 }
 *{box-sizing:border-box}
@@ -36,7 +35,7 @@ body{min-width:320px;background:#fff;color:var(--ink)}
 body:has(dialog[open]){overflow:hidden}
 button,select,input,textarea{font:inherit;color:inherit}
 button{background:none;border:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0;transition:background .14s,color .14s,border-color .14s}
-button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #709aec;outline-offset:2px}
+.market-back:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #9585ff;outline-offset:2px}
 button:disabled{opacity:.48;cursor:not-allowed}
 button svg{pointer-events:none}
 .ic{vertical-align:middle;flex:none}
@@ -62,38 +61,49 @@ h3{font-size:15px;font-weight:600}
 .danger{background:#fcecef;color:#b12642;border-color:#f8d4dc}
 .danger:hover:not(:disabled){background:#f9dce2}
 
-/* MindPack uses the shared palette but owns its navigation. */
-.stage{min-height:100vh;overflow-wrap:anywhere}
-header{position:sticky;top:0;background:#fff;border-bottom:1px solid var(--line);z-index:2}
-.refine-head,.refine-links,.refine-nav,.projects{display:flex;align-items:center}
-.refine-head,.refine-links{gap:12px;width:min(1184px,92%);margin:auto}
-.refine-head{min-height:66px}
-.refine-brand,.refine-head strong,.market-back{display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
-.refine-brand{gap:16px}
-.refine-head strong{font-size:20px;font-weight:700;letter-spacing:-.55px}
-.refine-head strong .ic{color:var(--p)}
-.market-back{border-left:1px solid var(--line);padding-left:16px;min-height:26px;font-size:13px;color:var(--dim);text-decoration:none}
-.market-back:hover{color:var(--p)}
-.market-back:focus-visible{outline:2px solid var(--p);outline-offset:4px}
-.refine-links{justify-content:space-between;flex-wrap:wrap}
-.refine-nav{gap:clamp(14px,2.4vw,34px)}
-.refine-nav button{height:46px;border-bottom:3px solid transparent;padding:3px 2px 0;color:var(--dim);font-weight:500;white-space:nowrap}
-.refine-nav button:hover,.refine-nav .current{color:var(--p)}
-.refine-nav .current{font-weight:600;border-color:var(--p)}
-.refine-nav b,.tabs b{font-size:12px;font-variant-numeric:tabular-nums;border-radius:7px;min-width:22px;line-height:20px;text-align:center;padding:0 5px;background:var(--tint);color:var(--p)}
-.projects{gap:8px;flex-wrap:wrap;margin-bottom:18px}
-.projects button{max-width:100%;padding:6px 10px;border-radius:8px;font-size:13px;background:var(--ws-bg)}
-.projects button:hover,.projects .chosen{color:var(--p);background:var(--tint)}
+/* SIDEBAR */
+aside{width:var(--side);position:fixed;top:0;left:0;bottom:0;background:#f8f9fc;border-right:1px solid var(--line);display:flex;flex-direction:column;z-index:4;padding:0 14px;overflow-y:auto}
+.brand{font-size:22px;font-weight:700;letter-spacing:-1px;display:flex;gap:9px;align-items:center;padding:0 8px;min-height:76px;flex:none}
+.brand .closeNav,.scrim{display:none}
+nav,.projects,.sidebar-end{display:flex;flex-direction:column;gap:4px}
+aside button:not(.mini),.market-back{justify-content:start;text-align:left;color:#51596e;gap:12px;min-height:42px;font-size:14px;font-weight:500;border-radius:9px;padding:0 13px}
+.market-back{display:flex;align-items:center;text-decoration:none}
+aside button:not(.mini):hover,.market-back:hover{background:#f0f1f8}
+nav button.current,nav button.current:hover{background:#ebe8ff;color:#5e44d9;font-weight:600}
+nav button b,.tabs b{font-size:12px;font-variant-numeric:tabular-nums;border-radius:7px;min-width:22px;line-height:20px;text-align:center;padding:0 5px}
+nav button b{margin-left:auto;color:var(--p);background:#efecff}
+nav button.current b{background:#dcd6ff}
+.projects{border-top:1px solid var(--line);margin:18px 4px;padding-top:12px;gap:2px}
+.tinyhead{display:flex;align-items:center;justify-content:space-between;font-size:12px;line-height:28px;font-weight:500;color:var(--sub);margin:0 0 4px 8px}
+.projects button:not(.mini){min-height:36px;padding:0 8px;font-size:13px;gap:10px}
+.folder{display:inline-flex}
+.folder svg{fill:currentColor;fill-opacity:.22;stroke-width:1.7}
+.c0{color:#8070e5}.c1{color:#288acb}.c2{color:#189d87}.c3{color:#c98337}.c4{color:#a05485}.c5{color:#6b70a7}
+.sidebar-end{margin-top:auto;padding-bottom:14px}
+.sidebar-end .identity{margin-top:8px;border-top:1px solid var(--line);padding:14px 6px 4px!important;border-radius:0!important;gap:10px!important;color:var(--ink)!important;min-height:56px}
+.identity small{display:block;font-weight:400;max-width:136px}
+.identity>.ic{margin-left:auto;color:var(--sub)}
+.avatar{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:#ebe8fd;color:#6a54d9;flex:none}
+
+/* STAGE & HEADER */
+.stage{margin-left:var(--side);min-height:100vh}
+header{position:sticky;top:0;height:68px;background:#fffffff5;backdrop-filter:blur(10px);display:flex;align-items:center;padding:0 clamp(20px,3vw,52px);gap:13px;border-bottom:1px solid var(--line);z-index:2}
+header>.mini{margin-left:-6px}
+header strong{font-size:16.5px;white-space:nowrap}
+.divider{height:17px;width:1px;background:var(--line);margin-left:-2px}
+.crumb .clip{min-width:0}
+.crumb{display:flex;align-items:center;gap:6px;min-width:0;color:var(--dim);font-size:13.5px}
 .globalSearch,.query{display:flex;gap:9px;align-items:center;justify-content:start;border-radius:9px;color:#81859a;background:#f6f7fa;border:1px solid #edeef4;font-size:13px;height:38px;padding:0 11px}
 .globalSearch{margin-left:auto;width:clamp(190px,20vw,280px);flex:none}
+.globalSearch span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .globalSearch:hover{background:#f2f1fa;border-color:#dcd7f8}
 kbd{margin-left:auto;background:#fff;border:1px solid #e3e4ec;border-radius:5px;font:11px/18px "Segoe UI",sans-serif;padding:0 5px;color:var(--dim)}
 
-main{width:min(1184px,92%);padding:28px 0 68px;margin:0 auto}
+main{max-width:1220px;padding:28px clamp(20px,3vw,52px) 68px;margin:0 auto}
 
 /* HERO */
-.hero{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 80% 62%,#d5e5ff 1%,transparent 48%),linear-gradient(107deg,#f2f7ff 4%,#eaf1ff 47%,#dfeaff 100%);border-radius:18px;box-shadow:inset 0 0 0 1px #948ae31a}
-.hero-copy{padding:26px 32px 28px;position:relative;z-index:1;max-width:min(640px,60%)}
+.hero{position:relative;isolation:isolate;overflow:hidden;background:radial-gradient(ellipse at 80% 62%,#dcd6ff 1%,transparent 48%),linear-gradient(107deg,#f3f1ff 4%,#ece9ff 47%,#e5ebff 100%);border-radius:18px;box-shadow:inset 0 0 0 1px #948ae31a}
+.hero-copy{padding:26px 32px 28px;position:relative;z-index:1;max-width:640px}
 .art{position:absolute;right:0;top:50%;height:auto;width:50%;transform:translateY(-50%);max-height:114%;pointer-events:none}
 .eyebrow{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;color:#595574;flex-wrap:wrap}
 i.dot{display:inline-block;vertical-align:middle;width:3px;height:3px;border-radius:50%;background:currentColor;opacity:.55}
@@ -117,7 +127,7 @@ i.dot{display:inline-block;vertical-align:middle;width:3px;height:3px;border-rad
 .select select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;color:var(--ink)}
 
 #items{display:grid;gap:12px}
-.card{border-radius:var(--ws-radius);border:1px solid var(--line);display:flex;align-items:center;gap:6px;background:#fff;box-shadow:var(--shadow);transition:border-color .16s,box-shadow .16s}
+.card{border-radius:14px;border:1px solid var(--line);display:flex;align-items:center;gap:6px;background:#fff;box-shadow:var(--shadow);transition:border-color .16s,box-shadow .16s}
 .card:hover,.sessionrow:hover,.box:focus-within{border-color:#cbc4f7;box-shadow:0 4px 12px #4f43980c}
 .cardbody{display:flex;flex:1;min-width:0;align-items:flex-start;justify-content:start;gap:16px;text-align:left;padding:19px 0 18px 20px;border-radius:14px}
 .desc{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
@@ -137,20 +147,22 @@ i.dot{display:inline-block;vertical-align:middle;width:3px;height:3px;border-rad
 /* INTRO, BOXES & SESSION ROWS */
 .intro{justify-content:space-between;gap:12px;flex-wrap:wrap;margin:2px 0 22px}
 .intro p,.box p{margin-top:6px}
-.kicker{font-size:12.5px;color:var(--dim);margin-bottom:6px}
+.kicker{overflow-wrap:anywhere;font-size:12.5px;color:var(--dim);margin-bottom:6px}
 .total{font-size:18px;color:var(--p);margin-left:4px}
 .query{width:min(380px,100%);background:#fff;border-color:#dfe0eb;color:var(--dim)}
 .query input{min-width:0;flex:1;outline:none;background:none;border:0;color:var(--ink)}
 .query:focus-within{border-color:#a68ffc;box-shadow:0 0 0 3px var(--tint)}
-.box{border:1px solid var(--line);border-radius:var(--ws-radius);padding:22px 24px;margin-bottom:16px;background:#fff;box-shadow:var(--shadow)}
+.box{border:1px solid var(--line);border-radius:14px;padding:22px 24px;margin-bottom:16px;background:#fff;box-shadow:var(--shadow)}
+.btn[data-a=pickSource]{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left}
 .sourceTitle{gap:15px;flex-wrap:wrap}
 .sourceTitle .right{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
 .sourceTitle p{font-size:13px;margin-top:2px;color:var(--dim)}
 .file,.sourceLogo{color:var(--p);background:var(--tint)}
 .buttonRow,.feedback{gap:10px;flex-wrap:wrap}
 .buttonRow{margin-top:14px}
-.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+.grid2>*,.proof{min-width:0}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 
 .sessionrow{border:1px solid var(--line);border-radius:12px;padding:14px 18px;gap:12px;display:flex;align-items:center;background:#fff;transition:border-color .15s}
 .sessionrow input[type="checkbox"]{width:16px;height:16px;accent-color:var(--p);cursor:pointer;flex:none}
@@ -219,46 +231,22 @@ summary{cursor:pointer;font-weight:500}
 #notice{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:99;color:#fff;background:#242342;border-radius:11px;box-shadow:0 6px 24px #1d1a3a30;font-size:13.5px;padding:11px 18px;pointer-events:none;opacity:0;transition:opacity .2s;display:flex;align-items:center;gap:8px;max-width:90%;width:max-content}
 #notice.on{opacity:1}
 
-@media(max-width:1024px){
-  .grid2,.grid3{grid-template-columns:minmax(0,1fr)}
-  .refine-nav{gap:14px}
-  .refine-nav .ic{display:none}
-  .globalSearch{width:175px}
-  .globalSearch kbd{display:none}
-}
-@media(max-width:800px){
-  .refine-head{flex-wrap:wrap;padding:12px 0 5px;gap:8px}
-  .refine-brand{width:100%;justify-content:space-between}
-  .market-back{border:0;padding-left:0;color:var(--p)}
-  .globalSearch{margin-left:0;margin-right:auto}
+@media(min-width:861px){.folded aside{display:none}.folded .stage{margin-left:0}}
+@media(max-width:900px){.grid2,.grid3{grid-template-columns:1fr}}
+@media(max-width:860px){
+  aside{display:none}.stage{margin-left:0}.open-nav aside{display:flex}
+  .brand .closeNav{display:inline-flex;margin-left:auto}
+  .open-nav .scrim{display:block;position:fixed;inset:0;background:#18163355;z-index:3}
+  header{height:60px}.globalSearch{width:170px}
 }
 @media(max-width:640px){
-  .refine-head,.refine-links{gap:6px}
-  .refine-head{min-height:56px}
-  .refine-head strong{font-size:18px}
-  .refine-head .btn{padding:6px 8px}
-  .refine-nav{justify-content:space-between;width:100%;gap:6px}
-  .refine-nav button{font-size:13px;height:40px;gap:2px;padding-inline:0}
-  .refine-nav b,.globalSearch span{display:none}
-  .refine-head .mini{min-width:28px;height:34px}
-  .globalSearch{width:32px;height:34px;justify-content:center;padding:0}
-  .art{width:min(46%,162px);top:auto;bottom:-2px;right:-8px;transform:none}.cardActions{display:none}
-  main{padding:16px 0 48px}
-  .hero-copy{max-width:none}
-  .hero-copy,.box{padding:18px}
-  .hero h1,h1{font-size:21px}
-  .tabs{gap:16px}
-  .tabs button{font-size:13px;gap:4px}
-  .buttonRow button,.sourceTitle button,.sessionrow button{white-space:normal;max-width:100%;overflow-wrap:anywhere}
-  .sessionrow{flex-wrap:wrap}
-  .field,.field input,.sourceTitle>*{min-width:0}
+  .globalSearch span,kbd,.divider{display:none}.globalSearch{width:36px;justify-content:center;padding:0}
+  .art{opacity:.25;width:65%}.cardActions{display:none}
 }
-@media(max-width:420px){
-  .refine-head .btn .ic{display:none}
-}
-@media(max-width:360px){
-  .refine-head .btn{padding-inline:5px}
-  .refine-head{gap:4px}
+@media(max-width:520px){
+  header{padding:0 12px;gap:6px}
+  header .btn.sm{width:32px;padding:0;flex:none}
+  header .btn.sm span,.crumb>svg{display:none}
 }
 </style>
 </head>
@@ -378,6 +366,7 @@ const icon=(k,n=17)=>{
   const spec=ICONS[k]||ICONS.Info;
   return '<svg class="ic" width="'+n+'" height="'+n+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+spec.map(([t,a])=>'<'+t+' '+Object.entries(a).map(([x,v])=>x+'="'+v+'"').join(' ')+'/>').join('')+'</svg>';
 };
+const logoSvg='<svg viewBox="0 0 36 36" width="33" height="33" fill="none" aria-hidden="true"><defs><linearGradient id="mp" x2="0.83" y2="1"><stop stop-color="#a498ff"/><stop offset=".55" stop-color="#745af7"/><stop offset="1" stop-color="#4a32c6"/></linearGradient></defs><path d="M1 24 16 16q2-1 4 0l15 8v2L20 34q-2 1-4 0L1 26Z" fill="#5e43da"/><path d="M1 17 16 9q2-1 4 0l15 8v2L20 27q-2 1-4 0L1 19Z" stroke="#fafaff" stroke-width="2.4" fill="#907fff"/><path d="M1 10 16 2q2-1 4 0l15 8v2L20 20q-2 1-4 0L1 12Z" stroke="#fafaff" stroke-width="2" fill="url(#mp)"/><path d="M18 6q.5 4 7 5-6.5.5-7 5-1-4.5-7-5 6-1 7-5Z" fill="white"/></svg>';
 const sourceIcon='<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#dd734c" stroke-width="2.15" stroke-linecap="round" aria-hidden="true">'+Array.from({length:12},(_,i)=>'<path d="M12 12L12 '+(1+(i%3)*.8)+'" transform="rotate('+(i*30)+' 12 12)"/>').join('')+'</svg>';
 
 const TYPE_META={
@@ -388,7 +377,7 @@ const TYPE_META={
 };
 const NAVS={
   discover:['Sparkles','发现'],
-  library:['BookOpen','提炼记录'],
+  library:['BookOpen','经验库'],
   sessions:['MessagesSquare','会话与提炼'],
   connect:['Database','连接与外发'],
 };
@@ -508,34 +497,48 @@ async function refreshAll(){
   render();
 }
 
-function topicFiltersHtml(){
-  if(S.page!=='discover'&&S.page!=='library') return '';
+function sidebarHtml(){
+  const pendingCount=S.units.filter(u=>u.review_status==='pending').length;
+  const enabledMcp=(S.mcp.tools||[]).filter(t=>t.enabled).length;
   const tags=topTags();
-  if(!tags.length&&!S.tagFilter) return '';
-  return '<div class="projects"><small>常用主题</small>'
-    +tags.map(tg=>'<button aria-pressed="'+(S.tagFilter===tg)+'" class="'+(S.tagFilter===tg?'chosen':'')+'" data-a="tag" data-v="'+esc(tg)+'">'+icon('Folder',15)+'<span class="clip">'+esc(tg)+'</span></button>').join('')
-    +(S.tagFilter?'<button data-a="clearTag">'+icon('X',14)+'取消筛选</button>':'')
-    +'</div>';
+  const vaultName=(S.config?.vaultDir||'').split(/[\\\\/]/).filter(Boolean).pop()||'vault';
+  return '<aside>'
+    +'<div class="brand">'+logoSvg+'MindPack <button class="mini closeNav" data-a="collapse" aria-label="关闭导航">'+icon('X')+'</button></div>'
+    +'<nav aria-label="MindPack">'
+      +Object.entries(NAVS).map(([k,[ic,label]])=>{
+        let badge='';
+        if(k==='discover'&&pendingCount>0) badge='<b>'+pendingCount+'</b>';
+        else if(k==='library') badge='<b>'+S.units.length+'</b>';
+        else if(k==='connect'&&enabledMcp>0) badge='<b>'+enabledMcp+'</b>';
+        return '<button '+(S.page===k?'class="current" aria-current="page" ':'')+'data-a="go" data-v="'+k+'">'+icon(ic,18)+label+badge+'</button>';
+      }).join('')
+    +'</nav>'
+    +'<div class="projects">'
+      +'<div class="tinyhead">常用主题'+(S.tagFilter?'<button class="mini" data-a="clearTag" title="取消筛选">'+icon('X',14)+'</button>':'')+'</div>'
+      +(tags.length?tags.map((tg,i)=>'<button class="'+(S.tagFilter===tg?'chosen':'')+'" data-a="tag" data-v="'+esc(tg)+'"><span class="folder c'+(i%6)+'">'+icon('Folder',17)+'</span><span class="clip">'+esc(tg)+'</span></button>').join(''):'<small style="padding:0 8px">提炼后自动归类</small>')
+    +'</div>'
+    +'<div class="sidebar-end">'
+      +'<a class="market-back" data-ws="market" href="${marketOrigin}/" rel="noreferrer">'+icon('ArrowLeft',16)+'返回数据市场</a>'
+      +'<button data-a="openSettings">'+icon('Settings',18)+'模型与隐私设置</button>'
+      +'<button class="identity" data-a="openVaultMgr" title="'+esc(S.config?.vaultDir||'')+'">'
+        +'<span class="avatar">'+icon('Laptop',19)+'</span>'
+        +'<span class="clip"><strong>'+esc(vaultName)+'</strong><small class="clip">'+esc(S.config?.vaultDir||'')+'</small></span>'
+        +icon('ChevronsUpDown',15)
+      +'</button>'
+    +'</div>'
+  +'</aside><button class="scrim" data-a="collapse" aria-label="关闭导航"></button>';
 }
 
 function headerHtml(){
-  const pendingCount=S.units.filter(u=>u.review_status==='pending').length;
-  const enabledMcp=(S.mcp.tools||[]).filter(t=>t.enabled).length;
-  const vault=esc(S.config?.vaultDir||'');
-  return '<header><div class="refine-head"><div class="refine-brand"><strong>'+icon('Layers',24)+'MindPack</strong>'
-    +'<a class="market-back" data-ws="market" href="${marketOrigin}/" rel="noreferrer">'+icon('ArrowLeft',16)+'返回数据市场</a></div>'
+  return '<header>'
+    +'<button class="mini" data-a="collapse" title="切换导航">'+icon('PanelLeft')+'</button>'
+    +'<span class="divider"></span>'
+    +'<strong>'+NAVS[S.page][1]+'</strong>'
+    +(S.tagFilter?'<div class="crumb">'+icon('ChevronRight',15)+'<span class="clip">'+esc(S.tagFilter)+'</span><button class="mini" data-a="clearTag" title="取消筛选">'+icon('X',14)+'</button></div>':'')
     +'<button class="globalSearch" data-a="search" aria-label="全局搜索">'+icon('Search',16)+'<span>搜索经验、报错、红线…</span><kbd>Ctrl K</kbd></button>'
-    +'<button class="btn secondary sm" data-a="openCheckup">'+icon('ScanSearch',15)+'<span>资产体检</span></button>'
-    +'<button class="btn primary sm" data-a="go" data-v="sessions">'+icon('Upload',15)+'<span>扫描提炼</span></button>'
-    +'<button class="mini" data-a="openVaultMgr" aria-label="本机资产库" title="本机资产库 '+vault+'">'+icon('Laptop',18)+'</button>'
-    +'<button class="mini" data-a="openSettings" aria-label="模型与隐私设置" title="模型与隐私设置">'+icon('Settings',18)+'</button>'
-    +'</div><div class="refine-links"><nav class="refine-nav" aria-label="MindPack">'
-    +Object.entries(NAVS).map(([k,[ic,label]])=>{
-      const count={discover:pendingCount,library:S.units.length,connect:enabledMcp}[k];
-      const current=S.page===k?'class="current" aria-current="true"':'';
-      return '<button '+current+' data-a="go" data-v="'+k+'">'+icon(ic,17)+label+(count?'<b>'+count+'</b>':'')+'</button>';
-    }).join('')
-    +'</nav></div></header>';
+    +'<button aria-label="资产体检" title="资产体检" class="btn secondary sm" data-a="openCheckup">'+icon('ScanSearch',15)+'<span>资产体检</span></button>'
+    +'<button aria-label="扫描提炼" title="扫描提炼" class="btn primary sm" data-a="go" data-v="sessions">'+icon('Upload',15)+'<span>扫描提炼</span></button>'
+  +'</header>';
 }
 
 function filteredUnits(statusFilter){
@@ -598,19 +601,15 @@ function discoverPageHtml(){
   const hero='<section class="hero">'
     +$('#art').innerHTML
     +'<div class="hero-copy">'
-      +'<div class="eyebrow">'+sourceIcon+' 本机会话</div>'
-      +'<h1>'+(pending.length?'发现 <em>'+pending.length+'</em> 条待确认经验':(S.units.length?'全部经验已回顾完成':'从会话提炼第一份经验'))+'</h1>'
+      +'<div class="eyebrow">'+sourceIcon+' MindPack 本地引擎 <i class="dot"></i> 100% 本机运行 · MIT 开源</div>'
+      +'<h1>'+(pending.length?'发现 <em>'+pending.length+'</em> 条待确认经验':'全部经验已回顾完成')+'</h1>'
       +'<p>'+(pending.length
         ?'其中 '+safeCount+' 条已通过隐私检查可一键收录，'+flagCount+' 条含公网 IP 或业务域名待扫一眼确认'+(topicCount?'，并发现 '+topicCount+' 组可合成专题':'')+'。'
-        :(S.units.length
-          ?'共沉淀 '+S.units.length+' 份个人实战经验，可随时带到新任务或通过本地 MCP 供 AI 自动检索。'
-          :'选择本机会话，审核提炼结果，再决定是否上架到数据市场。'))+'</p>'
+        :'共沉淀 '+S.units.length+' 份个人实战经验，可随时带到新任务或通过本地 MCP 供 AI 自动检索。')+'</p>'
       +'<div class="hero-actions">'
         +(pending.length
           ?'<button class="btn primary" data-a="startReview">开始回顾 '+icon('ArrowRight',16)+'</button>'
-          :(S.units.length
-            ?'<button class="btn primary" data-a="go" data-v="library">浏览提炼记录 '+icon('ArrowRight',16)+'</button>'
-            :'<button class="btn primary" data-a="go" data-v="sessions">选择会话 '+icon('ArrowRight',16)+'</button>'))
+          :'<button class="btn primary" data-a="go" data-v="library">浏览经验库 '+icon('ArrowRight',16)+'</button>')
         +(safeCount>0?'<button class="btn secondary" data-a="batchApprove">'+icon('CircleCheck',16)+'一键收录 '+safeCount+' 条安全经验</button>':'')
         +(flagCount>0?'<button class="btn secondary" data-a="toggleFlagged">'+(S.onlyFlagged?'显示全部':'只看 '+flagCount+' 条隐私提醒')+'</button>':'')
       +'</div>'
@@ -652,7 +651,7 @@ function libraryPageHtml(){
 
   const intro='<div class="intro">'
     +'<div><div class="kicker">本机资产库 · '+esc(S.config?.vaultDir||'')+'</div>'
-      +'<h1>提炼记录 <span class="total">'+S.units.length+'</span></h1>'
+      +'<h1>我的经验库 <span class="total">'+S.units.length+'</span></h1>'
       +'<p>'+(isFallback?'尚无标为「已收录」的经验，当前展示全部已提炼资产；可在「发现」中一键收录。':'所有经验均以开放 Markdown + JSON 保存在本机，可一键带到新任务或聚合成专题手册。')+'</p>'
     +'</div>'
     +'<div class="buttonRow">'
@@ -774,7 +773,7 @@ function connectPageHtml(){
   const usage=S.mcp.usage||[];
   return '<div class="intro"><div><div class="kicker">跨工具自动复用 · 标准资产包导出</div>'
     +'<h1>连接我的 AI 工具与外发打包</h1>'
-    +'<p>将 MindPack 服务写入 Cursor / Antigravity / Claude Code / Codex 的 MCP 配置（自动备份原文件），让换号或换工具后的 AI 立刻继承你沉淀的经验与避坑红线。</p></div>'
+    +'<p>一键将 MindPack 写入 Cursor / Antigravity / Claude Code / Codex 的 MCP 配置（自动备份原文件），让换号或换工具后的 AI 立刻继承你沉淀的经验与避坑红线。</p></div>'
     +'<button class="btn secondary" data-a="refreshMcp">'+icon('RefreshCw',15)+'刷新本机检测</button></div>'
 
     +'<section class="box">'
@@ -790,7 +789,7 @@ function connectPageHtml(){
       +'<div class="note" style="margin-top:16px">'+icon('Sparkles',17)+'<div><strong>近 7 天本地复用命中（'+usage.length+' 次）</strong>'
         +(usage.length
           ?'<div style="margin-top:6px;display:grid;gap:4px">'+usage.slice(0,8).map(u=>'<div>• <strong>'+esc(u.tool)+'</strong> 检索「'+esc(u.query)+'」命中 '+u.matchedCount+' 条'+(u.topTitle?' — '+esc(u.topTitle):'')+' <small>('+esc(u.timestamp.slice(0,16).replace('T',' '))+' UTC)</small></div>').join('')+'</div>'
-          :'<div class="small" style="margin-top:3px">开启上方工具开关后，AI 检索提炼记录时，会在这里显示调用明细。</div>')
+          :'<div class="small" style="margin-top:3px">开启上方工具开关后，每次 AI 自动检索你的经验库都会在此记录回报明细。</div>')
       +'</div></div>'
       +'<details><summary>查看手动 MCP JSON 配置（供其他自定义工具使用）</summary><pre class="codebox">'+esc(JSON.stringify({mcpServers:{mindpack:{command:'node',args:[S.mcpEntryPath.replace(/\\\\/g,'/'),'mcp']}}},null,2))+'</pre></details>'
     +'</section>'
@@ -813,7 +812,8 @@ function render(){
   else if(S.page==='sessions') body=sessionsPageHtml();
   else body=connectPageHtml();
 
-  app.innerHTML='<div class="stage">'+headerHtml()+'<main>'+topicFiltersHtml()+body+'</main></div>';
+  app.innerHTML=sidebarHtml()+'<div class="stage">'+headerHtml()+'<main>'+body+'</main></div>';
+  document.body.classList.remove('open-nav');
 
   const qInput=$('#qInput');
   if(qInput) qInput.oninput=e=>{S.query=e.target.value;render();const el=$('#qInput');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}};
@@ -1015,7 +1015,7 @@ function renderHandoffSheet(initialTask='', initialCross=false){
 
 function openByTaskDrawer(){
   const body='<h1>你准备解决什么问题？</h1>'
-    +'<p class="help">在本机用中文或英文检索提炼记录，快速找到最相关的历史经验并一键生成给 AI 的交接上下文。</p>'
+    +'<p class="help">本地中英文检索你的全部经验库，快速找到最相关的历史经验并一键生成给 AI 的交接上下文。</p>'
     +'<label class="field">输入问题描述、报错关键词或技术栈<textarea id="btGoal" rows="3" placeholder="例如：Fastify 代理 IP 白名单、Nginx SSE 流式卡顿、WSL 迁移磁盘…"></textarea></label>'
     +'<div id="btHits" style="margin-top:14px"></div>';
   openDrawer('按任务查找经验', body, '');
@@ -1053,7 +1053,7 @@ function openModalBox(title, bodyHtml, footHtml='', wide=false){
 }
 
 function openSearchModal(){
-  openModalBox('全局搜索提炼记录',
+  openModalBox('全局搜索经验库',
     '<label class="query" style="width:100%">'+icon('Search',16)+'<input id="msInput" type="search" placeholder="输入标题、标签、报错或关键词…" autocomplete="off"></label>'
     +'<div id="msHits" style="margin-top:12px"></div>');
   const inp=$('#msInput');
@@ -1291,6 +1291,10 @@ async function onAction(a, v){
   try{
     switch(a){
       case 'go': S.page=v; render(); window.scrollTo(0,0); break;
+      case 'collapse':
+        if(matchMedia('(max-width:860px)').matches) document.body.classList.toggle('open-nav');
+        else document.body.classList.toggle('folded');
+        break;
       case 'tag': S.tagFilter=(S.tagFilter===v?'':v); if(S.page==='sessions'||S.page==='connect') S.page='library'; render(); break;
       case 'clearTag': S.tagFilter=''; render(); break;
       case 'clearFilters': S.tagFilter=''; S.typeFilter=''; S.onlyFlagged=false; S.query=''; render(); break;
@@ -1308,7 +1312,7 @@ async function onAction(a, v){
       case 'batchApprove': {
         const res=await api('/api/inbox/batch-approve',{method:'POST',body:{}});
         await refreshAll();
-        notify('已一键收录 '+res.approved+' 条安全经验');
+        notify('已一键收录 '+res.approved+' 条安全经验到经验库');
         break;
       }
       case 'openUnit': await openUnitSheet(v,'detail'); break;
@@ -1365,7 +1369,7 @@ async function onAction(a, v){
         });
         sheet.close();
         await refreshAll();
-        notify(v==='approved'?'已收录到提炼记录':v==='rejected'?'已忽略，可在「已忽略」恢复':'已移回待确认');
+        notify(v==='approved'?'已收录到经验库':v==='rejected'?'已忽略，可在「已忽略」恢复':'已移回待确认');
         break;
       }
       case 'sheetPrivateKeep': {
@@ -1510,7 +1514,7 @@ async function onAction(a, v){
         const [toolId, enStr]=v.split(':');
         const r=await api('/api/mcp/toggle',{method:'POST',body:{toolId,enable:enStr==='true'}});
         S.mcp=await api('/api/mcp/tools'); render();
-        notify((enStr==='true'?'已写入 MCP 配置：':'已移除 MindPack 服务：')+r.configPath);
+        notify((enStr==='true'?'已写入 MCP 配置：':'已移除 MindPack：')+r.configPath);
         break;
       }
       case 'openMarket': openMarket(); break;

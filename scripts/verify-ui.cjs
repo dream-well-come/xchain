@@ -92,26 +92,40 @@ async function main() {
       assert.equal(await link.textContent(), 'MindPack');
       const [pack] = await Promise.all([page.waitForEvent('popup'),link.click()]);
       pack.on('pageerror', error => errors.push(error.message));
-      await pack.locator('.refine-head').waitFor();
+      await pack.locator('.stage header').waitFor();
       assert.equal(new URL(pack.url()).origin, tool);
-      assert.equal(await pack.title(), 'MindPack');
+      assert.equal(await pack.title(), 'MindPack · 个人 AI 经验资产库');
       assert.equal(await pack.evaluate(() => window.opener === null), true);
-      assert.equal(await pack.locator('.workspace-bar').count(),0);
+      assert.equal(await pack.locator('.workspace-bar, .refine-nav').count(),0);
       assert.equal(await pack.locator('.market-back').getAttribute('href'),market+'/');
       assert.equal(await pack.evaluate(() => performance.getEntriesByType('resource').some(e => e.name.endsWith('/api/onboarding/checkup'))), false);
       await pack.screenshot({ path:resolve(screenshots, name + '-mindpack.png') });
+      const aside = pack.locator('#app > aside');
+      const collapse = pack.locator('header [data-a=collapse]');
+      async function showNav() {
+        if (!await aside.isVisible()) await collapse.click();
+        await aside.waitFor();
+      }
+      if (await aside.isVisible()) {
+        await collapse.click();
+        await aside.waitFor({state:'hidden'});
+      }
       for (const key of ['library','sessions','connect','discover']) {
-        await pack.locator('.refine-nav [data-v=' + key + ']').click();
-        await pack.locator('.refine-nav .current[data-v=' + key + ']').waitFor();
+        await showNav();
+        await aside.locator('nav [data-v=' + key + ']').click();
+        await aside.locator('nav .current[data-v=' + key + ']').waitFor({state:'attached'});
+        if (viewport.width <= 860) await aside.waitFor({state:'hidden'});
         assert.ok(await pack.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), key + ' overflow');
       }
       for (const key of ['search','openSettings','openVaultMgr']) {
-        await pack.locator('header [data-a=' + key + ']').click();
+        if (key !== 'search') await showNav();
+        await pack.locator('[data-a=' + key + ']').click();
         await pack.locator('dialog[open]').waitFor();
         await pack.keyboard.press('Escape');
         await pack.locator('dialog[open]').waitFor({state:'hidden'});
       }
-      await pack.locator('.market-back').click();
+      await showNav();
+      await aside.locator('.market-back').click();
       await pack.locator('.market-title').waitFor();
       assert.equal(pack.url(),market+'/');
       await pack.close();

@@ -30,7 +30,7 @@ async function run() {
     });
     await page.goto(origin+'/');
     await page.locator('a[data-ws=market]').waitFor();
-    assert.equal(await page.title(),'MindPack');
+    assert.equal(await page.title(),'MindPack · 个人 AI 经验资产库');
     assert.equal(await page.locator('a[data-ws=market]').getAttribute('href'),market+'/');
     assert.equal(await page.locator('.workspace-bar,[data-ws=wallet],[data-ws=assess]').count(),0);
     console.log('PASS 2 独立 MindPack 仅保留返回当前市场的链接');
