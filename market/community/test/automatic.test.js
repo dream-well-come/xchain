@@ -87,8 +87,24 @@ test('缺少文件不发起连接，重用本单密文，已收到的买单仅�
   assert.equal(transfer.get('1'),undefined);
 });
 
-test('旧配对响应在身份切换、暂停和关页后不能启动连接',async () => {
-  for (const action of ['identity','stop','pause']) {
+test('慢配对跨多次轮询仍只请求一次，返回后按原单复核',async () => {
+  const pending = Promise.withResolvers(), paired = Promise.withResolvers();
+  let calls = 0, reads = 0;
+  const transfer = automaticTransfers({pair:() => { calls++; paired.resolve(); return pending.promise; }},()=>{},()=>false);
+  const service = {poll:() => { reads++; return data('B',{status:'locked'}); }};
+  const first = transfer.sync(data(),service);
+  await paired.promise;
+  for (let i = 0; i < 3; i++) await transfer.sync(data(),service);
+  pending.resolve(['1','1']);
+  await first;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls,1);
+  assert.equal(reads,1);
+  assert.equal(transfer.get('1').stage,'paused');
+});
+
+test('旧配对响应在身份切换、暂停、撤单、条款变化和关页后不能启动连接',async () => {
+  for (const action of ['identity','stop','pause','resume','cancel','replace','disabled']) {
     const pending = Promise.withResolvers(), paired = Promise.withResolvers();
     const transfer = automaticTransfers({pair:() => { paired.resolve(); return pending.promise; }},()=>{},()=>false);
     let reads = 0;
@@ -97,10 +113,15 @@ test('旧配对响应在身份切换、暂停和关页后不能启动连接',asy
     if (action === 'identity') await transfer.sync(data('X'));
     if (action === 'stop') transfer.stop();
     if (action === 'pause') transfer.pause('1');
+    if (action === 'resume') { transfer.pause('1'); transfer.resume('1'); }
+    if (action === 'cancel') await transfer.sync(data('B',{status:'cancelled'}));
+    if (action === 'replace') await transfer.sync(data('B',{lockFee:'75000'}));
+    if (action === 'disabled') await transfer.sync({...data(),automaticTransfer:false});
     pending.resolve(['1']);
     await job;
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(reads,0);
-    assert.equal(transfer.get('1')?.stage,action === 'pause' ? 'paused' : undefined);
+    assert.equal(transfer.get('1')?.stage,action === 'pause' ? 'paused' : action === 'resume' ? 'waiting' : undefined);
   }
 });
 

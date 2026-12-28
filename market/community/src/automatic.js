@@ -10,10 +10,10 @@ const retryable = error => /连接已中断|传输连接已断开|连接超时|�
 
 // 正常收发不创建弹窗。暂停标记跨刷新/标签保留，拒签或回执不明时不反复请求钱包。
 export function automaticTransfers(host, refresh, read = hasLocal) {
-  let actor, epoch = 0, cursor = 0;
+  let actor, pairing, cursor = 0;
   const jobs = new Map();
   function stop() {
-    epoch++;
+    pairing = null;
     for (const job of jobs.values()) job.controller?.abort();
     jobs.clear();
   }
@@ -32,6 +32,7 @@ export function automaticTransfers(host, refresh, read = hasLocal) {
   function pause(id) {
     const job = jobs.get(id);
     if (!job || ['ready','sent'].includes(job.stage)) return;
+    pairing?.delete(id);
     paused(job,true);
     job.controller?.abort();
     mark(job,'paused','已暂停。恢复后从已保存的断点继续。');
@@ -105,7 +106,7 @@ export function automaticTransfers(host, refresh, read = hasLocal) {
   // 每次仅处理有空位的批次。离线订单不会占用 WebRTC 连接或无限轮询信令。
   async function sync(state,service) {
     if (actor !== state.did) { stop(); actor = state.did; }
-    const current = ++epoch, active = new Set();
+    const active = new Set();
     if (state.automaticTransfer) for (const t of state.trades) {
       const order = automaticOrder(state,t);
       if (!order) continue;
@@ -121,43 +122,49 @@ export function automaticTransfers(host, refresh, read = hasLocal) {
       if (state.trades.some(t => t.id === id && (t.prepared || t.delivered || t.status !== 'ordered'))) paused(job,false);
       jobs.delete(id);
     }
+    // 轮询仍要撤销失效订单，但不能让慢于轮询间隔的同一批配对永远失效。
+    if (pairing) return;
     const queue = [...jobs.values()].filter(j => !j.controller && j.stage !== 'sent' && !(j.retryAt > Date.now()));
     if (!queue.length) return;
     const start = cursor % queue.length;
     const list = queue.slice(start).concat(queue.slice(0,start)).slice(0,64);
     cursor = queue.length > 64 ? start + list.length : 0;
+    const batch = pairing = new Map(list.map(job => [job.id,job]));
+    const valid = job => batch === pairing && batch.get(job.id) === job && jobs.get(job.id) === job;
     const ready = [];
-    await Promise.all(list.map(async job => {
-      const stage = await local(job).catch(() => 'storage');
-      if (current !== epoch || job.controller) return;
-      if (stage === 'ready') return mark(job,'ready',received);
-      if (stage === 'storage') return mark(job,'paused','无法读取本机文件，请检查浏览器存储权限。');
-      if (stage === 'missing') return mark(job,'missing','本机缺少文件，请在原设备打开社区或重新关联原件。');
-      if (paused(job)) {
-        if (job.stage !== 'paused') mark(job,'paused','传输已暂停，请核对订单后恢复。');
-        return;
-      }
-      mark(job,'waiting',wait);
-      ready.push(job.id);
-    }));
-    if (!ready.length || current !== epoch) return;
     try {
+      const stages = await Promise.all(list.map(job => local(job).catch(() => 'storage')));
+      list.forEach((job,i) => {
+        if (!valid(job)) return;
+        const stage = stages[i];
+        if (stage === 'ready') return mark(job,'ready',received);
+        if (stage === 'storage') return mark(job,'paused','无法读取本机文件，请检查浏览器存储权限。');
+        if (stage === 'missing') return mark(job,'missing','本机缺少文件，请在原设备打开社区或重新关联原件。');
+        if (paused(job)) {
+          if (job.stage !== 'paused') mark(job,'paused','传输已暂停，请核对订单后恢复。');
+          return;
+        }
+        mark(job,'waiting',wait);
+        ready.push(job.id);
+      });
+      if (!ready.length) return;
       const matched = await host.pair({actor,ready},AbortSignal.timeout(10000));
-      if (current !== epoch) return;
       let slots = (state.chain?.plugin ? 1 : 2) - [...jobs.values()].filter(j => j.controller).length;
       for (const id of matched) {
         if (slots <= 0) break;
-        const job = jobs.get(id);
-        if (job?.stage === 'waiting' && !job.controller && ready.includes(id)) {
+        const job = batch.get(id);
+        if (job?.stage === 'waiting' && valid(job) && !job.controller && ready.includes(id)) {
           slots--;
           launch(job,service);
         }
       }
     } catch {
-      if (current === epoch) for (const id of ready) {
-        const job = jobs.get(id);
-        if (job?.stage === 'waiting') mark(job,'waiting','暂时无法配对，稍后自动重试。');
+      for (const id of ready) {
+        const job = batch.get(id);
+        if (job?.stage === 'waiting' && valid(job)) mark(job,'waiting','暂时无法配对，稍后自动重试。');
       }
+    } finally {
+      if (pairing === batch) pairing = null;
     }
   }
   return {sync,stop,pause,resume,get:id => jobs.get(id)};

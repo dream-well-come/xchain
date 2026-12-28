@@ -36,7 +36,7 @@ async function check({ page, service }) {
   assert.equal(saved.txId, undefined);
   const revised = await observe('改价后买家可见', () => send('editListing', {
     ...listing, listingId:saved.listingId, price:'1200000', summary:'年报已修订'
-  }), () => card.filter({hasText:'年报已修订'}).filter({hasText:'1,200,000'}).waitFor());
+  }), () => card.filter({hasText:'年报已修订'}).locator('footer strong').filter({hasText:/^0\.012 测试币$/}).waitFor());
   assert.notEqual(revised.listingId, saved.listingId);
   assert.equal(await card.count(), 1);
   await click(card, title);
