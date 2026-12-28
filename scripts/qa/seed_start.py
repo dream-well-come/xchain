@@ -132,8 +132,6 @@ def get(port, path):
         conn.request('GET', path, headers=headers)
         res = conn.getresponse()
         body = res.read()
-        if res.status == 503 and path == WALLET:
-            return None  # index warming
         assert res.status == 200, (path, res.status, body[:200])
         return json.loads(body)
 
@@ -158,12 +156,22 @@ def run(root, rpc):
             with service('web', env) as web:
                 def read(path):
                     return wait(web, lambda: get(port, path), path)
+                def wallet_ready():
+                    sync = get(port, '/api/seed-config')['walletSync']
+                    if sync['phase'] in ('indexing', 'checking'):
+                        assert set(sync) == {'phase', 'height', 'target'}
+                        assert 0 <= sync['height'] <= sync['target'] == 2073
+                        assert (sync['phase'] == 'checking') == (sync['height'] == sync['target'])
+                    else:
+                        assert set(sync) == {'phase'} and sync['phase'] in ('starting', 'ready')
+                    return sync['phase'] == 'ready'
                 assert read('/api/chain-status') == dict(mode='xctest2', height=2073)
                 state = read('/api/community')
                 assert state['did'] == 'visitor' and state['chain']['guest'] and not state['trades']
                 assert [i['did'] for i in state['identities']] == ['visitor']
                 subprocess.run(START+['health'], cwd=ROOT, env=env, check=True, timeout=60)
-                status = read(WALLET)
+                wait(web, wallet_ready, 'wallet initialization')
+                status = get(port, WALLET)
                 assert status['height'] == 2073 and status['genesis'] == GENESIS
                 assert status['checkpoint'] == CHECKPOINT and status['teamAnchor'] == TEAM
                 assert claim.poll() is None and web.poll() is None

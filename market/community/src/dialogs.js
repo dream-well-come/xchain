@@ -302,7 +302,7 @@ function content(s, type, id, demandId, model, draft) {
       ${row('交易对手', peerOf(trade, s.did))}${row('金额', money(trade.amount,s.chain))}
       ${row('授权用途', licenses[trade.license ?? item?.license])}${row('交易方式', modes[trade.mode ?? item?.mode])}
       ${row('交付方式', deliveries[trade.delivery ?? item?.delivery])}${row('状态', statusOf(trade))}
-      ${tradeNotices(trade, s.chain?.height)}
+      ${tradeNotices(trade, s.chain)}
       ${s.canTransfer && fileFingerprint(item?.fingerprint) &&
         (['ordered', 'expired', 'pending', 'locked', 'claimPending'].includes(trade.status) || isConfirmed(trade))
         ? deliveryEvidence(item, { chain: trade.network === 'xctest2' }) : ''}

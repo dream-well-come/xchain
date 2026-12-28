@@ -168,7 +168,8 @@ test('真实 HTTP 守卫、会话轮换、撤销和跨域拒绝，链调用采�
   process.env.PORT = '0';
   const {serveDemo} = await import('../demo/server.js?fixture');
   if (prior === undefined) delete process.env.PORT; else process.env.PORT=prior;
-  const server = serveDemo({site,plugin,extension:{},forRequest(h) {
+  const walletSync = {phase:'indexing',height:128,target:4035};
+  const server = serveDemo({site,plugin,extension:{status:()=>walletSync},forRequest(h) {
     const did = plugin.requireDid(h);
     return {did, read:()=>state(did), readSample:()=>({text:'public'}),
       execute(){ throw Error('/private/data/store'); }};
@@ -191,7 +192,9 @@ test('真实 HTTP 守卫、会话轮换、撤销和跨域拒绝，链调用采�
   }
   const market = '/api/community';
   const result = await query('/api/seed-config');
-  assert.deepEqual(JSON.parse(result.body),site.publicConfig);
+  assert.deepEqual(JSON.parse(result.body),{...site.publicConfig,walletSync});
+  assert.equal((await query('/api/seed-config',{})).code,404);
+  assert.equal((await query('/api/seed-config',null,{origin:'https://other.example.org'})).code,403);
   assert.match(result.h['content-security-policy'],/frame-ancestors 'none'/);
   assert.equal(result.h['cache-control'],'no-store');
   for (const h of [{host:'localhost'},{'x-forwarded-proto':'http'},{'x-real-ip':'bad'},

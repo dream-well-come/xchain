@@ -104,6 +104,60 @@ class UnifiedFundsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.f.quote(self.g.address, '1000000')
 
+    def test_quote_refreshes_tip_and_fee_once_without_signing(self):
+        self.receive()
+        old = self.f.quote(self.g.address, '1000000')
+        plan = self.f._plan
+        def advance(*args):
+            result = plan(*args)
+            if self.client.fee_rate == 0.00001:
+                self.client.mine()
+                self.client.fee_rate = 0.00002
+            return result
+        with patch.object(self.f, '_plan', side_effect=advance) as attempts, \
+             patch.object(self.f.wallet.signer, 'sign', side_effect=AssertionError), \
+             patch.object(self.client, 'broadcast', side_effect=AssertionError):
+            fresh = self.f.quote(self.g.address, '1000000')
+            self.assertEqual(attempts.call_count, 2)
+            self.assertEqual(fresh['fee'], '7770')
+            self.assertNotEqual(fresh['quoteId'], old['quoteId'])
+            self.assertEqual(self.chain.tip, self.client.rules()['tip'])
+
+    def test_quote_discards_input_spent_during_estimate(self):
+        coin = self.receive()
+        spend = Transaction((TxInput(coin.txid, 0),), (TxOutput(1500000, self.g.plain),))
+        plan = self.f._plan
+        def change_pool(*args):
+            result = plan(*args)
+            self.client.pool[spend.txid] = spend
+            return result
+        with patch.object(self.f, '_plan', side_effect=change_pool) as attempts, \
+             self.assertRaisesRegex(ValueError, '余额不足'):
+            self.f.quote(self.g.address, '1000000')
+        self.assertEqual(attempts.call_count, 2)
+
+    def test_quote_bounded_refresh_and_no_send_retry(self):
+        self.receive()
+        q = self.f.quote(self.g.address, '1000000')
+        plan = self.f._plan
+        def churn(*args):
+            self.client.mine()
+            return plan(*args)
+        with patch.object(self.f, '_plan', side_effect=churn) as attempts, \
+             patch.object(self.f.wallet.signer, 'sign', side_effect=AssertionError), \
+             patch.object(self.client, 'broadcast', side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError, '尚未转账'):
+                self.f.quote(self.g.address, '1000000')
+            self.assertEqual(attempts.call_count, 2)
+            attempts.reset_mock()
+            with self.assertRaisesRegex(ValueError, '链尖'):
+                self.f.send(self.g.address, '1000000', q['quoteId'])
+            attempts.assert_called_once()
+        for error in (ValueError('交易池或链尖已变化，请刷新'), TimeoutError()):
+            with patch.object(self.f, '_outputs', side_effect=error) as read, self.assertRaises(type(error)):
+                self.f.quote(self.g.address, '1000000')
+            read.assert_called_once()
+
     def test_missing_inputs_and_tip_advance_or_preflight_failure(self):
         self.receive()
         with patch.object(self.client, 'get_outputs', return_value=()), self.assertRaises(ValueError):

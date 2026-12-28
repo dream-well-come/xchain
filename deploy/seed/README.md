@@ -83,6 +83,18 @@ curl --fail --silent --show-error https://market.example.org/api/chain-status
 curl --fail --silent --show-error https://market.example.org/api/seed-config
 ```
 
+接单前分开核对三项结果。
+
+| 检查 | 通过条件 |
+|---|---|
+| `start.sh health` | 领款进程的最新心跳与跟随节点链尖一致，输出 `claimant OK` |
+| `GET /api/chain-status` | 市场返回 `xctest2` 和当前同步高度 |
+| `GET /api/seed-config` | 站点和插件摘要正确，且 `walletSync.phase` 为 `ready` |
+
+钱包服务独立启动。`starting` 表示正在连接节点，`indexing` 的 `height` 和 `target` 分别为已核验区块高度与本轮目标高度。两者相等时仍需在 `checking` 阶段核对交易池和协议状态。`ready` 表示启动校验完成，每次交易仍会重新核对链上状态。
+
+若出现 `unavailable`，服务冷却 15 秒后可由新的只读查询重新启动。连接窗口在前台每 3 至 5 秒自动检查一次，最长 15 分钟，关闭即可停止。恢复只会重新启用操作按钮。反复失败时请核对节点连接和钱包索引目录权限，勿删除索引、重复初始化或重发交易。
+
 确认返回 xctest2 及实际同步高度，站点来源和插件摘要与独立记录相符。用全新 Chrome 测试资料加载[本站专用插件](../../wallet/SEED.md)。核对新旧 DID、领测试币、授权、签名发布、样本、跨网交付、锁款、领取、下载验指纹、签收和评价。另开一笔专用测试单验证到期退款，勿为测试停止共享链或干预其他订单。测试币支出及链上写入应在约定范围内进行。
 
 ## 5. 维护与恢复

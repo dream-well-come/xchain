@@ -63,15 +63,56 @@ test('仅在独立团队模式启动，钱包预热不阻塞市场，不提前�
   assert.equal(python,env.XCHAIN_PYTHON);
   assert.equal(args[0],'-IBu');
   assert.match(args[1],/\/scripts\/team\/lite_bridge\.py$/);
+  assert.equal(args[2],'--progress');
   assert.deepEqual(settings.env,env);
-  assert.equal(run().status,503);
+  assert.deepEqual(bridge.status(),{phase:'starting'});
+  const response = run();
+  assert.equal(response.status,503);
+  assert.equal(response.headers['retry-after'],'3');
+  assert.match(response.body.detail,/正在同步/);
   assert.equal(run('/v1/broadcast',{method:'POST'}).status,503);
   row({ready:true});
+  assert.deepEqual(bridge.status(),{phase:'ready'});
   assert.equal(sent.length,0);
   bridge.close();
   bridge.close();
   assert.equal(run().status,503);
   assert.deepEqual(child.signals,['SIGTERM']);
+});
+
+test('预热分批进度可拆行、合并和回退，追上链高仍要等待最终核验', t => {
+  const {bridge,child,run,sent} = fixture(t,false);
+  child.stdout.write('{"height":0,"target":4047}\n{"height":12');
+  assert.deepEqual(bridge.status(),{phase:'indexing',height:0,target:4047});
+  child.stdout.write('8,"target":4047}\n{"height":4047,"target":4047}\n');
+  assert.deepEqual(bridge.status(),{phase:'checking',height:4047,target:4047});
+  assert.equal(run('/v1/broadcast',{method:'POST'}).status,503);
+  child.stdout.write('{"height":4045,"target":4048}\n');
+  assert.deepEqual(bridge.status(),{phase:'indexing',height:4045,target:4048});
+  child.stdout.write('{"height":4048,"target":4048}\n{"ready":true}\n');
+  assert.deepEqual(bridge.status(),{phase:'ready'});
+  assert.deepEqual(sent,[]);
+  child.emit('exit',1);
+  assert.deepEqual(bridge.status(),{phase:'unavailable'});
+});
+
+test('进度帧仅限启动期有效且不允许附带其他数据', t => {
+  for (const bad of [{height:1,target:2072},{height:2074,target:2073},{height:-1,target:2073},
+      {height:0.5,target:2073},{height:0,target:'2073'},{height:0,target:2073,other:'private'}]) {
+    const {bridge,row,child} = fixture(t,false);
+    row(bad);
+    assert.deepEqual(bridge.status(),{phase:'unavailable'});
+    assert.deepEqual(child.signals,['SIGTERM']);
+  }
+  for (const text of [' '.repeat(129),'{"ready":true}\n{}']) {
+    const {child} = fixture(t,false);
+    child.stdout.write(text);
+    assert.deepEqual(child.signals,['SIGTERM']);
+  }
+  const {run,row} = fixture(t);
+  const res = run();
+  row({height:0,target:2073});
+  assert.equal(res.status,503);
 });
 
 test('启动失败不抛出市场异常，冷却后只由新查询恢复原环境，旧交易不重发', t => {
@@ -100,6 +141,8 @@ test('启动失败不抛出市场异常，冷却后只由新查询恢复原环�
   now = 16000;
   assert.equal(invoke('/v1/broadcast',{method:'POST'}).status,503);
   assert.equal(calls.length,1);
+  assert.deepEqual(bridge.status(),{phase:'starting'});
+  assert.equal(calls.length,2);
   assert.equal(invoke().status,503);
   assert.equal(calls.length,2);
   assert.deepEqual(calls[1][2].env,env);

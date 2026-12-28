@@ -13,7 +13,7 @@ import sys
 import httpx
 
 if __name__ == '__main__':
-    # Keep index progress, transport diagnostics and third-party output off the IPC stream.
+    # Keep diagnostics and third-party output off the IPC stream.
     output = os.fdopen(os.dup(1), 'wb')
     with open(os.devnull, 'wb') as sink:
         os.dup2(sink.fileno(), 1)
@@ -62,14 +62,14 @@ def index_path():
 
 
 @contextmanager
-def application():
+def application(progress=None):
     db = index_path()
     with open(str(db)+'.lock', 'ab', opener=lambda p, f: os.open(p, f | os.O_NOFOLLOW, 0o600)) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         index = Index(db)
         with closing(index.db), closing(Remote()) as remote:
             wallet = Wallet(remote, remote, index, isolated=False)
-            prepare(wallet)
+            prepare(wallet, progress)
             yield team_app(wallet)
 
 
@@ -112,30 +112,34 @@ async def dispatch(client, line):
         return reject(503)
 
 
-async def serve(app, incoming, outgoing):
-    def send(value):
-        outgoing.write(json.dumps(value, separators=(',', ':'), allow_nan=False).encode() + b'\n')
-        outgoing.flush()
+def emit(outgoing, value):
+    outgoing.write(json.dumps(value, separators=(',', ':'), allow_nan=False).encode() + b'\n')
+    outgoing.flush()
 
+
+async def serve(app, incoming, outgoing):
     # ASGITransport only calls the in-memory app. The host is the upstream middleware's
     # loopback identity, never a proxy target or a dependency on the separate listener.
     transport = httpx.ASGITransport(app=app, client=('127.0.0.1', 4178))
     async with httpx.AsyncClient(transport=transport, base_url=f'http://{HOST}:{PORT}',
                                  trust_env=False, follow_redirects=False) as client:
-        send(dict(ready=True))
+        emit(outgoing, dict(ready=True))
         while line := incoming.readline(MAX_LINE + 1):
             if len(line) > MAX_LINE:
                 while line and not line.endswith(b'\n'):
                     line = incoming.readline(MAX_LINE + 1)
-                send(reject(413))
+                emit(outgoing, reject(413))
             elif not line.endswith(b'\n'):
                 return  # EOF during a request is never authority to send a transaction.
             else:
-                send(await dispatch(client, line))
+                emit(outgoing, await dispatch(client, line))
 
 
 if __name__ == '__main__':
-    if sys.argv[1:]:
+    if sys.argv[1:] not in ([], ['--progress']):
         sys.exit(2)
-    with output, application() as app:
+    def progress(height, target):
+        emit(output, dict(height=height, target=target))
+
+    with output, application(progress if sys.argv[1:] else None) as app:
         asyncio.run(serve(app, sys.stdin.buffer, output))

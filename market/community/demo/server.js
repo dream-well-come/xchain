@@ -70,7 +70,8 @@ export function serveDemo(demo = createDemo()) {
         res.writeHead(403).end();
         return;
       }
-      if (site && file === '/api/seed-config') return reply(res,200,site.publicConfig);
+      if (site && file === '/api/seed-config')
+        return reply(res,200,{...site.publicConfig, walletSync:demo.extension.status()});
       if (plugin && file.startsWith('/api/') && await plugin.guard(req,res,file)) return;
       if (!plugin && !team && file === '/wallet.html') return res.writeHead(302,{Location:'/'}).end();
       if (plugin && ['/wallet.html','/login.html'].includes(file)) return res.writeHead(302,{Location:'/#wallet'}).end();

@@ -1,4 +1,4 @@
-import { render, browseRows, showNotices, statusOf } from './views.js';
+import { render, browseRows, showNotices, statusOf, settlementHint } from './views.js';
 import { createNotifications } from './notifications.js';
 import { isConfirmed } from './trade.js';
 import { dialog } from './dialogs.js';
@@ -386,8 +386,10 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       if (isConfirmed(trade)) {
         const payload = trade.delivery === 'link' ? '链接' : trade.delivery === 'result' ? '结果' : '原件';
         label.textContent = '领取交易已确认，货款已结清。请返回交易核验' + payload + '。';
-      } else if (trade.status !== 'ordered') label.textContent = statusOf(trade) + '。请返回交易查看。';
-      else if (trade.resultFingerprint) label.textContent = '结果已准备，请返回交易继续。';
+      } else if (trade.status !== 'ordered') {
+        const hint = settlementHint(trade, state.chain);
+        label.textContent = statusOf(trade) + '。' + (hint || '请返回交易查看') + '。';
+      } else if (trade.resultFingerprint) label.textContent = '结果已准备，请返回交易继续。';
     }
     if (!form?.live) return;
     const { type, key, markup } = form.live;

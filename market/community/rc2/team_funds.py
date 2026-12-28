@@ -19,6 +19,10 @@ from terms import MarketError, commitment, hashes, identity_state, require
 from wallet_summary import _confirmed, _reservations
 
 
+class _SnapshotChanged(MarketError):
+    """钱包读数前后的交易池或链尖不一致。"""
+
+
 class FundingPending(MarketError):
     """身份和 DATA 交易只允许已确认的费用输入，宿主应等待下一块后再继续。"""
     def __init__(self, txid):
@@ -83,8 +87,9 @@ class Funds:
                 '链上记录不完整，请等待同步')
 
     def _stable(self, pool):
-        require(set(self.client.call('getrawmempool')) == pool
-                and self.client.call('getbestblockhash') == self.chain.tip, '交易池或链尖已变化，请刷新')
+        if (set(self.client.call('getrawmempool')) != pool
+                or self.client.call('getbestblockhash') != self.chain.tip):
+            raise _SnapshotChanged('交易池或链尖已变化，请刷新')
 
     def _held(self):
         # 身份登记可发生在创建市场表之前。尚未确认或离池的原交易不得再次拆币。
@@ -257,7 +262,13 @@ class Funds:
         return details, coins, tx, pool
 
     def quote(self, address, amount):
-        return self._quote(address, amount)[0]
+        # 仅只读报价允许重新同步一次。send 直接调用 _quote，仍须核对原报价。
+        for _ in range(2):
+            try:
+                return self._quote(address, amount)[0]
+            except _SnapshotChanged:
+                continue
+        raise MarketError('链上状态持续变化，未能生成报价，尚未转账。请稍后重新核对。')
 
     def _preflight(self, tx, pool):
         test = self.client.preflight(tx)

@@ -33,7 +33,9 @@ async function start() {
   const site = config();
   const plugin = pluginAuth(() => assert.fail('Unexpected signature'),'4395','team',site);
   const did = 'visitor', height = 3777;
-  const server = serveDemo({site,plugin,label:'访客测试',extension:{handle:() => assert.fail('Unexpected wallet RPC')},
+  const extension = {sync:{phase:'starting'}, reads:0, status() { this.reads++; return this.sync; },
+    handle:() => assert.fail('Unexpected wallet RPC')};
+  const server = serveDemo({site,plugin,label:'访客测试',extension,
     forRequest: headers => ({
       did:plugin.requireDid(headers), chainStatus:() => ({mode:'xctest2',height}),
       readSample:listingId => ({listingId,text:'public sample'}),
@@ -44,7 +46,7 @@ async function start() {
     }),
   });
   await once(server,'listening');
-  return {server,site,config};
+  return {server,site,config,extension};
 }
 
 // Preserve the browser's origin and fetch metadata, then add the trusted TLS proxy headers.
@@ -87,7 +89,7 @@ async function fixture(route,origin,path) {
   throw Error('Unexpected request '+origin+path);
 }
 
-async function guest(ctx,site) {
+async function guest(ctx,site,extension) {
   const page = await ctx.newPage();
   const res = await page.goto(market);
   assert.equal(res.status(),200);
@@ -114,6 +116,21 @@ async function guest(ctx,site) {
   await page.locator('[data-wallet-connect]').click();
   const modal = page.locator('[data-plugin-panel]');
   assert.ok((await modal.textContent()).includes(site.wallet.sha256));
+  const connect = modal.locator('[data-connect-now]');
+  const sync = modal.locator('[data-wallet-sync]');
+  await sync.filter({hasText:/钱包正在启动/}).waitFor();
+  assert.ok(await connect.isDisabled());
+  await modal.getByRole('button',{name:'关闭'}).click();
+  await modal.waitFor({state:'detached'});
+  const before = extension.reads;
+  await page.waitForTimeout(3200);
+  assert.equal(extension.reads,before);
+  extension.sync = {phase:'indexing',height:3200,target:3777};
+  await page.locator('[data-wallet-connect]').click();
+  await sync.filter({hasText:'3200 / 3777'}).waitFor();
+  assert.deepEqual(await sync.locator('progress').evaluate(p=>[p.value,p.max]),[3200,3777]);
+  assert.ok(await connect.isDisabled());
+  assert.ok(await modal.locator('a[download]').isVisible());
   // Chromium's separate download process bypasses routing. Read the exact link inside the sandbox.
   const zip = await modal.locator('a[download]').evaluate(async link => {
     const res = await fetch(link.href,{redirect:'error'});
@@ -122,10 +139,39 @@ async function guest(ctx,site) {
     return [res.status,res.headers.get('content-disposition'),hash];
   });
   assert.deepEqual(zip,[200,'attachment; filename="'+site.wallet.file+'"',site.wallet.sha256]);
-  await modal.locator('[data-connect-now]').click();
+  extension.sync = {phase:'unavailable'};
+  await sync.filter({hasText:/自动检查/}).waitFor();
+  assert.ok(await connect.isDisabled());
+  extension.sync = {phase:'checking',height:3777,target:3777};
+  await sync.filter({hasText:/核对交易和协议/}).waitFor();
+  assert.ok(await connect.isDisabled());
+  extension.sync = {phase:'ready'};
+  await sync.waitFor({state:'hidden'});
+  assert.ok(await connect.isEnabled());
+  assert.equal(await modal.locator('[role=status]').textContent(),'');
+  console.log('PASS wallet startup, panel close, real counts, recovery, checks before explicit login');
+  await connect.click();
   await modal.locator('[role=status]').filter({hasText:/插件/}).waitFor();
   assert.equal(await page.locator('[data-wallet-did]').count(),0);
   console.log('PASS guest navigation, chain status, site wallet download and missing extension');
+  // Bridge restarted between the initial readiness check and login. A fresh
+  // read can re-enable login but must not repeat the first extension request.
+  await page.evaluate(() => {
+    window.walletCalls = [];
+    Object.defineProperty(window.chrome,'runtime',{value:{async sendMessage(_, {id,action}) {
+      window.walletCalls.push(action);
+      return {v:1,id,ok:false,error:{code:'UNAVAILABLE'}};
+    }}});
+  });
+  extension.sync = {phase:'starting'};
+  await connect.click();
+  await sync.filter({hasText:/钱包正在启动/}).waitFor();
+  assert.ok(await connect.isDisabled());
+  extension.sync = {phase:'ready'};
+  await sync.waitFor({state:'hidden'});
+  assert.ok(await connect.isEnabled());
+  assert.deepEqual(await page.evaluate(()=>window.walletCalls),['connect']);
+  console.log('PASS failed login rechecks readiness without replaying plugin requests');
   await page.close();
 }
 
@@ -201,7 +247,7 @@ async function noHandshake(ctx,action) {
 }
 
 async function run() {
-  const {server,site,config} = await start();
+  const {server,site,config,extension} = await start();
   const errors = [], writes = [];
   let browser;
   try {
@@ -234,7 +280,7 @@ async function run() {
         return route.abort();
       }
     });
-    await guest(ctx,site);
+    await guest(ctx,site,extension);
     await handoff(ctx,tool);
     await handoff(ctx,local);
     await ctx.clock.install();

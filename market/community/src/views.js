@@ -256,7 +256,26 @@ function statusOf(t) {
   return '待链上确认';
 }
 
-export function tradeNotices(t, height) {
+// xctest2 的目标出块间隔为 120 秒（xchain/05-testnet/network.json），仅用于等待提示。
+const teamBlockMinutes = 2;
+export function settlementHint(t, chain) {
+  const { status, lockHeight, firstClaim, lastClaim } = t;
+  const height = chain?.height;
+  if (t.network !== 'xctest2' || chain?.team !== true || chain.isolated || t.fundingPending ||
+      !['locked', 'claimPending'].includes(status) ||
+      ![height, lockHeight, firstClaim, lastClaim].every(Number.isSafeInteger) ||
+      lockHeight <= 0 || height < lockHeight || firstClaim !== lockHeight + 6 || lastClaim !== lockHeight + 36 ||
+      height >= lastClaim) return '';
+  const blocks = firstClaim - height;
+  if (status === 'claimPending') return blocks <= 1 ? '等待链上确认，确认后卖家到账' : '';
+  if (blocks <= 0) return '已进入领取期，等待提交领取交易';
+  return `距最早可领取还有 ${blocks} 个区块，约 ${blocks * teamBlockMinutes} 分钟`;
+}
+
+export function tradeNotices(t, chain) {
+  const height = chain?.height;
+  const hint = settlementHint(t, chain);
+  let progress = '';
   const messages = [t.accountNotice, t.refundNotice];
   if (t.fundingPending) messages.push('备款确认后请买家在原订单继续锁款，不要重复备款。取消订单不退已付备款费。');
   if (t.issueReported) messages.push('买家曾反馈无法打开交付内容。请双方核实处理，反馈不影响评分或资金状态。');
@@ -264,10 +283,17 @@ export function tradeNotices(t, height) {
   if (['locked', 'claimPending', 'detached', 'unknown'].includes(t.status) &&
       Number.isSafeInteger(height) && Number.isSafeInteger(t.lastClaim)) {
     const remaining = t.lastClaim - height;
-    messages.push(remaining > 0 ? `距离领取截止还有 ${remaining} 个区块。停块不会自动退款。`
-      : '领取窗口已结束，请核实结算和退款状态。');
+    const deadline = remaining > 0 ? `距离领取截止还有 ${remaining} 个区块。停块不会自动退款。`
+      : '领取窗口已结束，请核实结算和退款状态。';
+    if (hint) progress = `<div class="settlement-progress">
+      <b>${hint}</b>
+      <div><span>锁款 #${t.lockHeight}</span><span>当前 #${height}</span><span>最早领取 #${t.firstClaim}</span></div>
+      ${t.status === 'locked' && height < t.firstClaim ? `<small>按每块 ${teamBlockMinutes} 分钟估算，领取交易确认后卖家到账。</small>` : ''}
+      <small>${deadline}</small>
+    </div>`;
+    else messages.push(deadline);
   }
-  return messages.filter(Boolean).map(msg => `<div class="notice">${esc(msg)}</div>`).join('');
+  return progress + messages.filter(Boolean).map(msg => `<div class="notice">${esc(msg)}</div>`).join('');
 }
 
 export function permissionsView(t) {
@@ -318,7 +344,7 @@ function tradeCard(s, t) {
   return `<article class="card trade">
     <div class="row"><span class="level">${s.did === t.buyer ? '买入' : '卖出'}</span><h3>${l ? dataTitle(l) : esc(t.listingId)}</h3><strong>${money(t.amount,s.chain)}</strong></div>
     <div class="terms">${action('reputation', peer, nameOf(s, peer))}<i></i>${modes[t.mode ?? l?.mode] || ''} · ${deliveries[t.delivery ?? l?.delivery] || ''}<i></i>${statusOf(t)}</div>
-    ${tradeNotices(t, s.chain?.height)}
+    ${tradeNotices(t, s.chain)}
     ${isConfirmed(t) && !eligible ? '<small>买家签收后双方可评价。</small>' : ''}
     ${reviews.map(r => `<div class="note"><b>${r.author === s.did ? '我的评价' : '对方评价'}</b> ${stars(r.score)}${recordBadge(r.offchain, r.id)}
       <p>${esc(r.text)}</p>${r.reply != null ? reviewReply(r) : writable && r.author === peer ? action('reply', r.id, '回复评价') : ''}</div>`).join('')}
