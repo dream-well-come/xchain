@@ -366,7 +366,6 @@ def trade(seller, buyer, *, resume=False):
     title = '插件验收 ' + secrets.token_hex(5)
     url = 'https://private-lite.example/' + secrets.token_hex(16) + '?v=4#sample'
     buyer_trade = buyer.page.locator('.trade').filter(has_text=title)
-    seller_trade = seller.page.locator('.trade').filter(has_text=title)
 
     def order():
         state = buyer.state()
@@ -398,14 +397,10 @@ def trade(seller, buyer, *, resume=False):
     assert buyer.balance() == seller.balance() == 100_000_000
     print('PASS signed listing, unpaid order and separate identities', flush=True)
 
-    click(buyer_trade, '接收链接')
-    click(buyer.dialog, '开始接收')
-    seller.button('我的交易').click()
-    click(seller_trade, '发送链接')
-    click(seller.dialog, '连接并发送')
     seller.prompt('签署业务消息', purpose='order')
-    seller.dialog.get_by_role('button', name='完成', exact=True).wait_for()
-    seller.page.keyboard.press('Escape')
+    buyer_trade.locator('[data-auto-transfer][data-stage=ready]').wait_for()
+    assert not seller.dialog.is_visible() and not buyer.dialog.is_visible()
+    buyer_trade.locator('[data-action=transfer]').click()
     pay = buyer.dialog.locator('[data-pay]')
     pay.wait_for()
     assert 'private-lite.example' not in buyer.dialog.inner_text()

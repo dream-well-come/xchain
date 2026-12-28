@@ -263,15 +263,9 @@ async function transaction(ctx,b,w){
     step='WebRTC'
     t=await readState()
     check(t.status==='ordered'&&!t.fundingPending)
-    await view(s);await view(b)
-    await click(card(b),'接收数据')
-    const receive=modal(b).getByRole('button',{name:'开始接收'})
-    await receive.or(modal(b).locator('[data-pay]')).waitFor()
-    if(await receive.isVisible()){
-      await receive.click()
-      await click(card(s),'发送数据')
-      await click(modal(s),'连接并发送')
-    }
+    await marketTab(b,'我的交易')
+    await card(b).locator('[data-auto-transfer][data-stage=ready]').waitFor({timeout:90000})
+    await card(b).locator('[data-action=transfer]').click()
     await modal(b).locator('[data-extension-fund]').waitFor({timeout:90000})
     t=await readState()
     check(t.status==='ordered'&&word(t.termsHash)&&!t.termsTxId)

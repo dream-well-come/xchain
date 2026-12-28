@@ -14,10 +14,12 @@ let did = teamEntry || pluginEntry || probe ? null : sessionStorage.getItem('dem
 let teamDid;
 export async function request(input, endpoint = '/api/community', signal) {
   const headers = did ? { 'X-Demo-Did': did } : {};
-  const response = await fetch(endpoint, input
-    ? { method: 'POST', signal, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
-    : { headers, signal });
+  const response = await fetch(endpoint, { redirect:'error', credentials:'same-origin', ...(input
+    ? { method: 'POST', signal, keepalive:endpoint === '/api/chat' && input.type === 'close',
+      headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
+    : { headers, signal }) });
   if (response.status === 401) {
+    if (signal) throw Error('登录已过期，请重新连接钱包');
     if (pluginEntry) { showWallet(); throw Error('请先连接钱包并授权 DID'); }
     if (teamPluginOrigin) throw Error('请刷新并在团队版钱包中确认当前 DID');
     location.replace('/login.html');
@@ -26,7 +28,11 @@ export async function request(input, endpoint = '/api/community', signal) {
   const result = await response.json();
   if (response.status === 428 && pluginEntry && input && !input._approval &&
       ['/api/community','/api/transfer'].includes(endpoint)) {
+    signal?.throwIfAborted();
+    if (endpoint === '/api/transfer' && input.action === 'seal' && result.prompt?.params?.purpose !== 'order')
+      throw Error('签单用途不匹配，已停止传输');
     const approval = await approve(result.prompt,input.actor,endpoint === '/api/transfer' ? input.action : undefined);
+    signal?.throwIfAborted();
     return request({...input,_approval:approval}, endpoint, signal);
   }
   if (!response.ok) throw new Error(result.error);
@@ -80,6 +86,13 @@ async function read(poll = false) {
   return state;
 }
 
+const host = {
+  iceServers: signal => request(null, '/api/ice', signal),
+  exchange: (data, signal) => request(data, '/api/signals', signal),
+  advance: (data, signal) => request(data, '/api/transfer', signal),
+  pair: (data, signal) => request(data, '/api/presence', signal),
+  demo: true,
+};
 mountCommunity(document.querySelector('#community'), {
   read,
   poll: () => read(true),
@@ -93,12 +106,9 @@ mountCommunity(document.querySelector('#community'), {
     return receiveMindPack(state);
   } : null,
   saveLocalFile, catalog,
-  transfer: context => transferDialog(context, {
-    iceServers: signal => request(null, '/api/ice', signal),
-    exchange: (data, signal) => request(data, '/api/signals', signal),
-    advance: (data, signal) => request(data, '/api/transfer', signal),
-    demo: true,
-  }),
+  transfer: context => transferDialog(context, host),
+  automaticHost: host,
+  chatPost: (data, signal) => request(data,'/api/chat',signal),
   readSummarySource(fingerprint) {
     // 示例素材仅在浏览器内使用。实际由宿主的数据模块提供可摘录文本。
     return {

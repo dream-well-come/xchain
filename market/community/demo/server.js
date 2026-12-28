@@ -7,6 +7,8 @@ import { existsSync } from 'node:fs';
 import { walletBuilds } from '../src/wallet-release.js';
 import { models } from '../src/match.js';
 import { createDemo } from './adapter.js';
+import { chatBody, createChat } from './chat.js';
+import { createPairing } from './automatic.js';
 import { createSignals } from './signals.js';
 import { MAX_SAMPLE_BYTES } from '../src/sample.js';
 
@@ -35,8 +37,10 @@ export function serveDemo(demo = createDemo()) {
     existsSync(new URL('../models/dist/transformers.min.js', import.meta.url)));
   const testModels = existsSync(new URL('../start-llm.sh', import.meta.url));
   const exchange = createSignals();
+  const pair = createPairing();
   const presence = new Map();
   const iceServers = JSON.parse(process.env.ICE_SERVERS || '[]');
+  const chat = createChat({ice:() => iceServers});
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -68,6 +72,23 @@ export function serveDemo(demo = createDemo()) {
         if (file === '/api/team-health') return await teamHealth(req,res,demo);
         if (await team.guard(req,res,file)) return;
         if (file.startsWith('/api/wallet/')) return await walletAction(req,res,file,demo);
+      }
+      if (file === '/api/chat') {
+        const h = req.headers;
+        const bound = guard?.requireDid(h);
+        const data = await chatBody(req,origin);
+        let state;
+        const snapshot = async () => {
+          const service = demo.forRequest ? await demo.forRequest(h,{withBalance:false}) : demo.forUser(h['x-demo-did']);
+          const current = await service.read();
+          guard?.checkQueued(h,bound);
+          return current;
+        };
+        if (guard) guard.checkQueued(h,bound);
+        else state = await snapshot();
+        const session = guard ? (h.cookie || '').split(';').map(v => v.trim()).filter(v =>
+          v.startsWith((plugin ? 'web3ai_plugin_'+plugin.mode : 'web3ai_team_'+port)+'=')).join(';') : '';
+        return reply(res,200,await chat.exchange(bound ?? state.did,data,session,() => state ?? snapshot()));
       }
       if (file === '/api/wallet') {
         res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -111,6 +132,11 @@ export function serveDemo(demo = createDemo()) {
         if (req.method === 'GET' && file === '/api/community') {
           const state = await service.read();
           if (bridge) state.chain.walletSync = true;
+          if (state.did !== 'visitor' && !state.chain?.guest && (!state.chain || state.chain.identityStatus === 'active')) {
+            guard?.requireDid(req.headers,state.did);
+            state.chatInvites = chat.invites(state.did);
+          }
+          state.automaticTransfer = true;
           state.vectorModels = vectorModels;
           state.testModels = testModels;
           for (const l of state.listings) l.online = presence.get(l.id) > Date.now();
@@ -151,6 +177,7 @@ export function serveDemo(demo = createDemo()) {
             if (guard) guard.checkQueued(req.headers,service.did);
             if (state.did !== data.actor) throw new Error('请核对当前身份');
             if (file === '/api/presence') {
+              if (data.ready !== undefined) return res.end(JSON.stringify(pair(state, data.ready)));
               const ids = new Set(data.ids);
               for (const l of state.listings) if (l.seller === state.did && ids.has(l.id)) presence.set(l.id, Date.now() + 65000);
               return res.end('{}');

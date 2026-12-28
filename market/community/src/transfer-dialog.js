@@ -1,13 +1,13 @@
 import { walletIdentity, action, esc, icon, money, nameOf } from './ui.js';
 import { measure, transferProgress } from './file-progress.js';
 import { connectPeer } from './rtc.js';
-import { orderOf, transferKeys, transferFile } from './transfer.js';
+import { orderOf, automaticOrder, transferKeys, transferFile } from './transfer.js';
 import { cloudSale, cloudPurchase } from './cloud.js';
 import { buyerId, readLocal, readSecret, checkedFile, saveLocalFile, partials, digest, cacheFile, removeLocal } from './vault.js';
 import { commitments, openOrder, orderContext } from './rc2-package.js';
 import { hasInput, inputContext, linkFile, localFile, resultId, stageInput } from './delivery.js';
 import { datasetFile, fingerprintOf } from './fingerprint.js';
-import { permissionsView, sampleButton, tradeNotices } from './views.js';
+import { chatButton, permissionsView, sampleButton, tradeNotices } from './views.js';
 import { buyerTotal, settlementRangeIssue } from './community.js';
 import { disclosed, isConfirmed, nonblank } from './trade.js';
 import { batchDialog } from './batch-dialog.js';
@@ -24,7 +24,7 @@ export function paymentNotice({ status, txId }, refund, payload) {
 }
 
 // 单发和批量使用同一套身份、订单复核、签单和传输流程。每个连接独立生成临时密钥。
-function session(service, host, order, signal) {
+export function session(service, host, order, signal, automatic = false) {
   const { role, trade, context, rc2 } = order;
   const actor = trade[role], tradeId = trade.id;
   const http = (timeout = 15000) => AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
@@ -44,12 +44,20 @@ function session(service, host, order, signal) {
   }
   async function recheck() {
     signal.throwIfAborted();
-    const current = orderOf(await service.read(), tradeId);
-    if (current.context !== context || current.role !== role || current.trade.delivered || current.trade.fundingPending ||
+    const snapshot = await (automatic && service.poll ? service.poll() : service.read());
+    if (automatic && !snapshot.automaticTransfer) throw Error('自动传输暂不可用，请刷新核对');
+    const current = automatic ? automaticOrder(snapshot, snapshot.trades.find(t => t.id === tradeId)) : orderOf(snapshot, tradeId);
+    if (!current || current.context !== context || current.role !== role || current.trade.delivered || current.trade.fundingPending ||
         ((rc2 || order.input) && current.trade.status !== 'ordered')) throw new Error('订单状态已变化，请刷新核对');
     signal.throwIfAborted();
   }
-  async function run({ progress, advance = chain, connected, meter }) {
+  async function inputStep(action, fields) {
+    if (action === 'checkInput') return recheck();
+    if (action !== 'inputReceived') throw Error('无效的输入传输操作');
+    const response = await chain(action, { ...fields, fingerprint: trade.fingerprint, txId: trade.txId });
+    if (response.status !== 'ordered' || !response.inputReceived) throw new Error('输入文件接收状态未同步，请刷新核对');
+  }
+  async function run({ progress, advance = order.input ? inputStep : chain, connected, meter }) {
     await recheck();
     const keys = await transferKeys(order);
     signal.throwIfAborted();
@@ -94,7 +102,10 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
   const refund = rc2 && buyer && trade.status === 'refundable' && !trade.refundNotice;
   const link = listing.delivery === 'link', result = listing.delivery === 'result';
   const payload = link ? '链接' : result ? '结果' : '原件';
+  const automatic = rc2 && trade.status === 'ordered' && !trade.fundingPending && !waiting && state.automatic;
+  const job = automatic && automatic.get(id);
   const title = refund ? '申请退款' : trade.fundingPending ? (buyer ? '继续锁款' : '拒绝订单')
+    : automatic ? job?.stage === 'ready' ? '核验并付款' : '传输选项'
     : input ? (buyer ? '发送' : '接收') + '输入文件'
     : waiting ? (buyer ? '等待结果' : '准备结果') : saved ? link ? '查看链接' : result ? '下载结果' : '下载数据'
     : rc2 && trade.status === 'confirmed' ? '核验' + payload : (buyer ? '接收' : '发送') + (link || result ? payload : '数据');
@@ -105,7 +116,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     <div class="row"><h2 id="dialog-title">${title}</h2>${action('close', '', icon('close') + '<span class="sr">关闭</span>', 'close')}</div>
     ${walletIdentity(state)}
     <div><h3>${esc(listing.title)}</h3><p>${buyer ? '卖家' : '买家'} · ${nameOf(state, buyer ? trade.seller : trade.buyer)} · ${money(trade.amount,state.chain)}</p>
-    <small>订单 ${esc(rc2 ? trade.id : trade.txId)}</small></div>
+    <small>订单 ${esc(rc2 ? trade.id : trade.txId)}</small> ${chatButton(state,buyer ? trade.seller : trade.buyer)}</div>
     <div class="steps"></div>
     <progress hidden max="100" aria-label="当前阶段进度"></progress><p class="transfer-status" role="status"></p>
     <small data-file-timing hidden></small>
@@ -181,6 +192,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     const cancel = find('[data-cancel]');
     if (!cancel) return;
     cancel.onclick = async () => {
+      if (job) automatic.pause(id);
       footer.replaceChildren();
       try {
         if (!rc2) await advance('cancel');
@@ -365,12 +377,6 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     };
   }
 
-  async function inputStep(action, fields) {
-    if (action === 'checkInput') return connection.recheck();
-    const response = await chain(action, { ...fields, fingerprint: trade.fingerprint, txId: trade.txId });
-    if (response.status !== 'ordered' || !response.inputReceived) throw new Error('输入文件接收状态未同步，请刷新核对');
-  }
-
   function inputDownload(file) {
     objectURL = URL.createObjectURL(file);
     return `<a download="输入文件${esc(file.name.slice(4))}" href="${objectURL}">下载输入文件</a>
@@ -414,7 +420,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     steps.replaceChildren();
     status.textContent = '等待' + (buyer ? '卖家' : '买家') + '上线，请保持此窗口打开…';
     footer.innerHTML = action('close', '', '停止连接', 'outline');
-    const file = await connection.run({ meter, advance: input ? inputStep : rc2 ? chain : advance,
+    const file = await connection.run({ meter, advance: input ? undefined : rc2 ? chain : advance,
       connected() { status.textContent = '双方已连接，正在准备订单密文并核对续传位置…'; },
       progress(offset, size) {
         bar.hidden = false;
@@ -449,6 +455,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
   const canCloud = rc2 && trade.status === 'ordered' && listing.delivery === 'key' && fingerprint.startsWith('dataset-v1:');
   const cloudSubmit = () => back + primary(buyer ? '核验密文' : '签单并发送地址');
   async function startCloud() {
+    if (job) automatic.pause(id);
     await connection.recheck();
     cloud = await (buyer ? cloudPurchase : cloudSale)(order, chain, signal, meter);
     bar.hidden = true;
@@ -517,6 +524,11 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
         await saveLocalFile(raw, fingerprint, actor, sourceId, signal, meter);
       }
       if (canCloud && e.submitter?.hasAttribute('data-cloud')) await startCloud();
+      else if (automatic) {
+        automatic.resume(id);
+        changed = true;
+        modal.close();
+      }
       else await start();
     } catch (e) { failed(e); }
   };
@@ -536,7 +548,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       if (buyer && !await hasInput(trade)) {
         steps.insertAdjacentHTML('beforeend', '<label>请重新选择下单时的输入文件<input type="file" required></label>');
       }
-      footer.innerHTML = cancelOrder + primary(buyer ? '连接并发送' : '开始接收');
+      footer.innerHTML = cancelOrder + (automatic ? find('[type=file]') ? primary('关联原文件') : back : primary(buyer ? '连接并发送' : '开始接收'));
       cancelButton();
       return;
     }
@@ -567,7 +579,8 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
         (rc2 ? '<p>接收后请核对验包结果及费用。备款和锁款需分别确认。</p>' : link ? '' : '<p>解密并核对指纹后自动签收。</p>') :
         (local ? '' : associate) +
         (rc2 ? permissionsView(trade) + '<small>发送时将为本单签名，并向领款服务加密提交一次性秘密。请核对订单和买家。</small>' : '<small>请核对买家。交付后，明文无法收回。</small>')}`;
-    footer.innerHTML = cancelOrder + primary(buyer ? '开始接收' : '连接并发送');
+    footer.innerHTML = cancelOrder + (automatic ? (!buyer && !local && !trade.cloudStatus ? primary('关联原文件') : back)
+      : primary(buyer ? '开始接收' : '连接并发送'));
     if (canCloud) footer.insertAdjacentHTML('beforeend', '<button type="submit" class="outline" data-cloud>云盘密文</button>');
     if (buyer && local) {
       steps.innerHTML = '<p>本机已有校验通过的副本。可直接补签收据，若凭据已失效，请双方重新连接。</p>';

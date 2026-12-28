@@ -353,7 +353,6 @@ def trade(seller, buyer):
     url = 'https://' + PRIVATE + '/' + record['nonce'] + '?v=4#sample'
     fingerprint = 'link-v1:' + hashlib.sha256(b'DataSovereign/link-v1\0' + url.encode()).hexdigest()
     buyer_trade = buyer.page.locator('.trade').filter(has_text=title)
-    seller_trade = seller.page.locator('.trade').filter(has_text=title)
 
     def lookup(actor, optional=False):
         state = actor.state()
@@ -442,15 +441,10 @@ def trade(seller, buyer):
         balance(seller,0)
         balance(buyer,0)
         buyer.button('我的交易').click()
-        click(buyer_trade,'接收链接')
         if not order.get('termsHash'):
-            click(buyer.dialog,'开始接收')
-            seller.button('我的交易').click()
-            click(seller_trade,'发送链接')
-            click(seller.dialog,'连接并发送')
             seller.prompt('签署业务消息',purpose='order')
-            seller.dialog.get_by_role('button',name='完成',exact=True).wait_for()
-            seller.page.keyboard.press('Escape')
+        buyer_trade.locator('[data-auto-transfer][data-stage=ready]').wait_for()
+        buyer_trade.locator('[data-action=transfer]').click()
         pay.wait_for()
         assert PRIVATE not in buyer.dialog.inner_text()
         order = lookup(buyer)

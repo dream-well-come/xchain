@@ -1,7 +1,7 @@
 import { walletIdentity, amountField, esc, icon, action, dataTitle, nameOf, money, stars, when, options, modelSelect } from './ui.js';
 import { licenses, modes, deliveries, deliveryOptions, demandOpen, fits, responsesFor, checkQuote, buyerTotal, settlementRangeIssue, canSample, canEditListing, canEditDemand, identityIssue, offchainListings, localFeedback } from './community.js';
 import { peerOf, reputation, isConfirmed, canReview } from './reputation.js';
-import { demandBudgetNotice, permissionsView, profileLink, recordBadge, reviewReply, sampleButton, statusOf, tradeNotices } from './views.js';
+import { chatButton, demandBudgetNotice, permissionsView, profileLink, recordBadge, reviewReply, sampleButton, statusOf, tradeNotices } from './views.js';
 import { models } from './match.js';
 import { disclosed, fileFingerprint } from './trade.js';
 import { resaleLookup } from './rights.js';
@@ -53,7 +53,8 @@ function publish(s, model, draft, edit, demandId) {
     ${draft?.importTxId ? row('外部交易编号', draft.importTxId) + '<p>导入只关联原交易，不会签发新交易。挂单字段须与原交易一致。</p>' : ''}
     ${draft?.handoff ? `<div class="notice">来自 MindPack · 请核对发布身份和脱敏内容。<br><span data-handoff-owner>${esc(s.did)}</span>
       <a class="link" data-backup-zip download="mindpack-dataset.zip">下载本次原件 ZIP</a></div>` : ''}
-    ${s.canTransfer && (picking || draft?.file) ? '<p class="note">确认后在本浏览器保存加密副本，请保留原件。直传挂单会显示设备近期在线状态，选择实时直传时双方需同时在线。</p>' : ''}
+    ${s.automatic ? '<p class="note">本机保留加密副本，挂单会显示近期在线状态。下单后双方在线时自动传输密文，直连可能让对方看到网络地址。签单时请核对钱包提示。</p>' :
+      s.canTransfer && (picking || draft?.file) ? '<p class="note">确认后在本浏览器保存加密副本，请保留原件。直传挂单会显示设备近期在线状态，选择实时直传时双方需同时在线。</p>' : ''}
     ${target ? `<div class="notice">目标需求 · ${esc(target.title)}，预算 ${money(target.budget,s.chain)}。挂单发布后再由你提交响应。</div>` : ''}
     ${hidden('fingerprint', asset.fingerprint)}
     ${picking ? '' : row('数据指纹', asset.fingerprint) + row('类型', asset.level === 'raw' ? '原始数据' : '已整理')}
@@ -184,7 +185,7 @@ function listing(s, l, buying, demandId) {
   const local = s.canTransfer && fileFingerprint(l.fingerprint);
   const rights = rightsView(s, l.fingerprint, l.seller);
   const demand = demandId && s.demands.find(d => d.id === demandId);
-  const body = `<h3>${esc(l.title)}</h3><p>${esc(l.summary)}</p>${profileLink(s, l.seller)}
+  const body = `<h3>${esc(l.title)}</h3><p>${esc(l.summary)}</p>${profileLink(s, l.seller)}${chatButton(s,l.seller)}
     ${rights.html}
     ${l.active === false ? '<small>该挂单已下架</small>' : ''}
     ${l.level ? row('数据类型', l.level === 'raw' ? '原始数据' : '已整理') : ''}
@@ -206,7 +207,7 @@ function listing(s, l, buying, demandId) {
     + body + reference('listing', l) + hidden('price', l.price)
     + (result ? area('analysis', '分析请求（链下发送给卖家）') : '')
     + (result && local ? `<label>买家输入文件（选填，最多 2 GiB）<input type="file" name="buyerFile"></label>
-      <small>下单后请在「我的交易」主动发送输入文件。发送后卖家可在付款前收到明文，无法撤回。请确认有权分享并先脱敏。</small>` : '');
+      <small>${s.automatic ? '下单后双方在线即自动发送输入文件。' : '下单后请在「我的交易」主动发送输入文件。'}卖家可在付款前收到明文，无法撤回。请确认有权分享并先脱敏。</small>` : '');
   if (s.chain) {
     if (!local || l.mode !== 'bundle') return ['暂不可购买', '<p>当前测试链仅支持整包加密直传。</p>'];
     const total = buyerTotal(l.price, s.chain);
@@ -217,7 +218,8 @@ function listing(s, l, buying, demandId) {
     try { checkQuote(s.chain, l.price); }
     catch (e) { return ['暂不可购买', `<p>${esc(e.message)}</p>`]; }
     return ['确认交易', order + fees(l.price, s.chain) + (demand?.maxTotal ? row('含费上限', money(demand.maxTotal,s.chain)) : '') +
-      '<p>创建订单时不扣款。请在「我的交易」接收密文，核对交付材料和费用后再确认锁款。</p>' +
+      (s.automatic ? '<p>创建订单时不扣款。双方在线时自动收发密文，直连可能让对方看到网络地址。请在「我的交易」核对交付材料和费用后再确认锁款。</p>' :
+        '<p>创建订单时不扣款。请在「我的交易」接收密文，核对交付材料和费用后再确认锁款。</p>') +
       (offchainListings(s) ? '<p>成交条款摘要随备款交易上链。备款与锁款分两步，备款确认后请在原订单继续锁款。</p>' : '') +
       '<div class="notice">从锁款块起，第 6 至 36 块可领取。未领取时，原退款方可从第 37 块起签字退回本金，手续费不退。有效领取后即结清，开包失败或质量问题由双方协商。</div>',
       '创建订单', rights.blocked];
@@ -278,7 +280,7 @@ function content(s, type, id, demandId, model, draft) {
         : ['无法修改需求', '<p>需求已截止、已收到响应或已有交易，请刷新核对。</p>'];
     }
     case 'sample': return ['公开样本', item?.sample && item.active !== false && canSample(item.fingerprint, item.delivery)
-      ? `<h3>${esc(item.title)}</h3><p>${esc(sampleLabel(item.sample))}</p><div class="sample-preview">正在读取样本…</div>
+      ? `<h3>${esc(item.title)}</h3>${chatButton(s,item.seller)}<p>${esc(sampleLabel(item.sample))}</p><div class="sample-preview">正在读取样本…</div>
         <small>此样本由卖家发布，所有人看到相同内容。完整数据需在交付后核验。</small>`
       : '<p>当前挂单没有可查看的样本。</p>'];
     case 'promote': return promotion(item, s.promotionPlan);
@@ -296,10 +298,10 @@ function content(s, type, id, demandId, model, draft) {
       (local ? '<p>用当前身份说明来源。声明不代表平台确认权属。</p>' : '<p>作为原主人，以当前身份公开说明来源。声明不代表平台确认权属。</p>') +
       area('text', local ? '声明内容' : '公开声明'), '发布声明'];
     case 'deliver': return ['执行交付', hidden('tradeId', id) + row('交易编号', trade.txId) +
-      row('买方', trade.buyer) + row('交付方式', deliveries[trade.delivery ?? item?.delivery]) +
+      row('买方', trade.buyer) + chatButton(s,trade.buyer) + row('交付方式', deliveries[trade.delivery ?? item?.delivery]) +
       '<p>通过交付通道向买方发送约定的钥匙或分析结果。请确认交易编号和买方身份。</p>', '确认交付'];
     case 'trade': return ['交易详情', `<h3>${item ? dataTitle(item) : esc(trade.listingId)}</h3>
-      ${row('交易对手', peerOf(trade, s.did))}${row('金额', money(trade.amount,s.chain))}
+      ${row('交易对手', peerOf(trade, s.did))}${chatButton(s,peerOf(trade,s.did))}${row('金额', money(trade.amount,s.chain))}
       ${row('授权用途', licenses[trade.license ?? item?.license])}${row('交易方式', modes[trade.mode ?? item?.mode])}
       ${row('交付方式', deliveries[trade.delivery ?? item?.delivery])}${row('状态', statusOf(trade))}
       ${tradeNotices(trade, s.chain)}
@@ -313,7 +315,7 @@ function content(s, type, id, demandId, model, draft) {
         row('交易编号', trade.txId || '暂未返回') + row('区块高度', trade.height ?? '—')}`];
     case 'review':
       if (!canReview(trade)) return ['暂不可评价', '<p>货款结清且买家签收后才可评价。</p>'];
-      return ['评价对方', hidden('tradeId', id) + row('成交金额', money(trade.amount,s.chain)) +
+      return ['评价对方', hidden('tradeId', id) + row('成交金额', money(trade.amount,s.chain)) + chatButton(s,peerOf(trade,s.did)) +
       '<label>评分<select name="score" required><option value="">请选择星级</option>' +
       options({ 1: '1 星', 2: '2 星', 3: '3 星', 4: '4 星', 5: '5 星' }) + '</select></label>' +
       area('text', local ? '评价内容' : '公开评价') + '<p>评价提交后不可删改。</p>', '提交评价'];

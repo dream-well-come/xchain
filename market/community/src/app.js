@@ -1,4 +1,6 @@
-import { render, browseRows, showNotices, statusOf, settlementHint } from './views.js';
+import { render, browseRows, showNotices, statusOf, settlementHint, automaticButtons } from './views.js';
+import { automaticTransfers } from './automatic.js';
+import { chatUI } from './chat-ui.js';
 import { createNotifications } from './notifications.js';
 import { isConfirmed } from './trade.js';
 import { dialog } from './dialogs.js';
@@ -13,7 +15,7 @@ import { mountSourcePicker, reviewSource, applyReview } from './publish-source.j
 import { fileProgress } from './file-progress.js';
 import { updateSample, showSample } from './sample-view.js';
 
-export function mountCommunity(root, service, { switchDemoIdentity, matcher, readSummarySource, saveLocalFile, transfer, receiveDraft, ai = true, workspace } = {}) {
+export function mountCommunity(root, service, { switchDemoIdentity, matcher, readSummarySource, saveLocalFile, transfer, automaticHost, chatPost, receiveDraft, ai = true, workspace } = {}) {
   root.classList.add('ds');
   root.innerHTML = '<div class="page"></div><dialog aria-labelledby="dialog-title"></dialog><output role="status"></output>';
   const page = root.querySelector('.page');
@@ -28,6 +30,23 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   let counts, latest, polling = false;
   let state, timer, encoder, busy = false, draftVersion = 0, searchVersion = 0;
   let searchRequest, connection, pendingRoute, tagVersion = 0;
+  const chat = chatPost && chatUI(root,chatPost,message);
+  const automatic = automaticHost && automaticTransfers(automaticHost,job => {
+    for (const el of page.querySelectorAll('[data-auto-transfer]')) {
+      if (el.dataset.autoTransfer !== job.id) continue;
+      if (el.dataset.stage !== job.stage) el.closest('.trade').querySelector('[data-auto-buttons]').innerHTML = automaticButtons(job);
+      el.dataset.stage = job.stage;
+      el.textContent = job.text;
+    }
+  });
+  function syncPeers(snapshot) {
+    chat?.sync(snapshot);
+    automatic?.sync(snapshot,service).catch(() => message('未能自动传输，请在交易中核对订单。'));
+  }
+  function disconnect() {
+    chat?.sync(null);
+    automatic?.stop();
+  }
 
   function settings() {
     if (!ai || modal.open) return;
@@ -68,6 +87,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   let expiryTimer;
   function paint(opened = false) {
     page.innerHTML = render(state, filters, demo, Boolean(matcher));
+    chat?.sync(state);
     if (opened) counts = notifications(state, { trades: filters.tab === 'trades' });
     showNotices(page, filters.tab, counts);
     scheduleExpiry();
@@ -334,7 +354,9 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   }
 
   function viewState(snapshot) {
-    return { ...snapshot, workspace: Boolean(workspace), canTransfer: Boolean(transfer), get modelDestination() { return destination(connection); } };
+    const canChat = Boolean(chat && Array.isArray(snapshot.chatInvites) && !snapshot.chain?.guest && !identityIssue(snapshot));
+    return { ...snapshot, canChat, automatic: snapshot.automaticTransfer && snapshot.chain && automatic,
+      workspace: Boolean(workspace), canTransfer: Boolean(transfer), get modelDestination() { return destination(connection); } };
   }
 
   // 待确认的挂单只记交易号和目标需求。确认后恢复响应草稿，始终由卖家点击提交。
@@ -420,6 +442,13 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     const balance = page.querySelector('[data-wallet-connect]');
     const updated = fresh.content.querySelector('[data-wallet-connect]');
     if (balance && updated && balance.innerHTML !== updated.innerHTML) balance.replaceChildren(...updated.childNodes);
+    const inbox = page.querySelector('[data-chat-inbox]');
+    const nextInbox = fresh.content.querySelector('[data-chat-inbox]');
+    if (inbox && !nextInbox) inbox.remove();
+    if (!inbox && nextInbox) {
+      page.querySelector('[data-action=refresh]')?.before(nextInbox);
+      chat?.sync(state);
+    }
     const hero = main.querySelector('.hero');
     const focus = document.activeElement;
     if (hero) {
@@ -444,10 +473,11 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (!service.poll) return;
     clearTimeout(pollTimer);
     if (!page.isConnected) return listeners.abort();
-    if (document.hidden || !navigator.onLine) return;
+    if ((document.hidden && !state?.automatic && !state?.canChat) || !navigator.onLine) return;
     const waiting = targets.size || state?.pendingRecords?.length || modal.querySelector('[data-wait-for]') ||
       state?.trades.some(t => (t.seller === state.did || t.buyer === state.did) &&
-        ['pending', 'locked', 'claimPending', 'refundPending'].includes(t.status));
+        (['pending', 'locked', 'claimPending', 'refundPending'].includes(t.status) ||
+        (state.automatic && t.status === 'ordered' && !t.prepared && !t.cloudStatus && !t.fundingPending)));
     const delay = failures ? Math.min(60000, 3000 * 2 ** failures) :
       waiting ? 2500 : ['trades', 'demands'].includes(filters.tab) ? 5000 : 10000;
     pollTimer = setTimeout(checkNotices, delay);
@@ -457,17 +487,26 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     clearTimeout(pollTimer);
     if (polling) return;
     const start = version;
-    const ready = () => start === version && page.isConnected && !document.hidden && navigator.onLine && !busy &&
-      (!modal.open || modal.firstElementChild?.live || modal.querySelector('[data-wait-for]'));
+    const background = () => document.hidden || (modal.open && !modal.firstElementChild?.live && !modal.querySelector('[data-wait-for]'));
+    const ready = () => start === version && page.isConnected && navigator.onLine && !busy &&
+      (!background() || state?.automatic || state?.canChat);
     if (!ready()) return schedulePoll();
     if (!page.querySelector('main')) return load();
     polling = true;
     try {
       const next = await service.poll();
-      if (!ready() || next.did !== state.did) return;
+      if (!ready()) return;
+      if (next.did !== state.did) {
+        disconnect();
+        if (modal.open) modal.close();
+        return load();
+      }
+      const snapshot = viewState(next);
+      syncPeers(snapshot);
+      if (background()) { failures = 0; return; }
       const changed = JSON.stringify(latest) !== JSON.stringify(next);
       latest = next;
-      state = viewState(next);
+      state = snapshot;
       counts = notifications(next);
       if (changed) {
         const height = page.querySelector('.session small');
@@ -491,6 +530,10 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     document.addEventListener('visibilitychange', checkNotices, options);
     window.addEventListener('focus', checkNotices, options);
     window.addEventListener('online', checkNotices, options);
+    window.addEventListener('offline',disconnect,options);
+    window.addEventListener('pagehide',disconnect,options);
+    window.addEventListener('pageshow',e => { if (e.persisted) checkNotices(); },options);
+    listeners.signal.addEventListener('abort',disconnect);
   }
 
   async function retryRecord(txId) {
@@ -526,6 +569,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       }
       latest = next;
       state = viewState(next);
+      syncPeers(state);
       failures = 0;
       paint(true);
       if (receiveDraft) {
@@ -695,7 +739,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       draft?.handoff?.finish(receipt);
       const feedback = receipt.status === 'saved' && localFeedback(state, input.type);
       const notices = {
-        ordered: '订单已创建，请双方在「我的交易」连接并传输文件。',
+        ordered: state.automatic ? '订单已创建，双方在线后自动传输。请在「我的交易」核验后再付款。' : '订单已创建，请双方在「我的交易」连接并传输文件。',
         delivered: demo ? '已模拟交付，未传输真实数据' : '交付已确认',
         saved: feedback ? feedback + '已在本机保存 · 链下记录 ' + receipt.recordId.slice(0, 10) + '…' :
           editing ? '修改已保存' : listing ? '挂单已发布' : input.type === 'offer' ? '已提交响应，等待买家确认' : '需求已发布',
@@ -832,6 +876,8 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
             modal.removeEventListener('close', cancel);
           });
       }
+      case 'auto-pause': return automatic?.pause(id);
+      case 'auto-resume': automatic?.resume(id); return checkNotices();
       case 'batch-transfer':
       case 'transfer': return transfer({ modal, service, state, id, batch: action === 'batch-transfer', reload: load });
       case 'owner':
@@ -918,6 +964,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       return search(query, query === filters.query ? filters.asset : null);
     }
     if (e.target.closest('.switch')) {
+      disconnect();
       connection = null;
       if (filters.model === 'user-llm') filters.model = 'auto';
       switchDemoIdentity(e.target.value);

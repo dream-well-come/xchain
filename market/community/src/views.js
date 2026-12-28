@@ -7,7 +7,7 @@ import { peerOf, isConfirmed, reputation, canReview } from './reputation.js';
 import { match } from './match.js';
 import { orderRows, promoted, validTime } from './order.js';
 import { disclosed, fileFingerprint, isTransferable } from './trade.js';
-import { pendingSales } from './transfer.js';
+import { automaticOrder, pendingSales } from './transfer.js';
 import { resaleLookup } from './rights.js';
 
 const titles = { plaza: '数据广场', demands: '需求广场', trades: '我的交易' };
@@ -68,11 +68,17 @@ function header(s, tab, demo) {
     <div class="market-title"><div class="brand"><span></span>${brand}</div>${s.workspace ? mindPackLink() : ''}</div>
     <nav>${tabs.map(([key, label]) => action('tab', key, icon(key) + label, tab === key ? 'active' : '')).join('')}</nav>
     <div class="row session">${network}${wallet}
+    ${s.canChat ? '<button type="button" data-chat-inbox class="refresh" title="私聊与邀请" aria-label="私聊与邀请">' + icon('text') + '</button>' : ''}
     ${action('refresh', '', icon('refresh') + '<span class="sr">刷新记录</span>', 'refresh')}
     ${wallet ? '' : action('reputation', s.did, `<b class="avatar">${esc((profile?.name || s.did).slice(0, 1).toUpperCase())}</b><span>${nameOf(s, s.did)}</span>`, 'account')}
     ${switching ? `<label class="switch">${icon('down')}<select aria-label="${s.chain ? '切换测试身份' : '切换演示身份'}">${s.identities.map(i =>
       `<option value="${esc(i.did)}" ${i.did === s.did ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>` : ''}
     </div></div></header>`;
+}
+
+export function chatButton(s, peer) {
+  return s.canChat && peer && peer !== s.did
+    ? `<button type="button" class="link" data-chat-peer="${esc(peer)}" title="发起点对点私聊">${icon('text')}私聊</button>` : '';
 }
 
 function profileLink(s, did) {
@@ -142,7 +148,7 @@ function card(s, item, demand, score, responses, analysis, now, canPromote) {
     ${demand ? `<div class="buyer">${action('reputation', buyer, nameOf(s, buyer))}<small>${when(item.expiresAt)} 截止</small></div>` : profileLink(s, seller)}
     <footer><div><strong>${money(demand ? budget : price)}</strong>
     <small>${demand ? '预算' : modes[item.mode]}</small></div>
-    <div class="card-actions">${actions}</div></footer></article>`;
+    <div class="card-actions">${chatButton(s,demand ? buyer : seller)}${actions}</div></footer></article>`;
 }
 
 export function browseRows(s, { tab, owner, asset, ranking, query }) {
@@ -308,6 +314,7 @@ function transferLabel(t, seller) {
   const result = t.delivery === 'result', link = t.delivery === 'link';
   if (t.delivered) return seller ? '' : link ? '查看链接' : result ? '下载结果' : '下载数据';
   if (seller && t.network === 'xctest2' && t.prepared) return '';
+  if (t.cloudStatus && t.status === 'ordered') return '云盘密文';
   if (result && t.status === 'ordered') {
     if (t.inputFingerprint && !t.inputReceived) return seller ? '接收输入文件' : '发送输入文件';
     if (!t.resultFingerprint) return seller ? '准备结果' : '等待结果';
@@ -332,31 +339,44 @@ export function reviewReply(r) {
   return `<p>${label}　${esc(r.reply)}${recordBadge(r.replyOffchain, r.replyId)}</p>`;
 }
 
+export function automaticButtons(job) {
+  const {stage,id} = job;
+  if (stage === 'sent') return '';
+  if (stage === 'running') return action('auto-pause',id,'暂停传输','outline');
+  if (stage === 'ready') return action('transfer',id,'核验并付款','primary');
+  if (stage === 'missing') return action('transfer',id,'重新关联文件','primary');
+  return action('transfer',id,'传输选项','outline') +
+    (stage === 'paused' ? action('auto-resume',id,'恢复传输','primary') : '');
+}
+
 function tradeCard(s, t) {
   const peer = peerOf(t, s.did);
   const l = s.listings.find(l => l.id === t.listingId);
   const local = s.canTransfer && isTransferable(t) && fileFingerprint(l?.fingerprint);
   const seller = t.seller === s.did;
-  const transfer = local && transferLabel(t, seller);
+  const auto = local && s.automatic && automaticOrder(s,t) && (s.automatic.get(t.id) || {id:t.id});
+  const transfer = local && !auto && transferLabel(t, seller);
   const eligible = canReview(t);
   const writable = !identityIssue(s);
   const reviews = eligible ? s.reviews.filter(r => r.tradeId === t.id && [peer, s.did].includes(r.author)) : [];
   return `<article class="card trade">
     <div class="row"><span class="level">${s.did === t.buyer ? '买入' : '卖出'}</span><h3>${l ? dataTitle(l) : esc(t.listingId)}</h3><strong>${money(t.amount,s.chain)}</strong></div>
-    <div class="terms">${action('reputation', peer, nameOf(s, peer))}<i></i>${modes[t.mode ?? l?.mode] || ''} · ${deliveries[t.delivery ?? l?.delivery] || ''}<i></i>${statusOf(t)}</div>
+    <div class="terms">${action('reputation', peer, nameOf(s, peer))}${chatButton(s,peer)}<i></i>${modes[t.mode ?? l?.mode] || ''} · ${deliveries[t.delivery ?? l?.delivery] || ''}<i></i>${statusOf(t)}</div>
+    ${auto ? `<p data-auto-transfer="${esc(t.id)}" data-stage="${auto.stage || 'checking'}">${esc(auto.text || '正在检查本机文件…')}</p>` : ''}
     ${tradeNotices(t, s.chain)}
     ${isConfirmed(t) && !eligible ? '<small>买家签收后双方可评价。</small>' : ''}
     ${reviews.map(r => `<div class="note"><b>${r.author === s.did ? '我的评价' : '对方评价'}</b> ${stars(r.score)}${recordBadge(r.offchain, r.id)}
       <p>${esc(r.text)}</p>${r.reply != null ? reviewReply(r) : writable && r.author === peer ? action('reply', r.id, '回复评价') : ''}</div>`).join('')}
     <footer><small>${t.network === 'xctest2' ? '订单 ' + esc(t.id) : esc(t.txId || t.id)}</small>${action('trade', t.id, '交易详情', 'outline')}
     ${transfer ? action('transfer', t.id, transfer, 'primary') : ''}
+    ${auto ? '<span data-auto-buttons>' + automaticButtons(auto) + '</span>' : ''}
     ${t.network !== 'xctest2' && !local && s.canDeliver && seller && isConfirmed(t) && !t.delivered ? action('deliver', t.id, '执行交付', 'primary') : ''}
     ${writable && eligible && !reviews.some(r => r.author === s.did) ? action('review', t.id, '评价对方', 'soft') : ''}</footer>
   </article>`;
 }
 
 function trades(s) {
-  const count = s.canTransfer && pendingSales(s).length;
+  const count = s.canTransfer && !s.automatic && pendingSales(s).length;
   const batch = count > 1 ? action('batch-transfer', '', '批量发送 (' + count + ')', 'primary') : '';
   const cards = s.trades.filter(t => peerOf(t, s.did)).map(t => tradeCard(s, t)).join('');
   return `<div class="row"><h1>我的交易</h1>${batch}</div>${cards || '<div class="empty">暂无交易</div>'}`;

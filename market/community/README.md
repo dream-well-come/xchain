@@ -24,7 +24,7 @@ V1.1 在现有指标上增加可自选服务的生成式解读、公开来源比
 - `node community/verify-fingerprints.cjs` 验证打包、流式追加与跨端指纹。`node community/verify-full-assessment.cjs` 用合成大文件和模拟接口验证本地与直链的四种评估范围、模型切换、链接交付和本人资产重评。
 - `node community/verify-transfer.cjs` 启动独立的回环服务（默认 4191，可用 `TRANSFER_TEST_PORT` 指定），用两个隔离的 Chrome 浏览器上下文测试真实 WebRTC、密文断点、无效握手拒绝、原件重选、签收失败恢复和三个类型的下载。
 - `node community/verify-large.cjs` 生成带分段标记的 2 GiB 测试文件，用两个独立 Chrome 配置验证超出一字节时拒绝、发布、传输、签收和下载，对比原件与下载的 SHA-256。默认端口 4297，可设置 `LARGE_TEST_PORT`。需有充足临时磁盘空间，快速复测可用 `LARGE_MIB=64 node community/verify-large.cjs`。
-- `node community/verify-delivery.cjs --demo` 启动独立演示（默认 4293，可用 `RC2_TEST_PORT` 修改），验证链接不回传、手动签收、输入文件直传、结果准备及交付、取消和评价门槛。按 [RC2 环境说明](rc2/README.md) 配好 SDK 与节点后，在项目根目录执行 `node community/verify-delivery.cjs "$BIN"` 复测隔离链，另用 `verify-rc2.cjs` 和 `verify-batch.cjs` 验证原件交易和批量发送。
+- `node community/verify-delivery.cjs --demo` 启动独立演示（默认临时端口，可用 `RC2_TEST_PORT` 修改），验证链接不回传、手动签收、输入文件直传、结果准备及交付、取消和评价门槛。按 [RC2 环境说明](rc2/README.md) 配好 SDK 与节点后，在项目根目录执行 `node community/verify-delivery.cjs "$BIN"` 复测隔离链，另用 `verify-rc2.cjs` 和 `verify-batch.cjs` 验证原件交易和并发传输。
 - `node community/verify-llm.cjs` 模拟两种推理接口，验证卖家采纳、买家匹配、双广场筛选、取消、故障回退和转售限制。`node community/verify-qwen.cjs` 需要下面的本机 Qwen 服务，使用合成文件验证实际推理与请求范围。`verify-transfer.cjs` 还会将三种下载原件改名后重新导入，检查未授权转售。
 
 演示使用内存 SQLite、样例资产和模拟回执。切换右上角的演示身份可查看买卖双方操作。刷新页面保留记录，重启服务恢复初始样例。预制资产（`demo:` 前缀）模拟交付。自行选择的文件、地址、买家输入和结果文件通过浏览器加密直传。演示中的锁款和结算均不涉及真实资金。身份可自由切换，请只用无敏感信息的测试资料。
@@ -61,10 +61,14 @@ V1.1 在现有指标上增加可自选服务的生成式解读、公开来源比
 
 编辑、响应或下单时发现记录已变更，请重新打开卡片核对。即使价格相同，旧版确认表单也不能继续成交。演示版保留挂单编号与已付推广期限。RC2 用新的签名挂单编号替换旧版。撤销后挂单和样本下架，原资产及已有链上记录保留。详见 [RC2 说明](rc2/README.md)。
 
-### 原件直传试用步骤
+### 自动传输和点对点私聊
+
+两个版本的 xctest2 订单都支持[在线自动收发](PEERS.md)。卖家按钱包提示签单，买家在「我的交易」核验后决定是否付款。双方可从数据广场、需求广场、订单或最近联系人发起私聊。
+
+### 本地模拟演示的手动直传
 
 1. 用两个浏览器窗口打开同一个演示服务，推荐用不同的浏览器配置文件，分别选择 Alex Chen 和 retail.lab。前者作为卖家，后者作为买家。
-2. 卖家打开「数据评估」，选择文件、整包或流式快照，填公开名称、说明和价格，交付选「付款换钥匙」。可以直接点「去社区发布」。确认后在当前浏览器保存加密副本，请自己保留原件。
+2. 卖家打开「发布数据」，选择本机文件或文件夹，填写公开名称、说明和价格。确认后在当前浏览器保存加密副本，请自己保留原件。
 3. 发布弹窗默认关闭抽样。勾选「从原数据抽样展示」，填写百分比，先在本机核对即将公开的内容。取消勾选或切换资产会清除预览。确认后任何人都能通过广场或详情中的「查看样本」阅读，撤下挂单无法收回对方已保存的内容。
 4. 买家创建订单，在「我的交易」点「接收数据」和「开始接收」。卖家刷新「我的交易」，核对同一笔订单，点「发送数据」和「连接并发送」。系统按订单自动配对。两端保持页面打开，等待解密、验指纹和签收。买家点「保存到本机」，之后可在原接收浏览器用「下载数据」再下载。
 5. 未锁款时买家可取消，卖家可通过传输窗口拒绝订单。中断后双方在同一订单重新连接，密文未变化时从已保存的完整块续传。卖家副本缺失可重新关联相同原件、整包 ZIP 或原文件组及文件夹。重新加密会更换密文，需要从头传输。已验证文件的签收请求失败时，原买家设备可重新尝试签收。已拿到的明文无法收回。
@@ -271,6 +275,7 @@ await mountCommunity(document.querySelector('#community'), service, { ai: false 
 | `snapshot()` | 登录模块给出当前稳定 DID，数据模块给出可发布的公开元数据，宿主提供已核验的挂单、同一网络的公开记录及当前交易状态。字段见下表。 |
 | 可选 `saveAsset(metadata)` | 数据模块按 owner 和 fingerprint 原子保存白名单元数据，下一次快照须可见。接口存在时 `read().canSaveAsset` 为真。未接入时仍可评估新文件、交易已有资产。 |
 | 可选挂载参数 `transfer(context)` | 直传与下载入口，参考 [transferDialog(context, host)](src/transfer-dialog.js)。宿主提供 `iceServers(signal)`、`exchange({actor,tradeId,message},signal)` 和 `advance({actor,tradeId,action,...fields},signal)`。输入签收用 `inputReceived` 和 `inputFingerprint`，结果确认用 `prepareResult` 和 `resultFingerprint`，均由卖家操作。后续演示走 `lock/release/accept`，RC2 走 `custodyKey/seal/verify/lock/open/accept`，另有取消、退款、`refundTicket` 和 `reportIssue`。 |
+| 可选挂载参数 `automaticHost`、`chatPost` | 前者沿用传输宿主并增加 `pair({actor,ready},signal)`，后者提交 [私聊信令](demo/chat.js)。需要服务端快照提供 `automaticTransfer` 或 `chatInvites`，接入示例见 [client.js](demo/client.js)。 |
 | 可选挂载参数 `saveLocalFile(file, fingerprint, did)` | 用户确认发布新文件后，在元数据登记之前调用。宿主在本机按身份和指纹幂等保存原件并核对字节，失败抛错中止。File 不经过社区 HTTP 或协议接口。 |
 | `board.read()`、`board.post(post)` | 链下需求与报价。服务端可用 `createBoard(new DatabaseSync('community.db'))`，分别从 `src/board.js` 与 `node:sqlite` 导入。远程接入时在可信端重验需求、报价和身份。 |
 | 可选 `canEditListing: true`、`board.editDemand(post)` | 宿主支持替换旧挂单后才启用数据编辑。支持链下发布和撤销时，快照设置 `chain.offchainListings: true`，无链时用顶层 `offchainListings`。需求编辑使用独立的社区接口。修改、撤销、响应和下单须串行或原子核验并写入。 |
