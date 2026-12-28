@@ -73,7 +73,6 @@ async function fixture(route,origin,path) {
   }
   if (origin === local) {
     if (path === '/') return page(html);
-    if (path === '/workspace.css') return route.fulfill({path:join(root,'mindpack/public/workspace.css')});
     if (path === '/api/xchain/community/pack') {
       const form = new FormData();
       form.append('units/exp_test/unit.json',new Blob([JSON.stringify(unit)]),'unit.json');

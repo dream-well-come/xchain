@@ -20,6 +20,6 @@
 
 钱包 SDK wheel 的 SHA-256 为 `9a914cea11ce60469f3587c975258839d93d78cf2118d6abd96aba68d61113c7`。[校验脚本](scripts/check-wallet-sdk.py) 核对源码、wheel 与安装后的模块。简化版隔离市场和钱包后端使用这套 SDK，公开 RC2 SDK 保留独立解释器与回归用例。详见 [源码说明](00-SOURCE.md) 和 [验证记录](LITE-TESTS.md)。
 
-MindPack 从 `165b838` 更新至 [`708c464`](https://github.com/chocolateJL/mindpack/commit/708c46477568b0c2f688d81551fbccb0d32edc47)，保留本版的导航、主题和选中导出适配。已核对上游至 `1c238a6`，仅合入脱敏、内容指纹、经验库和本地网页校验的核心更新。
+MindPack 从 `165b838` 更新至 [`708c464`](https://github.com/chocolateJL/mindpack/commit/708c46477568b0c2f688d81551fbccb0d32edc47)，沿用 MindPack 原版界面与交互，适配窄屏显示、返回市场和选中经验交接。已核对上游至 `1c238a6`，仅合入脱敏、内容指纹、经验库和本地网页校验的核心更新。
 
 本地 xChain 演练脚本的 RPC 预热修正见[补丁](xchain-rpc-warmup.patch)。xChain 的公开范围与第三方归属以 [xchain/NOTICE.md](xchain/NOTICE.md) 为准。本次合版按项目方确认的授权发布，保留上游声明。本次发布不另行授予下游商业使用或再发布许可。

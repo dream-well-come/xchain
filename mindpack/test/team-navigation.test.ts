@@ -9,8 +9,11 @@ for (const market of [4173, 4178, 4179, 4197] as const) {
     const list = html.match(/<select id="marketHost">(.+?)<\/select>/)![1];
     const script = html.match(/<script>([\s\S]+?)<\/script>/)![1];
     assert.doesNotThrow(() => new Function(script));
-    assert.match(html, /<title>MindPack<\/title>/);
-    assert.doesNotMatch(html, /数据提炼|数据评估|我的钱包|data-ws-page|src="\/workspace.js"/);
+    assert.match(html, /<title>MindPack · 个人 AI 经验资产库<\/title>/);
+    assert.ok(html.includes('<nav aria-label="MindPack">') && html.includes('经验库'));
+    assert.ok(html.includes('常用主题') && html.includes('data-a="tag"'));
+    assert.ok(html.includes('data-a="collapse"') && html.includes('data-a="openMarket"'));
+    assert.doesNotMatch(html, /数据提炼|数据评估|我的钱包|提炼记录|data-ws-page|refine-nav|\/workspace\.(css|js)/);
     assert.ok(html.includes('data-market-port="' + market + '"'));
     assert.ok(html.includes('href="http://127.0.0.1:' + market + '/" rel="noreferrer"'));
     assert.ok(list.includes('<option selected>http://127.0.0.1:' + market + '</option>'));

@@ -322,15 +322,6 @@ export function startWebServer(port = 4789): http.Server {
         return;
       }
 
-      if (method === 'GET' && (url.pathname === '/workspace.css' || url.pathname === '/workspace.js')) {
-        const name = url.pathname.slice(1);
-        const content = await fs.promises.readFile(path.resolve(thisDir, '..', '..', 'public', name));
-        const type = name.endsWith('.js') ? 'text/javascript' : 'text/css';
-        res.writeHead(200, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-        res.end(content);
-        return;
-      }
-
       if (method === 'GET' && url.pathname === '/favicon.ico') {
         const icoPath = path.resolve(thisDir, '..', '..', 'public', 'favicon.ico');
         if (fs.existsSync(icoPath)) {

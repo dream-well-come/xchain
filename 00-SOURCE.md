@@ -16,7 +16,7 @@ node start.mjs --isolated
 
 已有可用 RC2 节点时可跳过节点编译并将 `XCHAIN_BIN` 指向 bitcoind。若使用相同平台的离线 Python 依赖，可在构建节点后用 `WEB3AI_PYTHON=python3.12 bash scripts/install-runtime.sh` 初始化或修复环境。该命令不构建网页和插件。
 
-- MindPack 由 npm 构建，社区加载 ES 模块，导航文件来源是 `ui/`。
+- MindPack 由 npm 构建，使用 `mindpack/src/web/ui.ts` 内的独立界面。社区加载 ES 模块，社区导航文件来自 `ui/`。
 - `bash scripts/build-wallet.sh` 校验钱包快照，编译隔离版、历史跟随版，并用系统 `patch` 在临时目录应用 `wallet/merged/team.patch` 构建统一版。插件包、固定扩展 ID 及其摘要由同一次构建产生。安装见[钱包说明](wallet/README.md)。
 - `.runtime/wallet-python` 用于插件后台和简化版市场，含团队 SDK、HTTP 服务依赖与 cryptography。`.runtime/python` 保留公开 RC2 SDK 独立验证环境。若自定义 `XCHAIN_PYTHON`，需包含前者全部依赖。
 - `.runtime/config.json` 可设置 mode、node、python、libcrypto。可选模式为 isolated 和 demo。命令行与环境变量优先。源码排除已安装环境、节点二进制、构建目录和运行记录。
