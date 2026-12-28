@@ -1,4 +1,4 @@
-# Web3AI 合版简化版 V0.9 源码来源
+# Web3AI 服务器版 V0.8 源码来源
 
 | 组件 | 拉取来源 | 固定提交 |
 | --- | --- | --- |
@@ -15,6 +15,8 @@
 - [钱包与团队 SDK 快照](https://github.com/cokechen1108-source/xchain-wallet/tree/bceb2660d9304720208a170a6c16805ee3bf13cd/sdk) · [团队 SDK 说明](wallet/upstream/sdk/README.md) · [111 个文件的 SHA-256](wallet/upstream.sha256)
 - [原钱包源码提交](https://github.com/cokechen1108-source/xchain-wallet/tree/b6cb7eca099f75104327e9bdad5901a28a8d9ce6) · [上游说明](wallet/upstream/README.md)
 - [钱包 v1.2.0](https://github.com/cokechen1108-source/xchain-wallet-releases/releases/tag/v1.2.0) · [未修改的发行附件](wallet/vendor/xChain-Chrome-Team.zip) · [中文说明](wallet/vendor/INSTALL-zh-CN.md)
+
+服务器版按[站点钱包说明](wallet/SEED.md)在构建时指定 HTTPS 来源。下文介绍完整源码包的本机构建及历史组件。
 
 本分支的 [钱包 2.1.0 源码](https://github.com/cokechen1108-source/xchain-wallet/tree/bceb2660d9304720208a170a6c16805ee3bf13cd) 保存于 wallet/upstream。[构建脚本](scripts/build-wallet.mjs) 先校验上游文件并生成两个 2.1.0 包，再在临时构建目录应用 [Web3AI 统一版修改](wallet/merged/)，生成项目版 2.2.4，保留第三方声明。社区和团队钱包通过[市场接口](market/community/rc2/wallet-bridge.mjs)和[本机钱包进程](scripts/team/lite_bridge.py)对接。详见[首次登记与发布验收记录](DID-REGISTRATION.md)。旧 1.2.0 附件和适配代码仅用于历史对照。
 
