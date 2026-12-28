@@ -1,6 +1,6 @@
 import { measure } from './file-progress.js';
 import { inputContext, resultId } from './delivery.js';
-import { fileFingerprint, isTransferable, peerOf } from './trade.js';
+import { disclosed, fileFingerprint, isTransferable, peerOf } from './trade.js';
 import { SHA256 } from './sha256.js';
 import { localSource, byteSize, plainSize, legacy, random, hex, binary, seal, unseal, digest, readLocal, addLocal, cacheFile, removeLocal, saveLocalFile, sellerId, buyerId, readSecret, checkedFile, partials, markPrepared } from './vault.js';
 import { orderContext, commitments, sellerPacket } from './rc2-package.js';
@@ -38,6 +38,17 @@ function fileOrder(state, t) {
 
 export function orderOf(state, id) {
   return fileOrder(state, state.trades.find(t => t.id === id));
+}
+
+// 自动通道只处理待交付的测试链订单。演示通道收包会触发模拟锁款，不能后台运行。
+export function automaticOrder(state, t) {
+  if (state.chain?.guest || (state.chain?.identityStatus && state.chain.identityStatus !== 'active') ||
+      t?.network !== 'xctest2' || t.status !== 'ordered' || t.fundingPending || t.prepared ||
+      t.cloudStatus || disclosed(t)) return;
+  try {
+    const order = fileOrder(state, t);
+    if (!order.waiting && order.listing.active !== false) return order;
+  } catch { /* 无权访问或条款不完整，等待刷新 */ }
 }
 
 export function pendingSales(state) {
@@ -162,7 +173,8 @@ function pipe(channel, signal) {
       pending = Promise.withResolvers();
       // 大文件打包、重读断点和验签可能耗时，网络帧和逐块确认仍使用原先的空闲超时。
       const processing = ['header','offset','verified','prepared','accepted'].includes(type);
-      const timeout = setTimeout(closed, processing ? 900000 : 120000);
+      // 专属包要等对方在钱包中签单，等待窗口需覆盖 210 秒的签单请求。
+      const timeout = setTimeout(closed, processing ? 900000 : type === 'package' ? 240000 : 120000);
       try { data = await pending.promise; } finally { clearTimeout(timeout); }
     }
     if (!type) {

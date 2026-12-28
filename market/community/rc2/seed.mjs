@@ -83,7 +83,7 @@ function seedIce(env) {
 }
 
 const actions = new Set(['/api/plugin/connect','/api/plugin/authorize','/api/plugin/logout','/api/sample',
-  '/api/community','/api/signals','/api/presence','/api/transfer']);
+  '/api/community','/api/signals','/api/presence','/api/transfer','/api/chat']);
 const reads = new Set(['/api/seed-config','/api/community','/api/ice','/api/chain-status']);
 export function seedGuard(site, now = Date.now) {
   const clients = new Map();

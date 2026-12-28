@@ -65,6 +65,10 @@ case "$phase" in
   market)
     run listing-refresh node scripts/qa/verify-listing-refresh.cjs "$XCHAIN_BIN"
     run rc2-trade node market/community/verify-rc2.cjs "$XCHAIN_BIN"
+    run rc2-automatic node market/community/verify-automatic.cjs "$XCHAIN_BIN"
+    run chat node market/community/verify-chat.cjs
+    run chat-multi node market/community/verify-chat-multi.cjs
+    run chat-history node market/community/verify-chat-history.cjs
     run rc2-verify "$XCHAIN_PYTHON" -B market/community/rc2/verify.py "$XCHAIN_BIN"
     run rc2-batch node market/community/verify-batch.cjs "$XCHAIN_BIN"
     run rc2-delivery env LARGE_DELIVERY=1 node market/community/verify-delivery.cjs "$XCHAIN_BIN"

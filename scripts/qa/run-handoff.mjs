@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { strict as assert } from 'node:assert';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const out = join(root, process.argv.includes('--r9') ? 'logs/r9/handoff' : 'logs/qa/handoff');
+const out = join(process.env.QA_LOG_DIR || join(root, process.argv.includes('--r9') ? 'logs/r9' : 'logs/qa'), 'handoff');
 mkdirSync(out, { recursive: true });
 const temp = mkdtempSync(join(out, 'instance-'));
 const summary = join(out, 'summary.tsv');

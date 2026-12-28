@@ -35,6 +35,10 @@ case "$phase" in
   browser)
     run mode-ui env QA_LOG_DIR="$out" node scripts/qa/verify-mode-ui.cjs
     run purchase node market/community/verify-rc2.cjs "$XCHAIN_BIN"
+    run automatic node market/community/verify-automatic.cjs "$XCHAIN_BIN"
+    run chat node market/community/verify-chat.cjs
+    run chat-multi node market/community/verify-chat-multi.cjs
+    run chat-history node market/community/verify-chat-history.cjs
     run batch node market/community/verify-batch.cjs "$XCHAIN_BIN"
     run delivery env LARGE_DELIVERY=1 node market/community/verify-delivery.cjs "$XCHAIN_BIN"
     run transfer node market/community/verify-transfer.cjs

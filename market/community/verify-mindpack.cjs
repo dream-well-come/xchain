@@ -1,5 +1,5 @@
 // 用分支自带的示例，不访问日常经验库。先编译仓库内的 MindPack。
-const { run, click, dialog, input, next, checkTerms } = require('./verify-rc2.cjs');
+const { run, click, dialog, input, openCheckout, checkTerms } = require('./verify-rc2.cjs');
 const { join, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { tmpdir } = require('node:os');
@@ -110,20 +110,23 @@ async function checkMarket({ page, service }) {
   await card.locator('[data-action=sample]').click();
   assert.equal(await dialog(b).locator('pre.sample-content').textContent(),preview);
   await b.keyboard.press('Escape');
+  await s.goto('about:blank');
   await click(card,'发起交易');
   await click(dialog(b),'创建订单');
-  await click(b,'接收数据');
-  await click(dialog(b),cloud ? '云盘密文' : '开始接收');
+  async function cloudChoice(p) {
+    await p.locator('.trade [data-action=transfer]').click();
+    await click(dialog(p),'云盘密文');
+  }
   if (cloud) {
+    await cloudChoice(b);
     await dialog(b).getByText(/已登记本机接收公钥/).waitFor();
     await b.goto('about:blank');
   }
-  await s.reload();
+  await s.goto(marketOrigin + '/');
   await click(s,'我的交易');
-  if (cloud) await s.locator('.trade').getByText(/买家已登记接收公钥/).waitFor();
-  await click(s,'发送数据');
   if (cloud) {
-    await click(dialog(s),'云盘密文');
+    await s.locator('.trade').getByText(/买家已登记接收公钥/).waitFor();
+    await cloudChoice(s);
     const download = s.waitForEvent('download');
     await dialog(s).getByText('下载本单密文').click();
     const upload = await download;
@@ -147,8 +150,7 @@ async function checkMarket({ page, service }) {
         await b.goto('about:blank');
         await s.goto(marketOrigin + '/');
         await click(s,'我的交易');
-        await click(s,'发送数据');
-        await click(dialog(s),'云盘密文');
+        await cloudChoice(s);
       }
       const url = 'https://example.org/private/' + revision;
       await dialog(s).locator('[type=url]').fill(url);
@@ -159,8 +161,7 @@ async function checkMarket({ page, service }) {
       await b.locator('nav [data-id=trades] .notice-count').filter({hasText:/^1$/}).waitFor();
       await click(b,'我的交易');
       await b.locator('.trade').getByText(/云盘密文地址已发送/).waitFor();
-      await click(b,'接收数据');
-      await click(dialog(b),'云盘密文');
+      await cloudChoice(b);
       const link = dialog(b).locator('a[target=_blank]');
       await link.waitFor();
       assert.match(await dialog(b).innerText(), /\.dsenc[\s\S]*\.mpenc/);
@@ -194,9 +195,8 @@ async function checkMarket({ page, service }) {
     await setCipher(received);
     await click(dialog(b),'核验密文');
   } else {
-    await click(dialog(s),'连接并发送');
-    await next(b,'确认锁款');
-    await dialog(s).getByText(/可下线/).waitFor();
+    await openCheckout(b);
+    await s.locator('.trade').getByText(/已发送/).first().waitFor();
     await s.close();
   }
   await click(dialog(b),'确认锁款');
