@@ -109,11 +109,13 @@ test('只有站点显式允许逐次询问才能请求接收，链接无法授�
     rules.configureTools({origin:market,toolOrigins:[local],allowUserTools});
     assert.equal(rules.handoffOrigin(market,site),'');
     assert.equal(rules.canAskForTool(market,site),allowUserTools === true);
+    assert.equal(rules.canAskForTool(market,'https://xn--fsqu00a.example.org'),allowUserTools === true);
     assert.equal(rules.canAskForTool(site,market),false);
     for (const bad of [undefined, market, local, 'https://user@tools.example.org',
       'https://tools.example.org:443','https://*.example.org',site+'/','https://tools.localhost',
       'https://127.0.0.1','http://tools.example.org','https://wallet.xchain-team.workers.dev',
-      'https://faucet.xchain-team.workers.dev','https://xn--a.example.org','https://tools.example.org\n']) {
+      'https://faucet.xchain-team.workers.dev','https://xn--a.example.org','https://tools.xn--xx.org',
+      'https://tools.example.org\n']) {
       assert.equal(rules.canAskForTool(market,bad),false);
     }
   }
@@ -147,7 +149,7 @@ test('工具客户端只转交公开字段和选择的文件，拒绝错误来�
       removeEventListener:()=>{handler=null;},
     },
   });
-  for (const bad of ['http://market.example.org',market+'/path',site,'*']) {
+  for (const bad of ['http://market.example.org',market+'/path',site,'*','https://xn--a.example.org']) {
     await assert.rejects(handoffDataset(bad,{asset,members}));
   }
   navigator.userActivation.isActive = false;

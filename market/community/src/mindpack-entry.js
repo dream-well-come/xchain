@@ -5,7 +5,9 @@ export function isSite(url) {
   return typeof url === 'string' && url.length <= 261 && !url.endsWith('.localhost') &&
     !['https://wallet.xchain-team.workers.dev', 'https://faucet.xchain-team.workers.dev'].includes(url) &&
     /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(url) &&
-    URL.canParse(url) && new URL(url).origin === url;
+    // Node 24 的纯 ASCII 快速路径会接受部分无效的 xn-- 标签。
+    // IDNA 将 U+3002 当作域名分隔符，仅在校验时使用，授权仍严格比较原始来源。
+    URL.canParse(url.includes('xn--') ? url.replaceAll('.', '\u3002') : url) && new URL(url).origin === url;
 }
 
 // Only the same-origin site configuration can enable one-time prompts.

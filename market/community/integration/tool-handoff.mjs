@@ -3,6 +3,8 @@ export async function handoffDataset(marketOrigin, { asset, members, file, sampl
   if (typeof marketOrigin !== 'string' || marketOrigin.length > 261 || marketOrigin.endsWith('.localhost') ||
       ['https://wallet.xchain-team.workers.dev', 'https://faucet.xchain-team.workers.dev'].includes(marketOrigin) ||
       !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(marketOrigin) ||
+      // Use the IDNA path for ACE labels even on runtimes with an ASCII fast path.
+      (marketOrigin.includes('xn--') && !URL.canParse(marketOrigin.replaceAll('.', '\u3002'))) ||
       new URL(marketOrigin).origin !== marketOrigin || marketOrigin === location.origin ||
       location.protocol !== 'https:' || window.top !== window.self || !navigator.userActivation?.isActive)
     throw Error('请从受信任的 HTTPS 工具页面点击交接，并核对社区来源');
