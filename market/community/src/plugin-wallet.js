@@ -33,9 +33,8 @@ async function wallet(action, params) {
   if (response.ok !== true) {
     const loginOnly = (action === 'connect' && !params.registration) ||
       (action === 'signMessage' && params.purpose === 'session');
-    if (loginOnly && response.error?.code === 'UNAVAILABLE')
-      throw Error('钱包服务暂时无法核实登录，请稍后重新连接。');
-    const error = Error(response.error?.message || '插件未授权此次请求');
+    const error = Error(loginOnly && response.error?.code === 'UNAVAILABLE'
+      ? '钱包服务暂时无法核实登录，请稍后重新连接。' : response.error?.message || '插件未授权此次请求');
     error.code = response.error?.code;
     throw error;
   }
@@ -254,9 +253,66 @@ export async function refreshBalance(force = false) {
   return reading.promise;
 }
 
+// The market can be online while the separate wallet index is still warming.
+// Poll only public metadata. Readiness never triggers a wallet operation.
+function watchStartup(modal, control) {
+  const panel = modal.querySelector('[data-wallet-sync]');
+  const label = panel.querySelector('span'), bar = panel.querySelector('progress');
+  let timer, until;
+  async function check() {
+    if (!modal.open) return;
+    if (Date.now() >= until) {
+      label.textContent = '钱包服务仍未就绪，已暂停检查。请稍后重新打开钱包。';
+      bar.hidden = true;
+      panel.hidden = false;
+      return;
+    }
+    if (document.hidden) {
+      timer = setTimeout(check,3000);
+      return;
+    }
+    let sync;
+    try {
+      const response = await fetch('/api/wallet-sync',{cache:'no-store',credentials:'omit',redirect:'error',
+        signal:AbortSignal.timeout(6000)});
+      if (response.ok) sync = await response.json();
+    } catch { /* Keep the controls paused until a fresh check succeeds. */ }
+    if (!modal.open) return;
+    bar.hidden = true;
+    if (sync?.phase === 'ready') {
+      control.disabled = false;
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    if (sync?.phase === 'indexing' && Number.isSafeInteger(sync.height) && sync.height >= 0 &&
+        Number.isSafeInteger(sync.target) && sync.target > sync.height) {
+      label.textContent = '钱包正在同步区块，已核验 ' + sync.height + ' / ' + sync.target + '。完成后即可操作。';
+      bar.max = sync.target;
+      bar.value = sync.height;
+      bar.hidden = false;
+    } else if (sync?.phase === 'starting') {
+      label.textContent = '市场已连接，钱包正在启动。请稍候。';
+    } else if (sync?.phase === 'checking') {
+      label.textContent = '钱包区块已同步，正在核对交易和协议状态。';
+    } else {
+      label.textContent = '钱包服务暂时无法连接，稍后自动检查。你可以继续浏览市场。';
+    }
+    timer = setTimeout(check,sync?.phase === 'unavailable' || !sync ? 5000 : 3000);
+  }
+  modal.addEventListener('close',() => clearTimeout(timer),{once:true});
+  return () => {
+    clearTimeout(timer);
+    control.disabled = true;
+    until = Date.now() + 900000;
+    void check();
+  };
+}
+
 export function showWallet(preserveDraft) {
   if (!current || document.querySelector('[data-plugin-panel]')) return;
   const guest = current.chain.guest;
+  const syncSupported = teamPluginOrigin && current.chain.walletSync === true;
   const modal = document.createElement('dialog');
   modal.dataset.pluginPanel = '';
   modal.setAttribute('aria-labelledby','plugin-title');
@@ -284,6 +340,7 @@ export function showWallet(preserveDraft) {
       (teamPluginOrigin && current.chain.walletAccount ?
         '断开登录后，网站读取余额的授权最多保留至签名后 1 小时。可随时在插件中撤销网站授权。' :
         '断开社区登录后，插件中的网站权限仍可单独管理。')+'</p>')+
+    (syncSupported ? '<div data-wallet-sync aria-live="polite" hidden><span></span><progress aria-label="钱包区块同步进度" hidden></progress></div>' : '')+
     '<p role="status" aria-live="polite"></p><footer class="row">'+
     (guest ? '<a class="soft" href="/wallet-extension.zip" download>下载插件</a><button type="button" class="primary" data-connect-now>连接并授权 DID</button>' :
       '<button type="button" class="outline" data-disconnect>断开连接</button>')+'</footer></form>';
@@ -358,7 +415,7 @@ export function showWallet(preserveDraft) {
         return schedule();
       }
       stopWaiting();
-      await perform({...step,did:state.did,registrationTxId:state.registrationTxId});
+      return perform({...step,did:state.did,registrationTxId:state.registrationTxId});
     } catch (e) {
       if (step !== waiting) return;
       if (!manual && ['NETWORK','UNAVAILABLE','BUSY'].includes(e.code)) return schedule();
@@ -366,17 +423,20 @@ export function showWallet(preserveDraft) {
       status.textContent = e.message;
       button.textContent = '重新核对身份';
     } finally {
-      checking = button.disabled = false;
+      checking = false;
+      if (!busy) button.disabled = false;
     }
   }
   modal.addEventListener('close', () => {
     stopWaiting();
     modal.remove();
   }, {once:true});
-  button.onclick = () => waiting ? checkProgress(true) : perform();
+  let checkStartup;
+  button.onclick = () => { if (!button.disabled) return waiting ? checkProgress(true) : perform(); };
   async function perform(resume) {
     if (busy) return;
     busy = button.disabled = true;
+    let recheck = false;
     try {
       if (guest) {
         const outcome = await login(status,resume);
@@ -396,13 +456,20 @@ export function showWallet(preserveDraft) {
     } catch (e) {
       status.textContent = e.message;
       if (guest) button.textContent = '重新连接';
+      recheck = guest && e.code === 'UNAVAILABLE';
     } finally {
       busy = button.disabled = false;
+      if (recheck) checkStartup?.();
       if (guest && preserveDraft && !current.chain.guest && current.chain.walletAccount) void refreshBalance(true);
     }
   }
   document.querySelector('#community').append(modal);
   modal.showModal();
+  const control = guest ? button : modal.querySelector('[data-refresh-balance]');
+  if (syncSupported && control) {
+    checkStartup = watchStartup(modal,control);
+    checkStartup();
+  }
 }
 export function useWallet(state) {
   const chain = state.chain;

@@ -61,7 +61,7 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
   // market's transport or index from subsequent process.env mutations.
   const config = {...env};
   const pending = new Set(), queue = [];
-  let child, ready = false, closed = false, active, retryAt = 0;
+  let child, ready = false, closed = false, active, retryAt = 0, progress;
 
   function finish(job, response) {
     if (!pending.delete(job)) return;
@@ -99,6 +99,7 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
     const worker = child;
     child = active = undefined;
     ready = false;
+    progress = undefined;
     retryAt = performance.now() + 15000;
     for (const job of pending) finish(job,unavailable);
     if (!worker) return;
@@ -117,7 +118,7 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
   function start() {
     if (closed || child || performance.now() < retryAt) return;
     try {
-      child = launch(config.XCHAIN_PYTHON || 'python3',['-IBu',script],
+      child = launch(config.XCHAIN_PYTHON || 'python3',['-IBu',script,'--progress'],
         {env:config,stdio:['pipe','pipe','ignore']});
     } catch { retire(); return; }
     const worker = child;
@@ -129,10 +130,36 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
     worker.stdout.once('close',fail);
     worker.stdout.once('end',fail);
     worker.warmup = setTimeout(fail,900000).unref();
+    // Only before ready can multiple index checkpoints arrive together.
+    // No command is queued or dispatched during this handshake.
+    let startup = Buffer.alloc(0);
+    function handshake(chunk) {
+      startup = Buffer.concat([startup,chunk]);
+      let end;
+      while ((end = startup.indexOf(10)) >= 0) {
+        if (end > 128) return fail();
+        const row = JSON.parse(utf8(startup.subarray(0,end)));
+        startup = startup.subarray(end+1);
+        if (row?.ready === true && Object.keys(row).length === 1) {
+          if (startup.length) return fail();
+          clearTimeout(worker.warmup);
+          ready = true;
+          progress = undefined;
+          return;
+        }
+        if (!object(row) || Object.keys(row).length !== 2 || !Number.isSafeInteger(row.height) ||
+            !Number.isSafeInteger(row.target) || row.target < 2073 || row.height < 0 || row.height > row.target)
+          return fail();
+        const {height,target} = row;
+        progress = {phase:height === target ? 'checking' : 'indexing',height,target};
+      }
+      if (startup.length > 128) fail();
+    }
     let chunks = [], size = 0;
     worker.stdout.on('data',chunk => {
       if (child !== worker) return;
       try {
+        if (!ready) return handshake(chunk);
         size += chunk.length;
         if (size > maxResponse) return fail();
         chunks.push(chunk);
@@ -143,12 +170,6 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
         const row = JSON.parse(utf8(Buffer.concat(chunks,size)));
         chunks = [];
         size = 0;
-        if (!ready) {
-          if (row?.ready !== true || Object.keys(row).length !== 1) return fail();
-          clearTimeout(worker.warmup);
-          ready = true;
-          return;
-        }
         if (!active || !object(row?.body) || !Number.isInteger(row.status) ||
             !(row.status === 200 || (row.status >= 400 && row.status <= 599)) ||
             Object.keys(row).some(key => !['status','body','retryAfter'].includes(key)) ||
@@ -168,7 +189,11 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
     if (status) return send(res,denied(status));
     if (!ready) {
       // Only a fresh read may start a replacement worker, never a queued write.
-      if (method === 'GET') start();
+      if (method === 'GET') {
+        start();
+        if (child) return send(res,{status:503,retryAfter:'3',
+          body:{detail:'钱包服务正在同步团队链，请稍后重新查询。',code:'UNAVAILABLE'}});
+      }
       return send(res,unavailable);
     }
     if (pending.size >= maxPending) return send(res,{...denied(429),retryAfter:'1'});
@@ -220,5 +245,11 @@ export function startWalletBridge({env = process.env, launch = spawn} = {}) {
     });
   }
   start();
-  return {handle,close() { closed = true; retire(); }};
+  function status() {
+    start();
+    if (!child) return {phase:'unavailable'};
+    if (ready) return {phase:'ready'};
+    return progress ?? {phase:'starting'};
+  }
+  return {handle,status,close() { closed = true; retire(); }};
 }

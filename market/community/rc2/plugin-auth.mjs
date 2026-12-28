@@ -109,6 +109,7 @@ export function pluginAuth(call, port, mode = 'isolated') {
         reply(res,200,result);
         return true;
       }
+      if (mode === 'team' && req.method === 'GET' && path === '/api/wallet-sync') return false;
       if (requireDid(h) === visitor && !(req.method === 'GET' && ['/api/community','/api/chain-status'].includes(path))
           && !(req.method === 'POST' && path === '/api/sample')) deny('请先连接钱包并授权 DID',401);
       return false;

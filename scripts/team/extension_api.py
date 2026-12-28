@@ -54,7 +54,7 @@ def append(index, reader, status, start, end):
         require(parent == reader.call('getblockhash', end))
 
 
-def warm_once(wallet):
+def warm_once(wallet, progress=None):
     """Discard only a stale suffix. Upstream reconciliation handles the tail."""
     index, reader = wallet.index, wallet.reader
     with wallet.lock:
@@ -69,10 +69,15 @@ def warm_once(wallet):
                 index._drop('pending')
                 index._drop('confirmed', common)
                 index.q('DELETE FROM blocks WHERE h>?', (common,))
+        if progress:
+            progress(common, top)
         for start in range(common + 1, top + 1, BATCH):
             end = min(top, start + BATCH - 1)
             append(index, reader, status, start, end)
-            print('Validated extension index', end, '/', top, flush=True)
+            if progress:
+                progress(end, top)
+            else:
+                print('Validated extension index', end, '/', top, flush=True)
         require(index.block(102) == CHECKPOINT and index.block(2073) == TEAM)
         require(index.block(top) == status['tip'])
         with index.db:
@@ -84,10 +89,10 @@ def warm_once(wallet):
         return top
 
 
-def warm(wallet):
+def warm(wallet, progress=None):
     for attempt in range(6):
         try:
-            return warm_once(wallet)
+            return warm_once(wallet, progress)
         except Exception as error:
             print('Index warming paused', type(error).__name__, flush=True)
             if attempt == 5:

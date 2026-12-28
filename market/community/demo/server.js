@@ -19,6 +19,7 @@ const modelFile = /^\/models\/(?:dist\/[\w.-]+\.(?:js|mjs|wasm)|[\w-][\w.-]*\/(?
 export function serveDemo(demo = createDemo()) {
   const { team, plugin } = demo;
   const guard = team || plugin;
+  const bridge = port === 4178 && plugin?.mode === 'team' && demo.extension;
   // A user may move the generated ZIP when installing it. Keep a verified
   // copy for this server generation, never serve a mismatched build.
   const build = plugin && walletBuilds[plugin.mode];
@@ -43,8 +44,8 @@ export function serveDemo(demo = createDemo()) {
     // Extension requests carry no community cookie or DID. Keep this route
     // separate from both the web origin guard and the legacy wallet.
     if (req.url.startsWith('/api/extension/')) {
-      if (port !== 4178 || plugin?.mode !== 'team' || !demo.extension) return res.writeHead(404).end();
-      return demo.extension.handle(req,res);
+      if (!bridge) return res.writeHead(404).end();
+      return bridge.handle(req,res);
     }
     if (guard) {
       res.setHeader('Referrer-Policy','no-referrer');
@@ -57,6 +58,10 @@ export function serveDemo(demo = createDemo()) {
         return;
       }
       if (plugin && file.startsWith('/api/') && await plugin.guard(req,res,file)) return;
+      if (bridge && file === '/api/wallet-sync') {
+        if (req.method !== 'GET') return res.writeHead(405,{Allow:'GET'}).end();
+        return reply(res,200,bridge.status());
+      }
       if (!plugin && !team && file === '/wallet.html') return res.writeHead(302,{Location:'/'}).end();
       if (plugin && ['/wallet.html','/login.html'].includes(file)) return res.writeHead(302,{Location:'/#wallet'}).end();
       if (team && file.startsWith('/api/')) {
@@ -105,6 +110,7 @@ export function serveDemo(demo = createDemo()) {
         if (req.method === 'GET' && file === '/api/ice') return res.end(JSON.stringify(iceServers));
         if (req.method === 'GET' && file === '/api/community') {
           const state = await service.read();
+          if (bridge) state.chain.walletSync = true;
           state.vectorModels = vectorModels;
           state.testModels = testModels;
           for (const l of state.listings) l.online = presence.get(l.id) > Date.now();

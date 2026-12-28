@@ -55,9 +55,9 @@ def check_team(wallet):
     return status
 
 
-def prepare(wallet):
+def prepare(wallet, progress=None):
     check_team(wallet)
-    warm(wallet)
+    warm(wallet, progress)
     # Build the protocol history before the extension starts its 12s timer.
     # Protocol.sync checks the block hashes against the independent wallet
     # index and rewinds an orphaned prefix on the next pass.

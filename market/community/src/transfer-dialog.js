@@ -231,7 +231,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
           '确认后由当前本机账户签名并提交备款和锁款。备款待确认时，需回到原单继续。';
       steps.append(Object.assign(document.createElement('p'), {textContent:next}));
     }
-    steps.insertAdjacentHTML('beforeend', permissionsView(trade) + tradeNotices(trade, state.chain?.height));
+    steps.insertAdjacentHTML('beforeend', permissionsView(trade) + tradeNotices(trade, state.chain));
     footer.innerHTML = cancelOrder + `<button type="button" class="primary" data-pay>${refund ? '确认申请退款' : expired ? '确认重新锁款' : state.chain?.plugin && !trade.fundingPending ? '用插件备款' : '确认锁款'}</button>`;
     cancelButton();
     const pay = find('[data-pay]');

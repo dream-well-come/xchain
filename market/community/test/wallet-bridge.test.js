@@ -6,6 +6,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { test } from 'node:test';
 import { setImmediate as frame } from 'node:timers/promises';
 import { startWalletBridge } from '../rc2/wallet-bridge.mjs';
+import { pluginAuth } from '../rc2/plugin-auth.mjs';
 
 const env = {WEB3AI_PLUGIN:'team',PORT:'4178',XCHAIN_PYTHON:'/runtime/wallet-python/bin/python',
   WEB3AI_LITE_HOME:'/private/team-test',WEB3AI_TEAM_ADAPTER:'/private/adapter'};
@@ -63,15 +64,56 @@ test('仅在独立团队模式启动，钱包预热不阻塞市场，不提前�
   assert.equal(python,env.XCHAIN_PYTHON);
   assert.equal(args[0],'-IBu');
   assert.match(args[1],/\/scripts\/team\/lite_bridge\.py$/);
+  assert.equal(args[2],'--progress');
   assert.deepEqual(settings.env,env);
-  assert.equal(run().status,503);
+  assert.deepEqual(bridge.status(),{phase:'starting'});
+  const response = run();
+  assert.equal(response.status,503);
+  assert.equal(response.headers['retry-after'],'3');
+  assert.match(response.body.detail,/正在同步/);
   assert.equal(run('/v1/broadcast',{method:'POST'}).status,503);
   row({ready:true});
+  assert.deepEqual(bridge.status(),{phase:'ready'});
   assert.equal(sent.length,0);
   bridge.close();
   bridge.close();
   assert.equal(run().status,503);
   assert.deepEqual(child.signals,['SIGTERM']);
+});
+
+test('预热分批进度可拆行、合并和回退，追上链高仍要等待最终核验', t => {
+  const {bridge,child,run,sent} = fixture(t,false);
+  child.stdout.write('{"height":0,"target":4047}\n{"height":12');
+  assert.deepEqual(bridge.status(),{phase:'indexing',height:0,target:4047});
+  child.stdout.write('8,"target":4047}\n{"height":4047,"target":4047}\n');
+  assert.deepEqual(bridge.status(),{phase:'checking',height:4047,target:4047});
+  assert.equal(run('/v1/broadcast',{method:'POST'}).status,503);
+  child.stdout.write('{"height":4045,"target":4048}\n');
+  assert.deepEqual(bridge.status(),{phase:'indexing',height:4045,target:4048});
+  child.stdout.write('{"height":4048,"target":4048}\n{"ready":true}\n');
+  assert.deepEqual(bridge.status(),{phase:'ready'});
+  assert.deepEqual(sent,[]);
+  child.emit('exit',1);
+  assert.deepEqual(bridge.status(),{phase:'unavailable'});
+});
+
+test('进度帧仅限启动期有效且不允许附带其他数据', t => {
+  for (const bad of [{height:1,target:2072},{height:2074,target:2073},{height:-1,target:2073},
+      {height:0.5,target:2073},{height:0,target:'2073'},{height:0,target:2073,other:'private'}]) {
+    const {bridge,row,child} = fixture(t,false);
+    row(bad);
+    assert.deepEqual(bridge.status(),{phase:'unavailable'});
+    assert.deepEqual(child.signals,['SIGTERM']);
+  }
+  for (const text of [' '.repeat(129),'{"ready":true}\n{}']) {
+    const {child} = fixture(t,false);
+    child.stdout.write(text);
+    assert.deepEqual(child.signals,['SIGTERM']);
+  }
+  const {run,row} = fixture(t);
+  const res = run();
+  row({height:0,target:2073});
+  assert.equal(res.status,503);
 });
 
 test('启动失败不抛出市场异常，冷却后只由新查询恢复原环境，旧交易不重发', t => {
@@ -100,6 +142,8 @@ test('启动失败不抛出市场异常，冷却后只由新查询恢复原环�
   now = 16000;
   assert.equal(invoke('/v1/broadcast',{method:'POST'}).status,503);
   assert.equal(calls.length,1);
+  assert.deepEqual(bridge.status(),{phase:'starting'});
+  assert.equal(calls.length,2);
   assert.equal(invoke().status,503);
   assert.equal(calls.length,2);
   assert.deepEqual(calls[1][2].env,env);
@@ -122,14 +166,50 @@ test('启动阶段超时和错误握手仅停止钱包，拒绝新支付', t => 
   }
 });
 
-test('扩展接口先独立检查，其他环境和网页仍不能访问，完全不监听实际端口', async t => {
-  const {bridge,sent,row} = fixture(t);
+async function serverFactory(t) {
   t.mock.method(Server.prototype,'listen',function () { return this; });
   const old = process.env.PORT;
   process.env.PORT = '4178';
-  let serveDemo;
-  try { ({serveDemo} = await import('../demo/server.js?wallet-test')); }
+  try { return (await import('../demo/server.js?wallet-test')).serveDemo; }
   finally { if (old === undefined) delete process.env.PORT; else process.env.PORT = old; }
+}
+
+test('本机团队市场只向同源网页开放只读启动进度，既不调用插件也不泄露账户', async t => {
+  const {bridge,sent,row} = fixture(t,false);
+  const serveDemo = await serverFactory(t);
+  const plugin = pluginAuth(assert.fail,4178,'team');
+  const server = serveDemo({plugin,extension:bridge,forRequest:() => ({
+    read:() => ({chain:{team:true,plugin:true,guest:true},listings:[]})
+  })});
+  async function read(url,headers={},method='GET') {
+    const {req,res} = request('',{method,headers:{'sec-fetch-site':'same-origin',origin:'http://'+host,...headers}});
+    delete req.headers['x-web3ai-wallet'];
+    req.url = url;
+    await server.listeners('request')[0](req,res);
+    return res;
+  }
+  const path = '/api/wallet-sync';
+  assert.equal((await read('/api/community')).body.chain.walletSync,true);
+  assert.deepEqual((await read(path)).body,{phase:'starting'});
+  row({height:384,target:4047});
+  const progress = await read(path);
+  assert.deepEqual(progress.body,{phase:'indexing',height:384,target:4047});
+  assert.equal(progress.headers['cache-control'],'no-store');
+  assert.equal(progress.headers['access-control-allow-origin'],undefined);
+  for (const h of [{host:'localhost:4178'},{origin:'http://127.0.0.1:4179'},{'x-demo-did':hash},
+      {'sec-fetch-site':'same-site'},{'sec-fetch-site':'cross-site'}]) {
+    assert.equal((await read(path,h)).status,403);
+  }
+  assert.equal((await read(path,{},'POST')).status,401);
+  assert.equal((await read(path+'?address='+addr)).status,401);
+  row({ready:true});
+  assert.deepEqual((await read(path)).body,{phase:'ready'});
+  assert.deepEqual(sent,[]);
+});
+
+test('扩展接口先独立检查，其他环境和网页仍不能访问，完全不监听实际端口', async t => {
+  const {bridge,sent,row} = fixture(t);
+  const serveDemo = await serverFactory(t);
   const host = {plugin:{mode:'team',guard:assert.fail},extension:bridge};
   for (const [demo,status] of [[host,200],[{...host,plugin:{mode:'isolated'}},404],[{},404]]) {
     const server = serveDemo(demo);

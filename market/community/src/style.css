@@ -200,6 +200,10 @@ body:has(> .ds), body.workspace-market { margin: 0; background: #f6f8fc; }
   .trade strong { margin-left: auto; }
   .trade footer { justify-content: flex-end; border-top: 1px solid var(--line); }
   .trade footer small { margin: 0 auto 0 0; }
+  .settlement-progress { display: grid; gap: 3px; padding: 12px 14px; background: #edf3ff; border-radius: 9px; font-size: 13px; }
+  .settlement-progress b { color: var(--brand); font-size: 14px; }
+  .settlement-progress > div { display: flex; flex-wrap: wrap; gap: 0 12px; }
+  .settlement-progress small { color: #475873; }
   .empty { text-align: center; padding: 60px 5%; color: var(--muted); grid-column: 1/-1; }
   dialog { color: var(--ink); width: min(510px,94%); max-width: none; max-height: 90dvh; border: 0; padding: 0; border-radius: var(--ws-radius, 16px); box-shadow: 0 18px 60px #0f234d26; }
   dialog::backdrop { background: #0f1d3c60; }
@@ -401,6 +405,12 @@ body:has(> .ds), body.workspace-market { margin: 0; background: #f6f8fc; }
   [data-plugin-panel] [role=status]:empty { display:none; }
   [data-plugin-panel] [role=status] button { display:block; margin:12px 0; }
   [data-plugin-panel] [role=status] small { display:block; line-height:1.6; }
+  [data-plugin-panel] button:disabled { opacity:.55; cursor:wait; }
+  [data-wallet-sync]:not([hidden]) {
+    display:grid; gap:6px; color:#194fb8; background:#edf3ff; padding:10px 12px;
+    border-radius:8px; font-size:13px; font-variant-numeric:tabular-nums;
+  }
+  [data-wallet-sync] progress { width:100%; accent-color:var(--brand); }
   [data-plugin-panel] a.soft { text-decoration:none; border-radius:8px; }
   [data-wallet-connect] { max-width:100%; white-space:normal; }
   [data-wallet-connect]:has([data-wallet-did]) {

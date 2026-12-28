@@ -123,9 +123,10 @@ runpy.run_path(str(t.TEAM_DIR/'lite_bridge.py'), run_name='__main__')
         payload = (packet() + packet('/v1/tx/'+Synthetic().tx(2073).txid) + packet(COMBINED) +
                    packet('/v1/protocol/check', json.dumps(CONNECT), 'POST') +
                    packet('/v1/broadcast', '{"raw":"00"}', 'POST'))
-        p = subprocess.run([sys.executable,'-IBu','-c',script,str(Path(__file__).resolve().parent)],
+        p = subprocess.run([sys.executable,'-IBu','-c',script,'--progress',str(Path(__file__).resolve().parent)],
                            env=self.env, input=payload, capture_output=True, timeout=30, check=True)
-        ready,status,tx,wallet,identity,bad = map(json.loads, p.stdout.splitlines())
+        *progress,ready,status,tx,wallet,identity,bad = map(json.loads, p.stdout.splitlines())
+        self.assertEqual(progress, [dict(height=h, target=2073) for h in [*range(0,2073,128),2073]])
         self.assertEqual(p.stderr, b'')
         self.assertEqual(ready, {'ready':True})
         self.assertEqual(status['body']['teamAnchor'], TEAM)
