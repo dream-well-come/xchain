@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { TeamError, reply } from './team-auth.mjs';
+import { TeamError, reply, chatBinding } from './team-auth.mjs';
 import { addressType } from '../src/wallet-team.js';
 
 const visitor = 'visitor';
@@ -51,6 +51,7 @@ export function pluginAuth(call, port, mode = 'isolated') {
   }
   return {
     mode, requireDid, checkQueued:requireDid, close:() => sessions.clear(),
+    chatSession: headers => chatBinding(sessions,token(headers)),
     // Attach a wallet capability to a single signed session. Another login
     // with the same DID cannot change how this session funds an order.
     walletAccount(headers) {

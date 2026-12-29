@@ -162,7 +162,9 @@ export function chatUI(root,post,notify) {
   // 每个对端单独持有连接、输入草稿及记录视图。切换时只替换可见表单。
   async function room(peer,connect,inviteId) {
     const old = rooms.get(peer);
-    if (old && (!connect || old.phase !== 'closed')) return display(old);
+    // 对方重登后的新邀请可能先于旧连接的下一次心跳到达。
+    const replacement = inviteId && old?.wire?.id && old.wire.id !== inviteId;
+    if (old && (!connect || (old.phase !== 'closed' && !replacement))) return display(old);
     if (old) closeRoom(old);
     const form = sheet('与 ' + nameOf(state,peer) + ' 私聊',
       '<small dir="ltr">DID ' + esc(peer) + '</small><p role="status">读取本机记录…</p>' +

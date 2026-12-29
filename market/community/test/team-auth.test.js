@@ -80,6 +80,21 @@ test('切换角色注销旧会话，独立配置不受影响，闲置超时释�
   advance(12*3600000);
   assert.throws(()=>team.requireDid(switched),{code:401});
 });
+test('私聊绑定只识别本次工作台会话，不会替另一方续期',async t=>{
+  const {team,advance}=fixture(t);
+  const first=await login(team), second=await login(team);
+  const x=team.chatSession(first), y=team.chatSession(second);
+  assert.equal(x,team.chatSession(first));
+  assert.notEqual(x,y);
+  assert.deepEqual(Object.keys(x),['expired']);
+  await login(team,access.seller,{cookie:first.cookie});
+  assert.equal(x.expired,true);
+  assert.throws(()=>team.chatSession(first),{code:401});
+  advance(12*3600000-1);
+  assert.equal(y.expired,false);
+  advance(1);
+  assert.equal(y.expired,true);
+});
 test('仅转发已授权角色的规范转账报价和原交易编号',async t=>{
   const {team}=fixture(t);
   const {cookie}=await login(team);
