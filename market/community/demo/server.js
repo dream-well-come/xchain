@@ -97,8 +97,7 @@ export function serveDemo(demo = createDemo()) {
         };
         if (guard) guard.checkQueued(h,bound);
         else state = await snapshot();
-        const session = guard ? (h.cookie || '').split(';').map(v => v.trim()).filter(v =>
-          v.startsWith((site ? '__Host-web3ai_seed' : plugin ? 'web3ai_plugin_'+plugin.mode : 'web3ai_team_'+port)+'=')).join(';') : '';
+        const session = guard?.chatSession(h);
         return reply(res,200,await chat.exchange(bound ?? state.did,data,session,() => state ?? snapshot()));
       }
       if (file === '/api/wallet') {

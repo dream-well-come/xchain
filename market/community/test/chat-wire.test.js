@@ -191,6 +191,7 @@ async function connected(t, onMessage) {
   t.after(() => { client.close(); globalThis.RTCPeerConnection = original; });
   await next();
   assert.deepEqual(states,['waiting','connecting','open']);
+  assert.equal(client.id,id);
   return {client, wire, signaling, closed, receive:frame => channel.onmessage({data:JSON.stringify(frame)})};
 }
 
@@ -244,7 +245,7 @@ test('允许边界长度，限制待确认数量，未知回执不产生已送�
   assert.equal(closed.length,1);
 });
 
-test('经插件授权路由，访客不可发起，只有接收方能看到邀请，撤销和同 DID 重登不复用会话', async t => {
+async function chatRoute(t) {
   const {Server} = await import('node:http');
   const {pluginAuth} = await import('../rc2/plugin-auth.mjs');
   const port = process.env.PORT;
@@ -284,6 +285,11 @@ test('经插件授权路由，访客不可发起，只有接收方能看到邀�
     assert.equal(signed.status,200);
     return signed.cookie;
   }
+  return {login,request,reads:() => reads};
+}
+
+test('经插件授权路由，访客不可发起，只有接收方能看到邀请，撤销和同 DID 重登不复用会话', async t => {
+  const {login,request,reads} = await chatRoute(t);
   const alice = await login(a), bob = await login(b);
   const invite = {type:'invite',actor:a,peer:b,tab:uuid()};
   assert.equal((await request('',invite)).status,401);
@@ -296,11 +302,85 @@ test('经插件授权路由，访客不可发起，只有接收方能看到邀�
   const accept = {type:'accept',id,actor:b,peer:a,tab:uuid()};
   assert.equal((await request(bob,accept)).status,200);
   const poll = {...invite,type:'poll',id};
-  const previous = reads;
+  const previous = reads();
   assert.equal((await request(alice,poll)).status,200);
-  assert.equal(reads,previous);
+  assert.equal(reads(),previous);
   assert.equal((await request(alice,{},'/api/plugin/logout')).status,200);
   assert.equal((await request(alice,poll)).status,401);
-  assert.equal((await request(await login(a),poll)).status,403);
+  const again = await login(a);
+  assert.equal((await request(again,poll)).status,410);
+  const next = await request(again,invite);
+  assert.equal(next.status,200);
+  assert.notEqual(next.body.id,id);
   assert.equal((await request(bob,{...accept,type:'close'})).status,200);
+  assert.deepEqual((await request(bob)).body.chatInvites,[{id:next.body.id,peer:a}]);
+});
+
+
+test('邀请未接听就登出，另一设备的私聊不受影响，本人可以立即重邀', async t => {
+  const {login,request} = await chatRoute(t);
+  const one = await login(a), two = await login(a), bob = await login(b), carol = await login(c);
+  const invite = {type:'invite',actor:a,peer:b,tab:uuid()};
+  const {id} = (await request(one,invite)).body;
+  const other = (await request(two,{...invite,peer:c})).body.id;
+  const reply = {type:'accept',actor:c,peer:a,tab:uuid(),id:other};
+  assert.equal((await request(carol,reply)).status,200);
+  assert.equal((await request(one,{...invite,id:other,peer:c,type:'close'})).status,403);
+  assert.equal((await request(one,{},'/api/plugin/logout')).status,200);
+  assert.deepEqual((await request(bob)).body.chatInvites,[]);
+  assert.equal((await request(bob,{type:'accept',actor:b,peer:a,tab:uuid(),id})).status,410);
+  const again = await request(await login(a),invite);
+  assert.equal(again.status,200);
+  assert.notEqual(again.body.id,id);
+  assert.equal((await request(two,{...invite,id:other,peer:c,type:'poll'})).status,200);
+  assert.equal((await request(carol,{...reply,type:'poll'})).status,200);
+});
+
+test('接听方登录刚到期，即使没有退出或再发请求，仍可重登并反向邀请', async t => {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date,'now',() => now);
+  const {login,request} = await chatRoute(t);
+  const bob = await login(b);
+  now += 3_599_999;
+  const alice = await login(a);
+  const invite = {type:'invite',actor:a,peer:b,tab:uuid()};
+  const {id} = (await request(alice,invite)).body;
+  const accept = {type:'accept',actor:b,peer:a,tab:uuid(),id};
+  assert.equal((await request(bob,accept)).status,200);
+  assert.equal((await request(alice,invite)).status,409);
+  now++;
+  const reverse = await request(await login(b),{type:'invite',actor:b,peer:a,tab:uuid()});
+  assert.equal(reverse.status,200);
+  assert.notEqual(reverse.body.id,id);
+  assert.equal((await request(bob,{...accept,type:'poll'})).status,401);
+  assert.equal((await request(alice,{...invite,id,type:'poll'})).status,410);
+  assert.deepEqual((await request(alice)).body.chatInvites,[{id:reverse.body.id,peer:b}]);
+});
+
+test('发起人到期时对端不能继续接听或轮询，仍有效的同身份设备能立即重邀', async t => {
+  let now = 1_800_000_000_000;
+  t.mock.method(Date,'now',() => now);
+  const {login,request} = await chatRoute(t);
+  const alice = await login(a);
+  now += 3_599_999;
+  const two = await login(a), bob = await login(b), carol = await login(c);
+  const invite = {type:'invite',actor:a,peer:b,tab:uuid()};
+  const {id} = (await request(alice,invite)).body;
+  const accept = {type:'accept',actor:b,peer:a,tab:uuid(),id};
+  assert.equal((await request(bob,accept)).status,200);
+  assert.equal((await request(alice,{...invite,peer:c})).status,200);
+  assert.equal((await request(carol)).body.chatInvites.length,1);
+  now++;
+  assert.equal((await request(bob,{...accept,type:'poll'})).status,410);
+  assert.deepEqual((await request(carol)).body.chatInvites,[]);
+  assert.equal((await request(two,invite)).status,200);
+});
+
+test('等待身份快照时退出登录，迟到的结果不能新建邀请', async () => {
+  const chat = createChat(), session = {expired:false}, waiting = Promise.withResolvers();
+  const invite = chat.exchange(a,{type:'invite',actor:a,peer:b,tab:uuid()},session,() => waiting.promise);
+  session.expired = true;
+  waiting.resolve({did:a,identities:[{did:a},{did:b}]});
+  await assert.rejects(invite,{code:401});
+  assert.deepEqual(chat.invites(b),[]);
 });

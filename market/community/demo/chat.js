@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { TeamError } from '../rc2/team-auth.mjs';
 import { description } from './signals.js';
 
@@ -34,7 +34,10 @@ export function createChat({ ice = () => [], relayOnly = false, now = Date.now }
     room.timer = setTimeout(remove, until - now(), room).unref();
   }
   function prune() {
-    for (const room of rooms.values()) if (room.until <= now()) remove(room);
+    // 邀请只绑定发起人。接通后任一端登录失效即可重邀，无需对方再发 close。
+    for (const room of rooms.values()) {
+      if (room.until <= now() || room.from.session?.expired || room.to?.session?.expired) remove(room);
+    }
     for (const [did,b] of rates) if (b.until <= now()) rates.delete(did);
   }
   function invites(did) {
@@ -56,11 +59,11 @@ export function createChat({ ice = () => [], relayOnly = false, now = Date.now }
     const rate = rates.get(actor) ?? {until:now()+60_000, count:0, joins:0};
     rates.set(actor,rate);
     if (++rate.count > 180) reject('私聊操作过于频繁',429);
-    const key = createHash('sha256').update(tab+'\n'+session).digest('hex');
-    const side = {did:actor,key};
+    const side = {did:actor,tab,session};
     if (type === 'invite' || type === 'accept') {
       if (++rate.joins > 8) reject('私聊邀请过于频繁，请稍后重试',429);
       const state = await snapshot();
+      if (session?.expired) reject('登录已失效，请重新登录',401);
       const active = did => state.identities.some(i => i.did === did &&
         (i.status === 'active' || (!state.chain && i.status == null)));
       if (state.did !== actor || state.chain?.guest || (state.chain && state.chain.identityStatus !== 'active') ||
@@ -98,7 +101,7 @@ export function createChat({ ice = () => [], relayOnly = false, now = Date.now }
       expire(room,now()+90_000);
     }
     const me = initiator ? room.from : room.to;
-    if (me?.key !== key) reject('请从原会话继续私聊',403);
+    if (me?.tab !== tab || me.session !== session) reject('请从原会话继续私聊',403);
     if (type === 'close') { remove(room); return {}; }
     if (!room.to) {
       if (type !== 'poll') reject();

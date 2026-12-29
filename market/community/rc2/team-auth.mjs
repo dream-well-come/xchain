@@ -44,6 +44,16 @@ function readRoles(file, valid, privateFile = false) {
   }
   return data;
 }
+// 每次登录都有独立的私聊绑定。只暴露失效状态，不传递 Cookie 或钱包信息，
+// 也不能通过对端轮询延长本人的登录期限。
+export function chatBinding(sessions, id, clock = Date.now) {
+  const item = sessions.get(id);
+  if (!item?.did || item.until <= clock()) reject('请重新登录后发起私聊',401);
+  return item.chat ??= {
+    get expired() { return sessions.get(id) !== item || item.until <= clock(); }
+  };
+}
+
 export function teamAuth(home, port, clock = Date.now, elapsed = () => performance.now()) {
   if (!home || !isAbsolute(home) || !Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw Error('请指定团队钱包目录和服务端口');
@@ -126,7 +136,8 @@ export function teamAuth(home, port, clock = Date.now, elapsed = () => performan
         elapsed() >= job.until) reject('请求已过期，请先核对原交易状态',503);
     requireDid(headers, expected);
   }
-  return {guard,requireDid,checkQueued,close:()=>sessions.clear()};
+  return {guard,requireDid,checkQueued,close:()=>sessions.clear(),
+    chatSession: headers => chatBinding(sessions,idOf(headers),clock)};
 }
 
 export function teamSummary(data, did) {

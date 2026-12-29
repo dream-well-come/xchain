@@ -1,17 +1,20 @@
-# Web3AI 服务器版 V0.8
+# Web3AI 服务器版 V0.8.1
 
-本地源码已加入[自动传输与点对点私聊](market/community/PEERS.md)。启动更新后的市场服务后，两端重新打开社区即可使用。已发布标签和下载包保留原状。
+本版支持[自动传输与点对点私聊](market/community/PEERS.md)。断开钱包或授权到期后，重新登录即可再次邀请。对方直接接受新邀请即可接通。请更新社区服务并重新打开网页，保留浏览器站点数据。
+
+- 每个 DID 最多同时与 8 位联系人私聊。聊天记录在各自的浏览器加密保留 7 天。退出私聊不影响交易。
+- 双方在线时，订单密文自动传输。卖家仍需签单，买家仍需核对并授权付款。抽样、签收、评价和钱包版本保持原规则。
 
 面向种子用户的单站点数据交易社区。服务器连接 xctest2 团队测试链，提供 HTTPS 市场、独立领款进程和站点专用 Chrome 钱包。用户可直接从浏览器访问，按需接入本地 MindPack 或自建工具。
 
-[下载服务器版](https://github.com/dream-well-come/xchain/releases/tag/Server-V0.8) · [Linux 部署](deploy/seed/README.md) · [按域名构建钱包](wallet/SEED.md) · [接入工具](market/community/MINDPACK.md) · [实测与限制](SEED-REVIEW.md) · [来源与许可](SOURCES.md)
+[下载服务器版](https://github.com/dream-well-come/xchain/releases/tag/Server-V0.8.1) · [Linux 部署](deploy/seed/README.md) · [按域名构建钱包](wallet/SEED.md) · [接入工具](market/community/MINDPACK.md) · [实测与限制](SEED-REVIEW.md) · [来源与许可](SOURCES.md)
 
 ## 下载与部署
 
 | 附件 | 适用场景 |
 |---|---|
-| `Web3AI-Server-V0.8-Deploy-Source.zip` | 部署站点。包含市场、钱包源码、团队 SDK、领款服务、MindPack 与 Linux 配置模板。须另备已同步的跟随节点 |
-| `Web3AI-Server-V0.8-Full-Source.zip` | 审阅全部源码、构建节点及进行本机回归，包含部署版内容和 xChain RC2 工程 |
+| `Web3AI-Server-V0.8.1-Deploy-Source.zip` | 部署站点。包含市场、钱包源码、团队 SDK、领款服务、MindPack 与 Linux 配置模板。须另备已同步的跟随节点 |
+| `Web3AI-Server-V0.8.1-Full-Source.zip` | 审阅全部源码、构建节点及进行本机回归，包含部署版内容和 xChain RC2 工程 |
 | `SHA256SUMS.txt` | 核对以上两个附件。解压后的 `SHA256SUMS` 可逐文件校验 |
 
 先按[部署手册](deploy/seed/README.md)准备专用 Linux 主机、跟随节点、域名和 TLS 证书。构建时使用自己的 HTTPS 来源，单独公布本站插件摘要。插件只授权构建时指定的站点。安装后通过 DID 签名登录，私钥和口令保存在浏览器扩展中。
@@ -28,4 +31,4 @@
 
 仅供受控的测试币和非敏感数据试用。请勿将节点 RPC、钱包进程、旧工作台或本地工具暴露到公网。正式站点仍需核验服务隔离、跨网传输和故障恢复。发布包不含站点密钥、测试钱包、运行数据库或团队访问凭据。
 
-本版本基于[合版简化版 V0.9](https://github.com/dream-well-come/xchain/releases/tag/V0.9)分出，使用独立标签 `Server-V0.8`。[合版 V0.8](https://github.com/dream-well-come/xchain/releases/tag/V0.8) 保留旧工作台。本机回归请在完整源码包中查看[构建说明](00-SOURCE.md)。GitHub 自动压缩包可能展开上游源码中的版本占位符，逐文件校验请使用上述发布附件或检出本版标签。
+本版本基于[合版简化版 V0.9](https://github.com/dream-well-come/xchain/releases/tag/V0.9)分出，使用独立标签 `Server-V0.8.1`。[合版 V0.8](https://github.com/dream-well-come/xchain/releases/tag/V0.8) 保留旧工作台。本机回归请在完整源码包中查看[构建说明](00-SOURCE.md)。GitHub 自动压缩包可能展开上游源码中的版本占位符，逐文件校验请使用上述发布附件或检出本版标签。

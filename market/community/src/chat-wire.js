@@ -155,5 +155,5 @@ export function openChat({actor,peer,inviteId,post,onMessage,onClose,onState}) {
   }
   queueMicrotask(() => connect().catch(error => finish(error.name === 'Error' && error.message ||
     '无法建立或维持私聊，请核对网络和登录状态')));
-  return {send, close};
+  return {send, close, get id() { return id; }};
 }
