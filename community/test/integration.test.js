@@ -65,18 +65,27 @@ test('SQLite 跨连接可见且重复报价只写一次，关闭重开后记录�
   const dir = mkdtempSync(join(tmpdir(), 'community-'));
   const open = () => new DatabaseSync(join(dir, 'board.db'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  {
-    using a = open(), b = open();
+  const a = open();
+  let b;
+  try {
+    b = open();
     const first = createBoard(a), second = createBoard(b);
     first.post({ type: 'demand', buyer: 'A', title: '客流' });
     const demandId = second.read().demands[0].id;
     const offer = { type: 'offer', demandId, listingId: 'L', seller: 'B' };
     second.post(offer);
     assert.throws(() => first.post(offer), /已提交/);
+  } finally {
+    b?.close();
+    a.close();
   }
-  using db = open();
-  const { demands, offers } = createBoard(db).read();
-  assert.equal(demands[0].title, '客流');
-  assert.equal(offers.length, 1);
-  assert.equal(offers[0].demandId, demands[0].id);
+  const db = open();
+  try {
+    const { demands, offers } = createBoard(db).read();
+    assert.equal(demands[0].title, '客流');
+    assert.equal(offers.length, 1);
+    assert.equal(offers[0].demandId, demands[0].id);
+  } finally {
+    db.close();
+  }
 });

@@ -114,7 +114,7 @@ export function createDemo(seed = fixtures()) {
         assets: assets.filter(a => a.owner === did) });
       const service = createCommunity({ snapshot, board, submit, deliver, saveAsset, promotions, canEditListing:true });
       // 跨身份串行复核与写入，避免修改与另一个浏览器的响应或下单同时成功。
-      return { ...service, execute(input) {
+      return { ...service, chainStatus: () => ({ mode: 'demo', height: null }), execute(input) {
         if (!['list','editListing','withdraw','editDemand','offer','buy','promote'].includes(input.type)) return service.execute(input);
         const result = writes.then(() => service.execute(input));
         writes = result.catch(() => {});

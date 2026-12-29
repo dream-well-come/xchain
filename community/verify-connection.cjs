@@ -1,3 +1,4 @@
+const { openAssessment, marketTab } = require('./verify-workspace.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
@@ -46,7 +47,6 @@ async function verify() {
     const el = s => page.locator(s), settings = el('[data-action=model-settings]'), form = el('dialog[open] .model-config');
     const field = name => form.locator('[name=' + name + ']');
     const mode = el('.hero .model'), llm = el('.workspace [name=llm]'), report = el('.results');
-    const tab = id => el('nav [data-id=' + id + ']').click();
     const fit = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     const noStorage = async () => assert.ok(!await page.evaluate(value =>
       JSON.stringify([localStorage, sessionStorage]).includes(value), key));
@@ -74,19 +74,20 @@ async function verify() {
     const values = selector => selector.locator('option').evaluateAll(options => options.map(o => o.value));
     if (process.env.LITE) {
       assert.deepEqual(await values(mode), ['auto', '', 'user-llm']);
-      await el('[name=q]').fill('想要餐饮顾客用餐感受 价格不超过 800 聪');
+      await el('[name=q]').fill('想要餐饮顾客用餐感受 价格不超过 0.000008 测试币');
       await el('.hero form button').click();
       await el('.search-status').filter({ hasText: /关键词与金额筛选/ }).waitFor();
       assert.match(await el('.grid').innerText(), /餐饮门店点评语料/);
       assert.equal(calls.length, 0);
     }
-    await tab('assess');
+    await openAssessment(page);
     assert.equal(await llm.inputValue(), '');
     if (process.env.LITE) assert.deepEqual(await values(llm), ['', 'user-llm']);
-    await tab('plaza');
+    await marketTab(page, '数据广场');
     await el('[name=q]').fill('华东便利店');
     await configure(true);
     assert.equal(await mode.inputValue(), 'user-llm');
+    assert.ok((await el('.model-target').innerText()).includes(model + ' · ' + new URL(base).origin));
     await fit();
     await el('[name=q]').fill('华东便利店');
     await mode.selectOption('');
@@ -103,7 +104,7 @@ async function verify() {
     assert.match(await el('.search-status').innerText(), /关键词/);
     assert.equal(calls.length, 2);
 
-    await tab('demands');
+    await marketTab(page, '需求广场');
     await mode.selectOption('');
     const chooseAsset = async () => {
       await el('[data-action=asset-match]').click();
@@ -124,7 +125,7 @@ async function verify() {
     assert.equal(await field('apiKey').inputValue(), '');
     await form.locator('[data-clear]').click();
     assert.notEqual(await mode.inputValue(), 'user-llm');
-    await tab('assess');
+    await openAssessment(page);
     await el('.workspace [name=kind]').selectOption('file');
     await el('.workspace [name=files]').setInputFiles({ name: 'private.csv', mimeType: 'text/csv',
       buffer: Buffer.from('门店,月度销售额,手机号\n隐私门店,756410,13812345678\n隐私门店,,') });

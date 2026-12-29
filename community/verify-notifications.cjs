@@ -1,3 +1,4 @@
+const { openAssessment, marketTab } = require('./verify-workspace.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
@@ -48,7 +49,7 @@ async function verify() {
     await page.goto('http://127.0.0.1:' + (process.env.PORT || 4178));
     const query = find('[name=q]');
     await query.fill('未提交的检索词');
-    await counts(find('nav'), 0);
+    await counts(find('.page nav'), 0);
     const [first, second, third, mine] = seed.listings;
     await offer('d1', first);
     await offer('d1', third);
@@ -77,7 +78,7 @@ async function verify() {
     await page.reload();
     await counts(button('需求广场'), 1);
     await identity(lab);
-    await counts(find('nav'), 0);
+    await counts(find('.page nav'), 0);
     await identity(alex);
     await counts(button('我的交易'), 2);
     await buy(alex, first);
@@ -124,12 +125,28 @@ async function verify() {
     await checkUpdates();
     assert.equal(await find('dialog [name=title]').inputValue(), '尚未提交');
     await find('dialog .close').click();
-    await find('nav [data-id=assess]').click();
-    await find('.workspace [name=price]').fill('450');
+    await tab('数据广场', 'plaza');
+    await button('发布数据').click();
+    await find('dialog [data-source-file]').setInputFiles({
+      name:'report.txt', mimeType:'text/plain', buffer:Buffer.from('private data'),
+    });
+    await find('dialog [data-source-hash]').waitFor();
+    await find('dialog [name=price]').fill('0.0000045');
+    // 发布弹窗在编辑期间暂停轮询，关闭后应能恢复。
+    await checkUpdates();
+    assert.equal(await find('dialog [name=price]').inputValue(), '0.0000045');
+    assert.ok(await find('dialog footer .primary').isEnabled());
+    await find('dialog .close').click();
     const synced = page.waitForResponse(r => r.url().endsWith('/api/community'));
     await checkUpdates();
     await synced;
-    assert.equal(await find('.workspace [name=price]').inputValue(), '450');
+    await openAssessment(page);
+    const price = find('.workspace [name=price]');
+    await price.fill('0.0000045');
+    const refresh = page.waitForResponse(r => r.url().endsWith('/api/community'));
+    await checkUpdates();
+    await refresh;
+    assert.equal(await price.inputValue(), '0.0000045');
     await button('大模型设置').click();
     await find('dialog [name=endpoint]').fill('https://model.example.org/v1');
     await find('dialog [name=modelId]').fill('test-model');
@@ -140,6 +157,7 @@ async function verify() {
     await button('重新加载').waitFor();
     unavailable = false;
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await marketTab(page, '数据广场');
     await button('我的挂单').waitFor();
     // 模拟挂单等待入块时刷新。确认后只应恢复响应草稿，不能自动发出报价。
     const confirmed = { ...mine, id: 'new-listing', price: '450' };

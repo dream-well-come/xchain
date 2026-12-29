@@ -1,3 +1,4 @@
+const { openAssessment } = require('./verify-workspace.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 const { createHash } = require('node:crypto');
@@ -65,6 +66,14 @@ async function verify() {
     };
     await page.goto(origin);
     await click('需求广场');
+    // 本人没有符合目标预算的挂单，从发布弹窗转入评估也应保留原需求。
+    await click('响应需求', card('商圈客流原始数据'));
+    await click('发布数据', modal);
+    await modal.locator('[data-source-file]').waitFor();
+    await click('选择新文件或评估数据', modal);
+    assert.equal(await field('target').inputValue(), 'd3');
+    await click('返回需求广场');
+    assert.deepEqual(posts, []);
     const demandCard = card(demandTitle);
     await demandCard.waitFor();
     assert.equal(await demandCard.getByRole('button', { name: demandTitle }).count(), 0);
@@ -76,7 +85,7 @@ async function verify() {
     await field('files').setInputFiles({ name: '秘密文件名.csv', mimeType: 'text/csv', buffer: Buffer.from(body) });
     await el('.file-info').getByText(/sha256/).waitFor();
     await field('title').fill(listingTitle);
-    await field('price').fill('1501');
+    await field('price').fill('0.00001501');
     await click('全选 / 清空');
     await el('input[value=quality]').check();
     await evaluate();
@@ -86,11 +95,11 @@ async function verify() {
     await click('全选 / 清空');
     await evaluate();
     await report.getByText('超出预算').waitFor();
-    await field('price').fill('1100');
+    await field('price').fill('0.000011');
     await evaluate();
     const result = await report.innerText();
     assert.match(result, /疑似/);
-    assert.match(result, /1,240 聪/);
+    assert.match(result, /0\.0000124 测试币/);
     assert.doesNotMatch(result, /秘密|13812345678/);
     await click('填入标签');
     await click('填入数据说明');
@@ -98,12 +107,12 @@ async function verify() {
     await evaluate();
     assert.deepEqual(posts, []);
     await click('发布后响应');
-    assert.equal(await modal.locator('[name=price]').inputValue(), '1100');
-    await modal.locator('[name=price]').fill('1501');
+    assert.equal(await modal.locator('[name=price]').inputValue(), '0.000011');
+    await modal.locator('[name=price]').fill('0.00001501');
     await click('确认发布', modal);
     await modal.getByText(/无法响应目标需求/).waitFor();
     assert.deepEqual(posts, []);
-    await modal.locator('[name=price]').fill('1100');
+    await modal.locator('[name=price]').fill('0.000011');
     await click('确认发布', modal);
     await modal.locator('[name=listingId]').waitFor();
     assert.deepEqual(posts.map(p => p.type), ['asset', 'list']);
@@ -125,7 +134,7 @@ async function verify() {
     assert.match(await report.innerText(), /没有原始文件/);
     assert.match(await report.innerText(), /需求关键词覆盖/);
     await field('target').selectOption('manual');
-    await field('query').fill('仅本机需求 华东销售 预算 1000 聪');
+    await field('query').fill('仅本机需求 华东销售 预算 0.00001 测试币');
     await evaluate();
     assert.match(await report.innerText(), /不符合价格条件/);
     await click('返回数据广场');
@@ -143,7 +152,7 @@ async function verify() {
     await click('数据评估', quote);
     assert.equal(await field('kind').inputValue(), 'listing');
     assert.equal(await field('title').inputValue(), listingTitle);
-    assert.equal(await field('price').inputValue(), '1100');
+    assert.equal(await field('price').inputValue(), '0.000011');
     assert.equal(await field('target').inputValue(), 'd1');
     for (const key of ['kind', 'record', 'target']) assert.ok(await field(key).isDisabled());
     await click('返回响应列表');
@@ -174,7 +183,7 @@ async function verify() {
     assert.match(await el('.trade').first().innerText(), /待传输密文/);
     console.log('广场卡片、响应评估、原报价下单、买卖双方交易标题、本机加密副本及未签收保护通过');
 
-    await click('数据评估');
+    await openAssessment(page);
     for (const [kind, url] of [['repo', 'https://github.com/user/data/blob/main/reviews.csv'],
       ['cloud', 'https://cloud.example.org/reviews.csv?key=PRIVATE']]) {
       await field('kind').selectOption(kind);
@@ -201,7 +210,7 @@ async function verify() {
     assert.ok(await el('.run button').isDisabled());
     await field('title').fill('手写标题');
     await field('description').fill('手写说明');
-    await field('price').fill('1');
+    await field('price').fill('0.00000001');
     await click('去社区发布');
     await submit();
     assert.equal(posts.at(-1).fingerprint, 'sha256:' + createHash('sha256').update('秘密样本 2').digest('hex'));
@@ -210,7 +219,7 @@ async function verify() {
     console.log('两种链接读取、链接失效、文件夹单选、全部跳过发布、请求白名单通过');
 
     vectorModels = ['bge-small-zh-v1.5', 'multilingual-e5-small'];
-    await click('数据评估');
+    await openAssessment(page);
     await field('model').selectOption('bge-small-zh-v1.5');
     await evaluate();
     await report.getByText(/AI 不可用/).waitFor();
@@ -223,10 +232,12 @@ async function verify() {
         terminate() { window.ended = true; }
       };
     });
-    await click('数据评估');
+    await openAssessment(page);
     await field('model').selectOption('multilingual-e5-small');
-    await evaluate();
+    // 这里故意让 Worker 永远不回复。检查仍在计算时基础报告和发布入口可用。
+    await click('开始评估');
     await page.waitForFunction(() => window.started);
+    await report.getByText('基础结果 · AI 计算中', { exact: true }).waitFor();
     assert.match(await report.innerText(), /基础结果/);
     await click('去社区发布');
     await modal.waitFor();

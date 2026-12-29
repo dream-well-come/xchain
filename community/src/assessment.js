@@ -5,6 +5,7 @@ import { examine } from './content.js';
 import { marketValue } from './market.js';
 import { redact, sensitiveField, summarize } from './summary.js';
 import { directTags, semanticTags, tagLibrary } from './tags.js';
+import { modelMessage } from './connection.js';
 
 const safe = text => redact(text).replaceAll('***', ' ').trim();
 const describe = asset => candidates([], '', asset).text;
@@ -175,13 +176,15 @@ export async function assess(state, input, encode, onBasic, generate) {
   }
   if (!language || input.signal?.aborted) return report;
   if (failure || scan?.material?.failed || scan?.coverage.missed) {
-    return { ...report, llmError: '未完成大模型全量分析，已停止生成解读。请检查数据、网络和模型服务。' };
+    const reason = scan?.material?.failure || '请检查数据、网络和模型服务';
+    return { ...report, llmError: '未完成大模型全量分析，已停止生成解读。' + reason + '。' };
   }
   if (embedding) onBasic?.(report);
   try {
     const { interpret } = await import('./llm.js');
     return await interpret(state, { ...input, material: scan?.material }, report, generate);
-  } catch {
-    return { ...report, llmError: '大模型不可用或输出格式异常，已保留常规评估。请检查模型服务和接口设置。' };
+  } catch (error) {
+    if (input.signal?.aborted) return report;
+    return { ...report, llmError: '大模型不可用，已保留常规评估。' + modelMessage(error) + '。' };
   }
 }

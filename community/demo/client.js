@@ -1,25 +1,93 @@
+import { configureTools } from '../src/mindpack-entry.js';
+import { configureRelay } from '../src/rtc.js';
+import { configureModelOrigins } from '../src/connection.js';
+import { configureDataOrigins } from '../src/source.js';
+import { configureSeedWallet, pluginEntry, teamPluginOrigin, useWallet, showWallet, approve } from '../src/plugin-wallet.js';
 import { catalog } from './catalog.js';
 import { mountCommunity } from '../src/app.js';
 import { saveLocalFile, hasLocal, sellerId } from '../src/vault.js';
 import { fileFingerprint } from '../src/trade.js';
 import { syncSellerOrders } from '../src/rc2-package.js';
 import { transferDialog } from '../src/transfer-dialog.js';
+import { marketRoute } from '../src/market-route.js';
 
-let did = sessionStorage.getItem('demo-did');
-async function request(input, endpoint = '/api/community', signal) {
+const hosted = location.protocol === 'https:';
+if (hosted) {
+  try {
+    const response = await fetch('/api/seed-config', {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(10000)});
+    if (!response.ok) throw Error();
+    const config = await response.json();
+    configureSeedWallet(config);
+    configureTools(config);
+    configureRelay(config.relayOnly);
+    configureModelOrigins(config.modelOrigins);
+    configureDataOrigins(config.dataOrigins);
+  } catch {
+    const error = '本站配置暂不可用，请核对网址后刷新。';
+    document.querySelector('#community').textContent = error;
+    throw Error(error);
+  }
+}
+
+const teamEntry = location.origin === 'http://127.0.0.1:4197';
+// Probe the mode before sending a saved demo identity on the shared 4178 port.
+let probe = teamPluginOrigin && !hosted;
+let did = hosted || teamEntry || pluginEntry || probe ? null : sessionStorage.getItem('demo-did');
+let teamDid;
+export async function request(input, endpoint = '/api/community', signal) {
   const headers = did ? { 'X-Demo-Did': did } : {};
-  const response = await fetch(endpoint, input
-    ? { method: 'POST', signal, headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
-    : { headers, signal });
+  const response = await fetch(endpoint, { redirect:'error', credentials:'same-origin', ...(input
+    ? { method: 'POST', signal, keepalive:endpoint === '/api/chat' && input.type === 'close',
+      headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(input) }
+    : { headers, signal }) });
+  if (response.status === 401) {
+    if (signal) throw Error('登录已过期，请重新连接钱包');
+    if (pluginEntry) { showWallet(); throw Error('请先连接钱包并授权 DID'); }
+    if (teamPluginOrigin) throw Error('请刷新并在团队版钱包中确认当前 DID');
+    location.replace('/login.html');
+    throw new Error('请重新登录');
+  }
   const result = await response.json();
+  if (response.status === 428 && pluginEntry && input && !input._approval &&
+      ['/api/community','/api/transfer'].includes(endpoint)) {
+    signal?.throwIfAborted();
+    if (endpoint === '/api/transfer' && input.action === 'seal' && result.prompt?.params?.purpose !== 'order')
+      throw Error('签单用途不匹配，已停止传输');
+    const approval = await approve(result.prompt,input.actor,endpoint === '/api/transfer' ? input.action : undefined,input.tradeId);
+    signal?.throwIfAborted();
+    return request({...input,_approval:approval}, endpoint, signal);
+  }
   if (!response.ok) throw new Error(result.error);
   return result;
 }
 
 // 仅报告有本机副本的公开挂单编号。断开或切换身份后自动过期。
 let heartbeat, previous;
-async function read(poll = false) {
-  const state = await request(null, '/api/community', poll ? AbortSignal.timeout(8000) : undefined);
+async function read(poll = false, signal = poll ? AbortSignal.timeout(8000) : undefined) {
+  let state = await request(null,'/api/community',signal);
+  if (probe) {
+    if (!state.chain?.plugin && !state.chain?.team) {
+      did = sessionStorage.getItem('demo-did');
+      if (did && did !== state.did) state = await request(null,'/api/community',signal);
+    }
+    probe = false;
+  }
+  if (hosted || pluginEntry || state.chain?.plugin || (teamPluginOrigin && state.chain?.team)) {
+    did = null;
+    useWallet(state);
+  }
+  if ((teamEntry || teamDid) && (state.chain?.team !== true || state.chain.isolated !== false)) {
+    throw new Error('当前社区未连接团队测试链，请核对本机服务');
+  }
+  if (state.chain?.team && !pluginEntry) {
+    did = null;
+    sessionStorage.removeItem('demo-did');
+    if (teamDid && teamDid !== state.did) {
+      location.reload();
+      throw new Error('当前团队身份已切换');
+    }
+    teamDid = state.did;
+  }
   if (state.chain) await syncSellerOrders(state).catch(() => {});
   const own = state.listings.filter(l => l.seller === state.did && l.active !== false &&
     fileFingerprint(l.fingerprint));
@@ -39,23 +107,29 @@ async function read(poll = false) {
   return state;
 }
 
+const host = {
+  iceServers: signal => request(null, '/api/ice', signal),
+  exchange: (data, signal) => request(data, '/api/signals', signal),
+  advance: (data, signal) => request(data, '/api/transfer', signal),
+  pair: (data, signal) => request(data, '/api/presence', signal),
+  demo: true,
+};
 mountCommunity(document.querySelector('#community'), {
   read,
-  poll: () => read(true),
+  poll: signal => read(true,signal),
   execute: request,
+  connect: pluginEntry || teamPluginOrigin ? showWallet : undefined,
   readSample: listingId => request({ listingId }, '/api/sample'),
 }, {
+  workspace: marketRoute(document, window),
   receiveDraft: location.hash.startsWith('#handoff=') ? async state => {
     const { receiveMindPack } = await import('../src/handoff.js');
     return receiveMindPack(state);
   } : null,
   saveLocalFile, catalog,
-  transfer: context => transferDialog(context, {
-    iceServers: signal => request(null, '/api/ice', signal),
-    exchange: (data, signal) => request(data, '/api/signals', signal),
-    advance: (data, signal) => request(data, '/api/transfer', signal),
-    demo: true,
-  }),
+  transfer: context => transferDialog(context, host),
+  automaticHost: host,
+  chatPost: (data, signal) => request(data,'/api/chat',signal),
   readSummarySource(fingerprint) {
     // 示例素材仅在浏览器内使用。实际由宿主的数据模块提供可摘录文本。
     return {
@@ -69,6 +143,7 @@ mountCommunity(document.querySelector('#community'), {
     }[fingerprint];
   },
   switchDemoIdentity(value) {
+    if (hosted || teamDid || pluginEntry) return;
     did = value;
     sessionStorage.setItem('demo-did', did);
   }

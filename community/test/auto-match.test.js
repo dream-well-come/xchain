@@ -10,7 +10,7 @@ const rows = [
 const bge = 'bge-small-zh-v1.5', e5 = 'multilingual-e5-small';
 
 test('自动模式对金额、数字、单字、精确标题、标签和已命中短语保留关键词结果，不调用向量模型', async () => {
-  for (const query of ['', '预算 1000 以上的需求有哪些？', '2025', '店', '华东便利店销售明细',
+  for (const query of ['', '预算 0.00001 测试币以上的需求有哪些？', '2025', '店', '华东便利店销售明细',
     'ＮＬＰ', '华东便利店 预算 1,000 聪', '没有候选 价格 1 聪']) {
     const result = await autoMatch(rows, query, null, assert.fail);
     assert.deepEqual(result, { model: '', ranked: match(rows, query).map(({ id }) => ({ id, score: null })) });
@@ -24,7 +24,7 @@ test('按内容语言选择单个向量模型，短词无字面命中也可找�
   assert.equal(autoModel('飲食店のレビュー'), e5);
   for (const [topic, model] of [['口碑', bge], ['reviews', e5]]) {
     let calls = 0;
-    const result = await autoMatch(rows, topic + ' 价格不超过 600 聪', null, (id, texts, task) => {
+    const result = await autoMatch(rows, topic + ' 价格不超过 0.000006 测试币', null, (id, texts, task) => {
       calls++;
       assert.equal(id, model);
       assert.equal(task, 'search');

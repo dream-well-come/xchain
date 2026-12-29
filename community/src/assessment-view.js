@@ -1,4 +1,4 @@
-import { action, esc, money, icon, options, llmOptions, vectorOptions } from './ui.js';
+import { action, esc, money, amountField, icon, options, llmOptions, vectorOptions } from './ui.js';
 import { AUTO_BYTES } from './source.js';
 import { licenses, modes, deliveries, demandOpen } from './community.js';
 import { languageModels, models } from './match.js';
@@ -11,7 +11,7 @@ const local = (key, text, style = 'link') => `<button type="button" class="${sty
 function setup(state, model, focus) {
   const open = state.demands.filter(d => demandOpen(state, d));
   const back = focus?.listing && focus.demand ? '返回响应列表' : focus?.back?.tab === 'demands' ? '返回需求广场' : '返回数据广场';
-  return `<div class="row assess-head"><h1>数据评估</h1><small>仅供交易参考</small>
+  return `<div class="row assess-head">${state.workspace ? '' : '<h1>数据评估</h1>'}<small>仅供交易参考</small>
     ${focus?.back ? action('assessment-back', '', back, 'outline') : ''}</div>
     <form class="workspace" autocomplete="off">
       <section class="card setup">
@@ -28,8 +28,8 @@ function setup(state, model, focus) {
         <h3>交易条件</h3>
         <div class="fields">${field('授权用途', 'license', licenses)}${field('交易方式', 'mode', state.chain ? { bundle: modes.bundle } : modes)}
           ${field('交付方式', 'delivery', deliveries)}
-          <label>意向价格（聪）<input name="price" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="80" placeholder="发布时可填"></label></div>
-        ${state.chain ? `<small>最低成交额 ${money(state.chain.minimum)}。${state.chain.offchainListings ?
+          ${amountField('price', '意向价格', '', '发布时可填')}</div>
+        ${state.chain ? `<small>最低成交额 ${money(state.chain.minimum,state.chain)}。${state.chain.offchainListings ?
           '评估和发布挂单均无需上链，挂单签名后立即生效。' : '评估无需上链，发布挂单需支付链上手续费 ' + money(state.chain.lockFee) + '。'}</small>` : ''}
         <div class="publish"></div>
       </section>
@@ -105,6 +105,7 @@ function adviceView(a, canPublish) {
   const lines = [['用途与限制', a.value], ['质量与核验', a.quality], ['摘要建议', a.summary]];
   return `<div class="model-reason"><div class="row"><b>大模型解读</b><small>${esc(a.modelLabel || languageModels[a.model])}</small></div>
     <small>${esc(a.scope)} · 仅供参考，请复核</small>
+    ${a.timings?.length ? `<p class="note">${esc(a.timings.join(' · '))}</p>` : ''}
     ${a.fields.length ? `<p>分析字段${a.fieldCount > a.fields.length ? '（共 ' + a.fieldCount + ' 个，列出前 ' + a.fields.length + ' 个）' : ''} · ${a.fields.map(esc).join('、')}</p>` : ''}
     ${a.measured ? `<p>本机实测 · ${esc(a.measured)}</p>` : ''}
     ${lines.map(([label, text]) => text ? `<p><b>${label}</b>　${esc(text)}</p>` : '').join('')}
@@ -129,7 +130,7 @@ function coverageView(r) {
 
 function reportView(r, { pending, editable, canPublish, ownListing, targeted }) {
   const label = pending ? '基础结果 · AI 计算中' : r.fallback ? '向量 AI 不可用 · 已用基础规则'
-    : r.advice ? '已完成大模型解读' : models[r.model]?.label ?? '基础规则';
+    : r.advice ? (r.llmError ? '仅完成资料解读' : '已完成大模型解读') : models[r.model]?.label ?? '基础规则';
   const q = r.quality, v = r.value;
   const matches = r.matches ? `<div><b>需求匹配</b>${r.matches.map(m =>
     `<div class="match-row"><div>${esc(m.title)}
@@ -143,6 +144,7 @@ function reportView(r, { pending, editable, canPublish, ownListing, targeted }) 
     '<p>暂无匹配结果。可补充数据说明或指定一条需求。</p>'}
     <small>${targeted ? '' : '自动匹配最多显示 5 条。'}相似度不代表成交概率，预算和交付方式须另行核对。</small></div>` : '';
   return `<div class="row"><h3>评估结果</h3><small>${label}</small></div>
+    ${pending ? '<p class="note" data-progress></p>' : ''}
     ${coverageView(r)}
     ${r.llmError ? `<div class="notice">${esc(r.llmError)}</div>` : ''}
     ${r.advice ? adviceView(r.advice, canPublish) : ''}
@@ -157,7 +159,7 @@ function reportView(r, { pending, editable, canPublish, ownListing, targeted }) 
       ${r.alignment != null ? `<p>说明与文件内容的语义相似度 ${r.alignment.toFixed(3)}，仅反映主题一致性。</p>` : ''}
       ${q.metrics.length && canPublish && !r.coverage?.partial ? local('quality', '将质量指标附入说明') : ''}</div>` : ''}
     ${r.safety ? `<div class="${r.safety === 'risk' ? 'notice' : 'note'}">敏感检查${r.coverage?.sampled && r.safety === 'risk' ? '（仅限样本）' : ''} · ${safety[r.safety]}</div>` : ''}
-    ${v ? `<div><b>市场参考</b><small>　中位数 · 按聪计</small>
+    ${v ? `<div><b>市场参考</b><small>　中位数</small>
       <div class="metrics">${price('已确认成交', v.sales)}${price('在售报价', v.asks)}${price('需求预算', v.budgets)}</div>
       <p>成交与报价限相同授权、计费和交付方式。预算参考相同交付方式和相容的用途许可，不能当成交价。</p>
       ${r.references.length ? `<small>参考挂单 · ${r.references.slice(0, 4).map(esc).join('、')}</small>` : ''}</div>` : ''}

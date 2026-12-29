@@ -5,6 +5,7 @@ import { catalog } from '../demo/catalog.js';
 import { assess } from '../src/assessment.js';
 import { setup, reportView } from '../src/assessment-view.js';
 import { rankMarket } from '../src/llm.js';
+import { createConnection } from '../src/connection.js';
 
 const state = { ...fixtures(), did: 'did:demo:alex' };
 const asset = { title: '门店销售数据', summary: '见 https://example.org/x?a=SECRET', fingerprint: 'sha256:' + 'a'.repeat(64) };
@@ -58,6 +59,65 @@ test('不选模型、只查来源或只查隐私均不启动生成。禁用 AI �
   });
   assert.equal(selected.advice.value, '反映销量变化');
   assert.equal(selected.matches, undefined);
+});
+
+test('实测月份不足全年时拒绝模型的完全匹配判断，全年齐全或未指定年份时不预判', async () => {
+  const csv = n => ({ extension: 'csv', text: '月份,销售额\n' +
+    Array.from({length:n}, (_, i) => '2025-' + (i + 1) + ',20').join('\n') });
+  const reply = ({ schema }) => schema.required.includes('C1') ? { C1 } : output;
+  const missing = await run({ source: csv(2) }, reply);
+  assert.match(missing.llmError, /匹配程度”字段格式不符/);
+  assert.equal(missing.matches[0].analysis, undefined);
+  const reasoned = reason => run({ source: csv(2) }, ({schema}) => schema.required.includes('C1')
+    ? { C1: {...C1, fit: '部分符合', reason} } : output);
+  const conflict = await reasoned('记录数覆盖2025年2个月，时间覆盖完整。');
+  assert.match(conflict.llmError, /实测月份覆盖冲突/);
+  assert.equal(conflict.matches[0].analysis, undefined);
+  const valid = await reasoned('2025年只覆盖2个月，未完整覆盖全年。');
+  assert.equal(valid.matches[0].analysis.fit, '部分符合');
+  assert.equal((await run({ source: csv(12) }, reply)).matches[0].analysis.fit, '符合');
+  assert.equal((await run({ source: csv(2), query: '需要月销售额' }, reply)).matches[0].analysis.fit, '符合');
+});
+
+test('同一合成样本的匹配超时、截断、字段错误与中止分别提示，保留资料和规则，不重发原件', async t => {
+  const options = { source: {extension: 'csv', text:'门店,月份,品类,销售额,手机\n私密门店,2025-02,饮料,125,13812345678\n私密门店,2025-03,饮料,,'} };
+  const base = await run({ ...options, llm:'' }, assert.fail);
+  const c = createConnection({ endpoint:'http://127.0.0.1:18081', protocol:'schema', modelId:'qwen2.5-1.5b' });
+  let mode, calls, stage;
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    stage++;
+    assert.equal(ms, 240000);
+    return stage === 2 && mode === 'timeout' ? AbortSignal.abort(new DOMException('PRIVATE', 'TimeoutError')) : new AbortController().signal;
+  });
+  t.mock.method(globalThis, 'fetch', (_, req) => {
+    calls++;
+    if (calls === 2 && mode === 'abort') throw new DOMException('PRIVATE', 'AbortError');
+    const content = calls === 1 ? JSON.stringify(output) : mode === 'length' ? 'PRIVATE' :
+      JSON.stringify({ C1: { ...C1, fit:'部分符合', gap: false } });
+    return Response.json({choices:[{ finish_reason:calls === 2 ? mode : 'stop', message:{content} }]});
+  });
+  for (const [caseName, expected] of [['timeout', /超时/], ['length', /截断/], ['stop', /待核实问题”字段格式不符/], ['abort', /中止/]]) {
+    calls = stage = 0;
+    mode = caseName;
+    const result = await run(options, c.generate);
+    assert.match(result.llmError, expected);
+    assert.match(result.llmError, /需求匹配耗时 [\d.]+ 秒/);
+    assert.doesNotMatch(result.llmError, /PRIVATE|私密门店|13812345678/);
+    assert.deepEqual(result.matches, base.matches);
+    assert.equal(result.advice.value, output.value);
+    assert.equal(calls, caseName === 'timeout' ? 1 : 2);
+  }
+});
+
+test('资料和需求单独计时，线上维持 120 秒上限，计时不写入卖家自评', async t => {
+  const limits = [], progress = [];
+  t.mock.method(AbortSignal, 'timeout', ms => { limits.push(ms); return new AbortController().signal; });
+  const response = await run({progress:text => progress.push(text)}, ({schema}) =>
+    schema.required.includes('C1') ? { C1 } : output);
+  assert.deepEqual(limits, [120000, 120000]);
+  assert.match(progress.join(' '), /正在进行资料解读.*正在进行需求匹配/);
+  assert.match(reportView(response, {}), /资料解读 [\d.]+ 秒 · 需求匹配 [\d.]+ 秒/);
+  assert.doesNotMatch(response.advice.draft, /秒|需求匹配/);
 });
 
 test('买家对照本人开放需求，挂单只使用公开描述，显式标注未核验的卖家口径', async () => {

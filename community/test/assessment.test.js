@@ -42,7 +42,7 @@ test('指定目标即使不合条件也展示差异，手写需求沿用广场�
   assert.deepEqual(target.matches[0].issues, ['交付方式不符', '超出预算']);
   const manual = query => run(['match'], { query });
   assert.deepEqual((await manual('华东便利店 预算不超过 1500 聪')).matches[0].issues, []);
-  assert.deepEqual((await manual('预算 1499')).matches[0].issues, ['不符合价格条件']);
+  assert.deepEqual((await manual('预算 0.00001499 测试币')).matches[0].issues, ['不符合价格条件']);
   assert.deepEqual((await manual('火星地表岩石')).matches[0].hits, []);
   const s = { ...state, demands: [{ ...state.demands[0], expiresAt: 1 }] };
   const expired = await assess(s, { terms, asset, targetId: 'd1', checks: new Set(['match']) });

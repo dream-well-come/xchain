@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { render } from '../src/views.js';
+import { render, fundingProgress } from '../src/views.js';
 import { dialog } from '../src/dialogs.js';
 import { setup } from '../src/assessment-view.js';
 import { orderOf, pendingSales } from '../src/transfer.js';
@@ -17,6 +17,46 @@ function fixture() {
       amount: listing.price, commission: '100000', sellerNet: '900000', lockFee: '50000', settleFee: '50000' }] };
 }
 
+test('各市场页展示当前 DID 和团队钱包可用余额，隔离链显示协议余额，访客仅显示连接入口', () => {
+  const s = fixture();
+  s.trades = [];
+  const did = '12345678'+'a'.repeat(50)+'abcdef';
+  for (const team of [true,false]) {
+    Object.assign(s.chain, {plugin:true, team, isolated:!team, protocolBalance:'100000',
+      walletAccount:team ? 'daily' : undefined, walletAvailable:team ? '10000000000' : undefined});
+    for (const tab of ['plaza','demands','trades']) {
+      const header = () => render(s, { tab }).split('</header>')[0];
+      s.did = did;
+      s.chain.guest = false;
+      const signed = header();
+      assert.ok(signed.includes('data-wallet-did title="'+did+'">DID 12345678…abcdef'));
+      if (team) {
+        assert.match(signed,/data-wallet-balance>可用 100 测试币/);
+        assert.doesNotMatch(signed,/协议余额/);
+      } else assert.match(signed,/协议余额 0\.001 测试币/);
+      s.did = 'visitor';
+      s.chain.guest = true;
+      const guest = header();
+      assert.match(guest,/连接钱包/);
+      assert.doesNotMatch(guest,/data-wallet-did|12345678|data-wallet-balance|协议余额|可用 100/);
+    }
+  }
+});
+
+test('团队钱包区分未升级、同步中、待核对与确认可用为零', () => {
+  const s = fixture();
+  Object.assign(s.chain, {plugin:true, team:true, isolated:false, guest:false, protocolBalance:'0'});
+  const header = () => render(s, {tab:'plaza'}).split('</header>')[0];
+  assert.match(header(),/升级钱包查看余额/);
+  Object.assign(s.chain,{walletAccount:'daily',walletAvailable:null});
+  assert.match(header(),/余额同步中/);
+  s.chain.balanceIssue = '连接失败';
+  assert.match(header(),/余额待核对/);
+  assert.doesNotMatch(header(),/协议余额|可用 0 测试币/);
+  Object.assign(s.chain,{balanceIssue:'',walletAvailable:'0'});
+  assert.match(header(),/可用 0 测试币/);
+});
+
 test('RC2 隔离链才可切换身份，发布、评估和需求展示支持的方式与金额下限', () => {
   const s = fixture();
   const header = () => render(s, { tab: 'trades' }, true);
@@ -27,11 +67,11 @@ test('RC2 隔离链才可切换身份，发布、评估和需求展示支持的�
   for (const body of [setup(s, null), dialog(s, 'list'), dialog(s, 'demand')]) {
     assert.doesNotMatch(body, /按次付费|只给结果/);
     assert.match(body, /付款换钥匙/);
-    assert.match(body, /103,827 聪/);
+    assert.match(body, /0\.00103827 测试币/);
   }
   assert.doesNotMatch(dialog(s, 'review', 'T'), /提交评价/);
   for (const body of [dialog(s, 'list'), dialog(s, 'statement', 'L')]) {
-    assert.match(body, /链上手续费.*50,000 聪/);
+    assert.match(body, /链上手续费.*0\.0005 测试币/);
   }
 });
 
@@ -55,7 +95,7 @@ test('链下发布、编辑和撤销免挂单手续费，历史交易和已响�
     assert.doesNotMatch(html, /链上手续费|等待确认/);
   }
   assert.match(dialog(s, 'details', 'L'), /链下签名/);
-  assert.match(dialog(s, 'statement', 'L'), /链上手续费.*50,000 聪/);
+  assert.match(dialog(s, 'statement', 'L'), /链上手续费.*0\.0005 测试币/);
   s.did = 'b';
   assert.doesNotMatch(page(), /data-action="withdraw"/);
   assert.match(dialog(s, 'buy', 'L'), /成交条款摘要随备款交易上链/);
@@ -86,6 +126,25 @@ test('交易详情和对账仅在存在成交存证时展示摘要和交易号�
   assert.match(render(s, {tab:'trades'}), /拒绝订单/);
   assert.equal(orderOf(s, t.id).role, 'seller');
   assert.deepEqual(pendingSales(s), []);
+});
+
+test('原备款上链才开放继续锁款，撤块、换单、取消或账户变化暂停', () => {
+  const s = fixture(), t = s.trades[0], txId = 'a'.repeat(64);
+  Object.assign(t,{fundingPending:true, termsTxId:txId, fundingHeight:0});
+  const card = () => render(s,{tab:'trades'});
+  assert.match(card(), /等待链上确认/);
+  assert.match(card(), /查看备款进度/);
+  assert.doesNotMatch(card(), /已确认 #|>继续锁款</);
+  assert.equal(fundingProgress(t, txId).disabled,true);
+  t.fundingHeight = 120;
+  assert.match(card(), /备款已确认 #120/);
+  assert.match(card(), />继续锁款</);
+  assert.equal(fundingProgress(t, txId).disabled,false);
+  assert.match(fundingProgress(t, txId).text,/#120/);
+  for (const invalid of [null, ...[{status:'failed'}, {status:'locked'}, {accountNotice:'换钥'},
+    {fundingPending:false}, {termsTxId:'b'.repeat(64)}, {fundingHeight:0}, {fundingHeight:undefined},
+    {fundingHeight:'120'}].map(x=>({...t,...x}))])
+    assert.equal(fundingProgress(invalid, txId).disabled,true);
 });
 
 test('备款待确认仅提示在原单继续，不能冒充退款、锁款或成交', () => {
@@ -136,7 +195,7 @@ test('批量发送排除不属于卖家的订单、非待发送状态及挂单�
 test('RC2 下单前展示两次费用、领取及退款窗口，拒绝过小报价及代理签字', () => {
   const s = fixture();
   const confirm = () => dialog(s, 'buy', 'L');
-  for (const expected of ['创建订单', '不扣款', '900,000 聪', '100,000 聪', '1,100,000 聪', '第 6 至 36 块', '第 37 块']) {
+  for (const expected of ['创建订单', '不扣款', '0.009 测试币', '0.001 测试币', '0.011 测试币', '第 6 至 36 块', '第 37 块']) {
     assert.ok(confirm().includes(expected));
   }
   s.identities[0].ownerDid = 'owner';
@@ -147,7 +206,7 @@ test('RC2 下单前展示两次费用、领取及退款窗口，拒绝过小报�
   assert.doesNotMatch(confirm(), /创建订单/);
 });
 
-test('RC2 资金与文件分别展示，有效领取后可核验，签收后可评价，撤块只保留下载', () => {
+test('RC2 资金与文件分别展示，有效领取后买家可先评，签收后双方可评，撤块只保留下载', () => {
   const s = fixture(), t = s.trades[0];
   const card = (did = 'b') => render({ ...s, did }, { tab: 'trades' });
   assert.match(card(), /接收数据/);
@@ -170,11 +229,13 @@ test('RC2 资金与文件分别展示，有效领取后可核验，签收后可�
     settlement: 'claimed', firstClaim: 112, lastClaim: 142, firstRefund: 143 });
   assert.match(card(), /货款已结清 · 原件未核验/);
   assert.match(card(), /核验原件/);
-  assert.doesNotMatch(card() + card('s'), /评价对方/);
+  t.delivered = false;
+  assert.match(card(), /未签收评价/);
+  assert.doesNotMatch(card('s'), /data-action="review"/);
   t.delivered = true;
   assert.match(card(), /评价对方/);
   assert.match(card('s'), /评价对方/);
-  assert.match(dialog(s, 'review', 'T'), /链上手续费.*50,000 聪/);
+  assert.match(dialog(s, 'review', 'T'), /链上手续费.*0\.0005 测试币/);
   const details = dialog(s, 'trade', 'T');
   for (const value of [t.lockTxId, t.txId, t.lockBlockHash, t.blockHash, '112 至 142', '143', '112 / 3']) {
     assert.ok(details.includes(value));
@@ -193,7 +254,7 @@ test('原权限独立于当前身份，分别展示退款四项、剩余区块�
     permissions: { claimant: '<A>', refundSigner: 'B', refundDestination: 'C', refundController: 'D' } });
   const detail = () => dialog(s, 'trade', t.id);
   const page = () => render(s, { tab: 'trades' });
-  for (const expected of ['领取方', '&lt;A&gt;', '退款签字方', '退款原址', '原址控制人', '1,150,000 聪',
+  for (const expected of ['领取方', '&lt;A&gt;', '退款签字方', '退款原址', '原址控制人', '0.0115 测试币',
     '距离领取截止还有 26 个区块', '保存退款凭据']) assert.ok(detail().includes(expected), expected);
   assert.doesNotMatch(dialog({ ...s, did: 's' }, 'trade', t.id), /保存退款凭据/);
   t.status = 'refundable';

@@ -1,44 +1,97 @@
-# MindPack 与 DataSovereign 社区本地对接
+# MindPack 与第三方工具的数据市场交接
 
-社区源码包附带 [MindPack 适配补丁](mindpack/mindpack-165b838.patch)和 [MindPack 的 MIT 许可证](mindpack/LICENSE)。补丁适用于[接入数据市场和区块链分支](https://github.com/chocolateJL/mindpack/tree/接入数据市场和区块链)的 [165b838](https://github.com/chocolateJL/mindpack/commit/165b8388117e04ec29b676864f500c740f4de903) 提交。该提交提供经验库存取与脱敏导出，未包含 `src/xchain`、链上 Bridge、上架代理与 `.mpenc`。本次适配沿用原有导出功能。只需手动选择文件时，可直接使用社区，无需安装 MindPack。
+MindPack 是可选外部工具。独立社区可接收工具交接的草稿，支持预览、评估后发布、直传与错时交付。请从工具端主动发起交接。没有安装工具时仍可直接选文件、打开数据评估和进行交易。
 
-## 安装 MindPack 适配补丁
+## 团队链 HTTPS 社区与自建工具
 
-使用 Git、Node.js 22.13.1 或更新版及 npm。在社区源码包根目录运行以下命令，将 MindPack 安装在与 `community/` 并列的新目录 `mindpack/`。已有应用过此补丁的本地联调副本时，跳过克隆和补丁步骤。已有自定义市场代码时，按下文的交接格式合并。
+社区只接收数据集**草稿**。账户身份来自社区当前会话，卖家在社区预览并确认，钱包独立核对和签名。工具不需要钱包服务、SSH、数据库口令或社区 Cookie。接入该接口不会新增交易方式，也不会改变现有抽样、传输、评价和结算流程。
 
-```sh
-git clone https://github.com/chocolateJL/mindpack.git mindpack &&
-  git -C mindpack checkout --detach 165b8388117e04ec29b676864f500c740f4de903 &&
-  git -C mindpack apply --check ../community/mindpack/mindpack-165b838.patch &&
-  git -C mindpack apply ../community/mindpack/mindpack-165b838.patch
-```
+### 配置社区与本机 MindPack
 
-应用成功后，在社区源码包根目录编译 MindPack。
+按[站点接入说明](SYNC.md#站点接入)准备外部套件、钱包和节点，并在社区服务器的启动环境中设置站点来源。以下为示例域名，请换成实际站点。
 
 ```sh
-npm --prefix mindpack ci && npm --prefix mindpack run build
+export WEB3AI_PUBLIC_ORIGIN=https://market.example.org
 ```
 
-## 本机使用
+社区从同源 `GET /api/seed-config` 读取接入规则。开发者可按默认规则自行接入，无需向站长登记。
 
-1. 在社区源码包根目录运行 `node community/demo/server.js` 启动轻量演示，使用端口 4173。要测试 RC2，按 [RC2 环境说明](rc2/README.md)配置后运行 `PORT=4178 node community/rc2/server.mjs --isolated "$BIN"`。请勿将测试用演示身份用于真实资料。
-2. 在社区源码包根目录另开终端，运行 `node mindpack/dist/cli.js serve --port 4789`，打开 [本机 MindPack](http://127.0.0.1:4789/)。交接只接受该地址，使用 `localhost` 或其他端口会导致来源检查失败。
-3. 在「连接与外发 → 上架到社区」选择已审核、授权脱敏分享的经验。单选生成一份，勾选多条生成合集。希望分开销售时逐份发布并使用同一公开合集标签。广场按该标签筛选。RC2 按包结算，不支持链上按次计费。
-4. 确认本机的 4173 或 4178 正在运行可信的社区服务。点击「交接已选经验」。新页面显示卖家身份、标题、摘要、授权、价格、指纹和下载 ZIP 入口。确认发布前可取消。保留精确 ZIP，便于更换设备后重新关联。新挂单可单独改标题，复用已登记资产。相同指纹不能覆盖资产元数据。
-5. 如要公开内容，勾选「从原数据抽样展示」并核对预览。默认关闭。原件最多 32 MiB 可抽样，样本最多 2 MiB。整包优先读 Markdown 等正文行，其次取 JSON 非空行，只有不可读内容时才展示十六进制。样本可被所有人读取。完整脱敏包包括技能和轨迹，请自行核对有权分享的内容。也可在「数据评估」直接选择备份 ZIP 再评估。
-6. 点击确认后，社区核对指纹，写入当前浏览器的加密副本，再登记资产和提交挂单。RC2 普通挂单由卖家在链下签名，社区保存后立即可见，无需出块或挂单费。保留社区页面即可维持在线心跳。清除站点数据、更换浏览器、主机名或端口后可能需要重新关联原件。买家只能在付款前查看公开材料，不会自动得到整包。
+| 服务器环境变量 `WEB3AI_TOOL_ORIGINS` | 交接规则 |
+| --- | --- |
+| 未设置 | 本机 MindPack 可直接交接草稿。其他独立 HTTPS 工具每次均需用户核对完整来源并点击「仅本次接收」。 |
+| 显式设置，例如 `http://127.0.0.1:4789,https://data.example.org` | 仅允许列出的工具直接交接草稿。其他来源无法申请临时接收。 |
+| 显式设置为空字符串 | 关闭所有工具交接，包括本机 MindPack。 |
+
+工具和社区分别部署。每个 HTTPS 来源仅含小写域名，不带路径、端口、通配符、用户信息或末尾斜杠。交接由工具主动打开独立社区窗口，双方需保留跨来源 `window.opener` 直到握手。无需开放跨域 API，也不要向互联网暴露 MindPack 本机服务。
+
+使用 MindPack 的种子用户在**自己的电脑**上安装 Node.js 22 和工具依赖，在包含 `mindpack/` 的配套源码目录运行下列命令。不要同时设置旧的 `WEB3AI_MARKET_PORT`。
+
+```sh
+npm --prefix mindpack ci
+npm --prefix mindpack run build
+WEB3AI_PUBLIC_ORIGIN=https://market.example.org node mindpack/dist/cli.js serve --port 4789
+```
+
+浏览器打开 [本机 MindPack](http://127.0.0.1:4789/)，在「连接与外发 → 上架到社区」核对唯一显示的目标域名。仅勾选已审核、授权脱敏分享的经验。服务在本机再次检查授权，清除来源会话标识和来源文件哈希。请自行复核标题、正文、轨迹、文件名、公开摘要和样本是否留有敏感信息。
+
+### 开发第三方工具
+
+将[无依赖 ES 模块](integration/tool-handoff.mjs)随工具站点发布，在自己的页面设置一个 `id="share"` 的按钮。从用户点击事件调用，避免被浏览器拦截。社区地址使用工具自身受信任的固定配置，不从外部请求或地址栏动态拼接。
+
+```js
+import { handoffDataset } from './tool-handoff.mjs';
+
+document.querySelector('#share').addEventListener('click', async () => {
+  try {
+    const receipt = await handoffDataset('https://market.example.org', {
+      asset: { title: '示例数据集', summary: '已人工核对的合成数据', tags: ['示例'], level: 'processed' },
+      members: [new File(['name,value\nexample,1'], 'data.csv')],
+      listDraft: { price: '1000000', license: 'use' },
+    });
+    console.log(receipt.status, receipt.listingId ?? receipt.txId);
+  } catch (error) {
+    console.warn(error.message);
+  }
+});
+```
+
+- 提供 `members` 或提供单个 `file` 和 `asset.fingerprint`。文件名是包内相对路径，不能带本机绝对路径。已有整包须符合 `dataset-v1`。社区在浏览器中复查目录、内容和指纹，按已有规则核对授权。
+- `price` 是最小单位的正整数字符串。可传 `sampleRate` 以沿用社区抽样预览流程，省略时默认不展示样本。外部工具不能传入样本文本代替社区抽样，用户确认公开的样本所有人均可读取。
+- 浏览器使用 `#handoff=<nonce>&tool=<URL 编码的工具来源>`。省略 `tool` 时只尝试配对本机 MindPack。片段只能声明期望的来源。接收页清除片段和窗口引用，按站点配置决定是否先询问用户。用户应将弹窗中的完整来源与原工具地址栏逐字核对，取消或超时不会向工具发送握手。每次同意仅对这次交接有效。社区仅向指定来源的原窗口传递一次性端口，工具核对社区窗口、站点、随机值及端口后才发送草稿。60 秒内未握手、回执超时或窗口关闭时，先查挂单状态再重试。
+- 草稿原件通过浏览器一次性消息通道交给社区页面，协议不通过 HTTP 上传原件。**接收方网页代码可以读取明文**，因此双方都应只信任经核对的来源。确认发布后，原件副本在当前浏览器本地加密保存。公开字段、公开样本和成交交付按下文规则处理。工具仅收到处理状态和可能的公开挂单或交易编号。交接通道不发送 DID、钱包资料或交易批准权限。公开挂单或交易编号可用于查阅相应公开记录及其发布者。
+
+## 本机市场启动
+
+安装配套版本的 MindPack，使用 Node.js 22.13.1 或更新版本。在社区根目录运行 `node community/demo/server.js`。另在含有 `mindpack/` 的套件源码根目录执行以下命令。
+
+```sh
+npm --prefix mindpack ci
+npm --prefix mindpack run build
+WEB3AI_MARKET_PORT=4173 node mindpack/dist/cli.js serve --port 4789
+```
+
+使用 `127.0.0.1` 访问两端。市场与工具端口配对为 4173 与 4789、4178 与 4789、4179 与 4788、4197 与 4797。只启动一组配对。使用独立的 `MINDPACK_HOME` 目录可隔离测试资料。既有旧分支可参考[历史适配补丁](mindpack/mindpack-165b838.patch)。
+
+## 上架一份或多份经验
+
+1. 在同一浏览器配置中打开市场和 MindPack，确认市场使用的卖家身份。用演示身份时只选用测试资料。
+2. 在「连接与外发 → 上架到社区」选择已审核、允许脱敏分享的经验。勾选多条会合为一包。分开销售时可逐份发布并填写相同的公开合集标签，方便买家筛选。
+3. 核对正文、技能和轨迹中有权分享的内容，再点击「交接已选经验」。允许浏览器打开社区窗口。社区接收原件后显示草稿，供卖家核对标题、摘要、授权、价格和指纹。确认发布前可取消。
+4. 建议点击「下载本次原件 ZIP」保存精确副本。更换设备、浏览器、主机名或端口，或清除站点数据后，可能需要重新关联原件。相同指纹可复用已登记资产，新挂单可另设标题。
+5. 如需展示样本，勾选「从原数据抽样展示」并核对预览。默认关闭。可抽样原件上限为 32 MiB，样本上限为 2 MiB。样本可被所有人读取。
+6. 点击确认后，社区核对指纹，写入当前浏览器的加密副本，再登记资产和提交挂单。RC2 普通挂单由卖家在链下签名。请保留社区页面以维持在线心跳。买家付款前只能查看公开材料。
 
 ## 两条原件交付路径
 
-- **实时直传**沿用 WebRTC。买家下单并开始接收，卖家选择「连接并发送」。同一浏览器已有原件副本时无需重新选文件。
-- **错时交付**仅对 RC2 的 `delivery=key` 且指纹为 `dataset-v1` 的订单开放。买家在「接收数据 → 云盘密文」登记本机公钥后可离开。卖家收到提醒，在「发送数据 → 云盘密文」下载本单 `.dsenc`，自行上传到可供买家下载的存储，填写 HTTPS 分享地址并签单。请勿上传原件。买家收到提醒后用原浏览器再次选择「云盘密文」，下载并选回文件。核验长度、密文摘要和专属包后，买家才可确认锁款。卖家可以离线，节点、社区和独立领款服务须可用。锁款前若丢失接收设备，可取消重下。分享地址失效时，卖家可用原设备重发同一密文的新地址，买家将收到新提醒。重复提交完全相同的密封包不会重复提醒。相同地址重新加密也会生成新的密封包。
-- 两条路径都沿用逐单加密、签单和托管。买家确认锁款时，成交条款摘要随备款交易上链。若需等待备款确认，确认后在原订单点「继续锁款」。买家在结清后解密、核对原件指纹并签收，然后才能评价。密文下载地址与专属包用 P-256 协商的密钥加密，明文地址不写入挂单、订单快照或链上记录。实现见 [cloud.js](src/cloud.js) 和 [cloud.py](rc2/cloud.py)。`.dsenc` 是社区格式。当前未验证 MindPack X25519 封包的互读，也未自动登录网盘或提供文件托管。仅售卖网址仍使用原有 `link-v1`。
+- **实时直传**沿用 WebRTC。买家创建订单，双方保持社区在线，RC2 自动配对并传输密文，卖家按钱包提示核对签单。同一浏览器已有原件副本时无需重新选文件。
+- **错时交付**仅对 RC2 的 `delivery=key` 且指纹为 `dataset-v1` 的订单开放。买家在「传输选项 → 云盘密文」登记本机公钥后可离开。卖家收到提醒，在「传输选项 → 云盘密文」下载本单 `.dsenc`，自行上传到可供买家下载的存储，填写 HTTPS 分享地址并签单。请勿上传原件。买家收到提醒后用原浏览器再次选择「云盘密文」，下载并选回文件。核验长度、密文摘要和专属包后，买家才可确认锁款。卖家可以离线，节点、社区和独立领款服务须可用。锁款前若丢失接收设备，可取消重下。分享地址失效时，卖家可用原设备重发同一密文的新地址，买家将收到新提醒。重复提交完全相同的密封包不会重复提醒。相同地址重新加密也会生成新的密封包。
+- 两条路径都沿用逐单加密、签单和托管。买家确认备款时，成交条款摘要随备款交易上链。若需等待备款确认，确认后在原订单点「继续锁款」。买家在结清后解密、核对原件指纹并签收，然后才能评价。密文下载地址与专属包用 P-256 协商的密钥加密，明文地址不写入挂单、订单快照或链上记录。实现见 [cloud.js](src/cloud.js) 和 [cloud.py](rc2/cloud.py)。`.dsenc` 是社区格式。当前未验证 MindPack X25519 封包的互读，也未自动登录网盘或提供文件托管。仅售卖网址仍使用原有 `link-v1`。
 
 ## 已有客户端如何交接
 
-社区保持 HTTP 同源检查和宿主会话。补丁只增加 MindPack 自己的同源 `POST /api/xchain/community/pack`，接收所选经验编号数组 `{ids}`，在服务端复核授权，调用原有的外发泛化脱敏，移除源会话编号和源文件哈希，按白名单以 multipart 返回成员。临时导出目录用后清理。大包还受本机磁盘、内存和浏览器配额限制。传输上限为含目录的 2 GiB，超大合集建议拆分。
+社区保持 HTTP 同源检查和宿主会话。MindPack 的同源接口 `POST /api/xchain/community/pack` 接收所选经验编号数组 `{ids}`，在服务端复核授权，调用原有的外发泛化脱敏，移除源会话编号和源文件哈希，按白名单以 multipart 返回成员。临时导出目录用后清理。大包还受本机磁盘、内存和浏览器配额限制。传输上限为含目录的 2 GiB，超大合集建议拆分。
 
-1. 在 `http://127.0.0.1:4789` 的用户点击事件里产生随机 32 位小写十六进制串 `nonce`，打开 `社区地址/#handoff=<nonce>`。仅向用户选择的本机可信社区发送。nonce 只用于一次交接，不能作为登录凭据。
+1. 在配对的 MindPack 来源（简化版为 `http://127.0.0.1:4788`）的用户点击事件里产生随机 32 位小写十六进制串 `nonce`，打开 `社区地址/#handoff=<nonce>`。仅向用户核对过的可信社区发送。nonce 只用于一次交接，不能作为登录凭据。
 2. [接收页](src/handoff.js)清除片段，向指定来源的原窗口发送 `{type:"ds-ready/1",nonce}` 并转交一个 MessagePort。发送方检查来源、窗口引用、消息类型、nonce 和端口数量，移除监听器。仅在该端口发一次草稿，接收等待上限为 60 秒。该方式适用于浏览器和能打开本机网页的客户端，无需向第三方授予代签权限。
 3. 已拥有 ZIP 时，直接传以下结构化克隆对象。没有 ZIP 时用 `members: File[]` 代替 `file`，每个 File 的 name 为合法相对路径，此时可省略预期指纹。社区调用同一份 datasetFile 确定性打包。传单个 ZIP 时必须提供精确预期指纹，格式、CRC 或指纹不符会拒绝。
 
@@ -51,7 +104,7 @@ port.postMessage({
 })
 ```
 
-`listDraft` 和 `sampleRate` 可省略。指定比例时由社区从原件生成预览，外部样本文本不会自动发布。身份从当前社区会话取得。普通发布的社区回执为 `{status:"saved", listingId}`。为兼容旧版 MindPack，交接端口将其转为 `{status:"confirmed", listingId}`，表示社区已保存挂单，无链上交易号。导入或复用已有的有效链上挂单时，端口返回 `{status:"confirmed", txId}`。其他结果按 `status` 处理。未收到结果时先查社区，避免重复提交。
+`listDraft` 和 `sampleRate` 可省略。`listDraft.price` 使用最小单位的正整数字符串。上例的 `1000000` 在市场显示为 0.01 测试币，换算规则见 [coins.js](src/coins.js)。指定比例时由社区从原件生成预览，外部样本文本不会自动发布。身份从当前社区会话取得。普通发布的社区回执为 `{status:"saved", listingId}`。为兼容旧版 MindPack，交接端口将其转为 `{status:"confirmed", listingId}`，表示社区已保存挂单，无链上交易号。导入或复用已有的有效链上挂单时，端口返回 `{status:"confirmed", txId}`。其他结果按 `status` 处理。未收到结果时先查社区，避免重复提交。
 
 原始数据传 `asset.level = "raw"`，已整理经验传 `"processed"`。省略等级时复用已登记等级，新资产默认已整理。若提供的等级与已有资产冲突，交接会停止。
 
@@ -59,9 +112,9 @@ port.postMessage({
 
 ## 复测
 
-在社区源码包根目录按 [RC2 环境说明](rc2/README.md)配置 SDK、节点路径、Chrome 与 Playwright。完成上述编译，停止刚才启动的演示和 MindPack，保证 4173 和 4789 空闲。以下脚本使用临时经验库、分支自带的示例、隔离链和独立浏览器上下文。错时测试通过本地文件模拟云盘存取。
+按 [RC2 环境说明](rc2/README.md)准备 SDK、隔离链节点、Chrome 和 Playwright。将 `MINDPACK_DIR` 设为配套版本已编译的 MindPack 目录，确认 4178 和 4789 空闲。两条命令使用临时用户目录和示例经验，分别验证 WebRTC 直传与本机模拟网盘交付。
 
 ```sh
-node community/verify-mindpack.cjs "$BIN" ./mindpack
-node community/verify-mindpack.cjs "$BIN" ./mindpack --cloud
+node community/verify-mindpack.cjs "$BIN" "$MINDPACK_DIR"
+node community/verify-mindpack.cjs "$BIN" "$MINDPACK_DIR" --cloud
 ```

@@ -1,3 +1,5 @@
+import { parseCoins } from './coins.js';
+
 // 这里只声明可选模型的展示名称和筛选参数，不加载推理库。
 export const models = {
   'bge-small-zh-v1.5': { label: 'BGE Small 中文 v1.5', threshold: 0.535, gap: 0.10 },
@@ -24,18 +26,31 @@ export function keywords(text) {
   return [...words];
 }
 
-const budget = /((?:最低|最高)?(?:预算|价格) *:? *)?(?:(不低于|不超过|不高于|至少|最多|>=|<=) *)?(\d+)(?: *(聪))?(?: *(以上|以下|以内))?/g;
+// 匹配完整数值后再校验。超精度、错误分组或科学计数法都不能截成另一笔金额。
+const budget = /(?:((?:最低|最高)?(?:预算|价格|价位)|最低价|最高价) *:? *)?(?:(不低于|不超过|不高于|至少|最多|>=|<=|≥|≤) *)?([+-]?(?:\d+(?:[.,]\d+)*|\.\d+)(?:e[+-]?\d+)?)(?: *(测试币|聪))?(?: *(以上|以下|以内))?/g;
+
+function searchAmount(number, unit) {
+  if (number.includes(',') && !/^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?$/.test(number)) return null;
+  const digits = number.replaceAll(',', '');
+  // 旧查询只有显式指定最小单位时才沿用整数语义。
+  if (unit === '聪') return /^\d+$/.test(digits) ? BigInt(digits) : null;
+  try { return BigInt(parseCoins(digits)); }
+  catch { return null; }
+}
 
 export function candidates(items, query, asset) {
   // 资产说明中的价格是资料内容，不是预算指令。
   if (asset) return { items, text: normalize([asset.title, ...(asset.tags ?? []), asset.summary].join(' ')) };
-  const input = normalize(query).replace(/\s+/g, ' ').replace(/(\d),(?=\d{3}\b)/g, '$1');
+  const input = normalize(query).replace(/\s+/g, ' ');
   const limits = [];
-  const text = input.replace(budget, (raw, label, op, digits, unit, suffix) => {
-    if (!label && !op && !unit && !suffix) return raw; // 年份等普通数字保留为关键词
-    const amount = BigInt(digits);
-    const minimum = /最低|不低于|至少|>=|以上/.test(raw);
-    limits.push(value => minimum ? value >= amount : value <= amount);
+  const text = input.replace(budget, (raw, label, op, digits, unit, suffix, offset) => {
+    // 日期、评分、样本数量以及未指明金额的数字均保留为关键词。
+    if (!label && !unit && !(raw === input && (op || suffix))) return raw;
+    if (!unit && /^(?:\s*(?:年|月|日|季度|天|条|行|份|个|万|亿|元|%|分|岁|小时|[-/:]\d))/.test(input.slice(offset + raw.length))) return raw;
+    if (!label && !op && /[\w./]/.test(input[offset - 1] ?? '')) return raw;
+    const amount = searchAmount(digits, unit);
+    const minimum = /最低|不低于|至少|>=|≥|以上/.test(raw);
+    limits.push(value => amount !== null && (minimum ? value >= amount : value <= amount));
     return ' ';
   }).replace(/^[\s,。;、]+|[\s,。;、]+$/g, '');
   if (!limits.length) return { items, text: input };

@@ -1,12 +1,12 @@
-# DataSovereign 社区 V1.1.6
+# DataSovereign 独立社区 V1.1.7
 
 卖家可评估并发布数据，买家可按用途、交付方式和预算筛选，双方可交易原件、加密链接或分析结果。AI 可选。
 
-[V1.1.5 → V1.1.6 修正项与测试报告](community/V1.1.6.md) · [快速开始](community/QUICKSTART.md) · [功能与接口](community/README.md) · [RC2 接入与复验](community/rc2/README.md)
+[V1.1.7 更新与测试报告](community/SYNC.md) · [原 V1.1.6 发布报告](community/V1.1.6.md) · [快速开始](community/QUICKSTART.md) · [功能与接口](community/README.md) · [RC2 接入与复验](community/rc2/README.md)
 
-V1.1.6 支持卖家在社区签名发布、修改和撤销普通挂单，立即生效，免挂单费。买家确认锁款时，成交条款摘要随备款交易上链。新版本还加强了含费预算校验，在需求响应中明确展示计费方式。
+V1.1.7 在独立社区 V1.1.6 的基础上同步了合版简版 V0.9.3 和服务器版 V0.8.2 的社区代码。保留「数据评估」页签、广场卡片评估、需求响应比对和评估后发布，也可以从「发布数据」直接上架。普通挂单在社区签名后生效。买家确认付款时，成交条款摘要随备款交易上链。
 
-继续支持 [MindPack 经验包交接与错时交付](community/MINDPACK.md)和[导入外部签发的链上挂单](community/rc2/RECORD.md)。社区源码包附带 MindPack 适配补丁，使用时单独安装 MindPack。上版变化见 [V1.1.5 版本报告](community/V1.1.5.md)。
+新版支持[自动传输与多人私聊](community/PEERS.md)、购买备份、原单续传和[外部工具交接](community/MINDPACK.md)。RC2 买家结清后可先评，卖家在签收或买家首评后可评。插件模式采用双盲互评。升级前请备份完整社区数据库和浏览器本机资料。
 
 ## 本机演示
 
@@ -22,4 +22,4 @@ node community/demo/server.js
 
 RC2 模式使用独立的本机节点和 Python SDK。请按[环境说明](community/rc2/README.md)核对候选 SDK 文件摘要和运行依赖。源码包不含节点、SDK 安装包、模型权重、钱包或账户凭据。
 
-当前仅供测试。付款前尚无独立的完整验包证明，已交付的文件无法通过撤块或退款收回。请使用测试币和无敏感信息的测试数据。
+当前仅供测试。普通文件的钥匙关联证明不能保证文件内容、质量或权属，已交付的文件无法通过撤块或退款收回。请使用测试币和无敏感信息的测试数据。

@@ -56,7 +56,7 @@ async function verify() {
     assert.match(await modal.innerText(), /4\.79 \/ 5/);
     assert.equal(await modal.locator('.note').count(), 4);
     await page.keyboard.press('Escape');
-    await search('华东 预算 1500');
+    await search('华东 预算 0.000015');
     await click('2025 华东便利店销售明细');
     await click('发布声明', modal);
     await field('text').fill('来源说明');
@@ -68,19 +68,24 @@ async function verify() {
     await click('发布需求');
     await field('title').fill('门店调研');
     await field('summary').fill('需要实地调研记录');
-    await field('budget').fill('800');
+    await field('budget').fill('0.000008');
     await submit();
     await switchTo('zhou');
     await click('数据广场');
     await click('发布数据');
-    await field('fingerprint').selectOption('demo:cd1f5c51');
+    await click('选择新文件或评估数据', modal);
+    const setup = page.locator('.workspace');
+    await setup.locator('[name=kind]').selectOption('asset');
+    await setup.locator('[name=record]').selectOption({ label:'电商商品图像样本' });
+    await click('去社区发布', setup);
+    assert.equal(await field('fingerprint').inputValue(), 'demo:cd1f5c51');
     assert.equal(await field('summary').inputValue(), '');
     await field('summary').fill('手写的门店调研摘要');
-    await field('price').fill('750');
+    await field('price').fill('0.0000075');
     await submit();
     await click('需求广场');
     await page.getByRole('heading', { name: '需求广场', exact: true }).waitFor();
-    await search('调研 预算 800 以上');
+    await search('调研 预算 0.000008 以上');
     assert.equal(await page.locator('.card').count(), 1);
     await click('响应需求');
     await click('提交响应', modal);
@@ -105,7 +110,10 @@ async function verify() {
     assert.match(await first.innerText(), /公开回复.*谢谢/);
     await click('数据广场');
     await click('发布数据');
-    await modal.locator('summary').click();
+    await modal.locator('[data-source-file]').setInputFiles({
+      name:'summary.txt', mimeType:'text/plain', buffer:Buffer.from('门店调研记录'),
+    });
+    await modal.locator('.assistant summary').click();
     await modal.locator('.source').fill('第一句。第二句。第三句。第四句。');
     await click('生成摘要', modal);
     await modal.locator('.draft p').waitFor();

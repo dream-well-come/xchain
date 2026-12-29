@@ -1,4 +1,6 @@
+const { openAssessment, marketTab } = require('./verify-workspace.cjs');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { chromium } = require('playwright');
 
 // 每次独立的交易快照和推理应答，不访问真实 Ollama 或 llama.cpp 服务。
@@ -7,6 +9,9 @@ async function verify() {
   const { fixtures } = await import('./demo/fixtures.js');
   const seed = fixtures(), lab = 'did:demo:lab';
   const expensive = seed.listings[0].title;
+  const original = Buffer.from('门店,销售额\n甲,500');
+  seed.assets[0].fingerprint = seed.listings[0].fingerprint = seed.statements[0].fingerprint =
+    'sha256:' + createHash('sha256').update(original).digest('hex');
   const resale = { ...seed.listings[0], seller: lab, id: 'restricted', title: '已购买的销售明细' };
   seed.assets.push({ ...seed.assets[0], owner: lab, title: resale.title });
   seed.listings.push(resale);
@@ -63,14 +68,14 @@ async function verify() {
     const report = el('.results'), modal = el('dialog[open]');
     const title = '华东便利店季度零售额';
     await page.goto(origin);
-    await click('数据评估');
+    await openAssessment(page);
     assert.equal(await field('llm').inputValue(), '');
     await field('kind').selectOption('file');
     await field('files').setInputFiles({ name: '私密文件.csv', mimeType: 'text/csv',
       buffer: Buffer.from('门店,月度销售额,手机\n私密门店,100,13812345678\n私密门店,,') });
     await el('.file-info small[title]').waitFor();
     await field('title').fill(title);
-    await field('price').fill('1100');
+    await field('price').fill('0.000011');
     await field('target').selectOption('d1');
     await click('开始评估');
     await report.locator('.metrics').first().waitFor();
@@ -78,6 +83,7 @@ async function verify() {
     await field('llm').selectOption('qwen2.5:7b');
     await click('开始评估');
     await report.locator('details summary').click();
+    assert.match(await report.innerText(), /资料解读 [\d.]+ 秒 · 需求匹配 [\d.]+ 秒/);
     assert.equal(calls[0].model, 'qwen2.5:7b');
     assert.match(JSON.stringify(calls[0].messages), /月度销售额/);
     assert.equal(await field('description').inputValue(), '');
@@ -102,16 +108,19 @@ async function verify() {
       await page.keyboard.press('Escape');
     }
     // 回到本人资产，在同一个浏览器读取刚保存的加密副本。
-    await click('数据评估');
+    await openAssessment(page);
     await field('record').selectOption({ label: title });
     await field('llm').selectOption('qwen2.5:7b');
     await click('开始评估');
     await report.getByText(/本机实测 · 2 条记录，月度销售额有1个空值/).waitFor();
     assert.match(await report.innerText(), /本机字段与统计/);
-    await click('数据广场');
+    await marketTab(page, '数据广场');
     await el('.switch select').selectOption(lab);
     await el('.account[data-id="' + lab + '"]').waitFor();
     await click('发布数据');
+    await modal.locator('[data-source-file]').setInputFiles({
+      name: 'renamed.csv', mimeType: 'text/csv', buffer: original,
+    });
     await modal.locator('[data-rights]').waitFor();
     assert.match(await modal.innerText(), /转售/);
     assert.ok(await modal.locator('footer .primary').isDisabled());
@@ -130,12 +139,14 @@ async function verify() {
     await field('target').selectOption('d1');
     await click('开始评估');
     await report.locator('.notice').filter({ hasText: /大模型/ }).waitFor();
+    assert.match(await report.innerText(), /资料解读耗时 [\d.]+ 秒.*HTTP 503/);
     assert.match(await report.innerText(), /关键词覆盖/);
     assert.ok(await el('.publish [data-action=buy]').isEnabled());
     fail = false;
     pending = Promise.withResolvers();
     await click('开始评估');
     await started.promise;
+    await report.locator('[data-progress]').filter({ hasText: /正在进行资料解读.*最长 240 秒/ }).waitFor();
     await field('kind').selectOption('asset');
     pending.resolve();
     pending = null;
@@ -150,7 +161,7 @@ async function verify() {
 
     // 先按金额限制排除候选，再比较公开说明。关闭后移除模型解释。
     const search = async (tab, query, expected) => {
-      await click(tab);
+      await marketTab(page, tab);
       await page.getByRole('heading', { name: tab, exact: true }).waitFor();
       if (await el('.hero .model').inputValue() !== 'qwen-local') await el('.hero .model').selectOption('qwen-local');
       await el('[name=q]').fill(query);
@@ -158,10 +169,10 @@ async function verify() {
       await card(expected).locator('.model-reason').getByText(/覆盖月份/).waitFor();
       assert.equal(calls.at(-1).model, 'qwen2.5-1.5b');
     };
-    await search('数据广场', '华东便利店 最高价格 1100 聪', title);
+    await search('数据广场', '华东便利店 最高价格 0.000011 测试币', title);
     assert.equal(await card(expensive).count(), 0);
     assert.doesNotMatch(JSON.stringify(calls.at(-1).messages), /2025 华东便利店销售明细/);
-    await search('需求广场', '华东便利店 最低预算 1300 聪', seed.demands[0].title);
+    await search('需求广场', '华东便利店 最低预算 0.000013 测试币', seed.demands[0].title);
     assert.equal(await el('.grid .card').count(), 1);
     await el('.hero .model').selectOption('');
     assert.equal(await el('.grid .model-reason').count(), 0);

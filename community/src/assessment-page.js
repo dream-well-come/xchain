@@ -1,9 +1,11 @@
+import { marketCoins, parseCoins } from './coins.js';
 import { setup, reportView, local } from './assessment-view.js';
 import { action, esc, money, nameOf } from './ui.js';
 import { demandOpen, responsesFor, identityIssue } from './community.js';
 import { linkFile } from './delivery.js';
 import { destination } from './model-settings.js';
 import { fetchFile, readFile, openAssessment } from './source.js';
+import { fileProgress } from './file-progress.js';
 import { createStreamFingerprint, datasetFile, MAX_FILE_BYTES } from './fingerprint.js';
 import { purchasedFileLookup } from './rights.js';
 import { rightsView } from './rights-view.js';
@@ -21,7 +23,7 @@ export function mountAssessment(root, state, { model, catalog = [], focus, encod
   const demand = focus?.demand && state.demands.find(d => d.id === focus.demand && demandOpen(state, d));
   const ownDemand = demand && demand.buyer === state.did;
   const responses = ownDemand ? responsesFor(state, demand) : [];
-  const listings = fromResponse ? responses.filter(l => l.id === focus.listing) : state.listings.filter(l => l.active !== false);
+  let listings = fromResponse ? responses.filter(l => l.id === focus.listing) : state.listings.filter(l => l.active !== false);
   if ((focus?.demand && !demand) || (focus?.listing && !listings.some(l => l.id === focus.listing))) {
     form.outerHTML = '<p class="notice" role="alert">需求、响应或挂单已失效，请返回重新选择。</p>';
     return;
@@ -98,7 +100,9 @@ export function mountAssessment(root, state, { model, catalog = [], focus, encod
     f.description.readOnly = isListing;
     for (const key of ['license', 'mode', 'delivery', 'price']) {
       f[key].disabled = isListing;
-      if (!preserve) f[key].value = item?.[key] ?? f[key].options?.[0]?.value ?? '';
+      if (!preserve) {
+        f[key].value = key === 'price' && item?.price ? marketCoins(item.price) : item?.[key] ?? f[key].options?.[0]?.value ?? '';
+      }
     }
     const rights = rightsView(state, purchased ?? selected?.fingerprint, selected?.seller);
     restricted = rights.blocked;
@@ -164,13 +168,17 @@ export function mountAssessment(root, state, { model, catalog = [], focus, encod
     if (f.part) f.part.disabled = true;
     const task = request = new AbortController();
     info.textContent = '正在本机读取…';
+    const meter = fileProgress(({ text, timing }) => {
+      if (!task.signal.aborted) info.textContent = [text, timing].filter(Boolean).join(' · ');
+    });
     try {
       if (!append) stream = kind === 'stream-v1' ? createStreamFingerprint() : null;
-      const raw = kind === 'dataset-v1' ? await datasetFile(localFile, task.signal)
+      const raw = kind === 'dataset-v1' ? await datasetFile(localFile, task.signal, meter)
         : previous ? new File([previous, localFile], previous.name, { type: previous.type })
         : localFile || await fetchFile(f.kind.value, f.url.value, task.signal);
-      const data = await readFile(raw, kind, { signal: task.signal, stream, part: previous ? localFile : null });
+      const data = await readFile(raw, kind, { signal: task.signal, stream, meter, part: previous ? localFile : null });
       if (fromURL) data.fromURL = true;
+      meter.update('正在核对转售授权');
       purchasedFile ??= purchasedFileLookup(state);
       const purchased = await purchasedFile(raw, data.fingerprint, task.signal);
       if (task.signal.aborted) return;
@@ -213,11 +221,11 @@ export function mountAssessment(root, state, { model, catalog = [], focus, encod
 
   function input() {
     if (!selected) throw new Error('请先选择数据');
-    if (!form.reportValidity()) throw new Error('请核对价格，单位为聪');
+    if (!form.reportValidity()) throw new Error('请核对测试币价格，最多 8 位小数');
     const asset = { ...selected, summary: f.description.value.trim() };
     if (editable()) Object.assign(asset, { title: f.title.value.trim(), level: f.level.value,
       tags: splitTags(f.tags.value) });
-    const terms = { price: f.price.value, license: f.license.value, mode: f.mode.value, delivery: f.delivery.value };
+    const terms = { price: f.price.value ? parseCoins(f.price.value) : '', license: f.license.value, mode: f.mode.value, delivery: f.delivery.value };
     const manual = f.target.value === 'manual';
     return { source, asset, terms, scope:f.fullScan.checked ? 'full' : 'auto', includeCells: Boolean(f.includeCells?.checked), checks: new Set(findAllChecks()), model: f.model?.value, llm: f.llm?.value,
       targetId: manual ? '' : f.target.value, query: manual ? f.query.value.trim() : '' };
@@ -407,5 +415,52 @@ export function mountAssessment(root, state, { model, catalog = [], focus, encod
   f.kind.value = initial ? 'listing' : state.assets.length ? 'asset' : 'file';
   changeSource(initial);
   if (fromResponse) f.record.disabled = true;
-  return () => { analysis?.abort(); request?.abort(); version++; cancel(); };
+  // 侧栏往返只移动当前表单，不序列化本机文件、模型配置或草稿。
+  return {
+    pause() {
+      if (!stop.hidden) stop.click();
+    },
+    connectionChanged() {
+      if (!f.llm || f.llm.value !== 'user-llm') return;
+      if (!getConnection?.()) f.llm.value = '';
+      if (f.includeCells) f.includeCells.checked = false;
+      invalidate();
+    },
+    resume(next) {
+      if (state.did !== next.did || identityIssue(next) !== identityIssue(state)) return false;
+      const active = focus?.demand && next.demands.find(d => d.id === focus.demand && demandOpen(next, d));
+      if (focus?.demand && !active) return false;
+      const available = fromResponse ? responsesFor(next, active).filter(l => l.id === focus.listing)
+        : next.listings.filter(l => l.active !== false);
+      // 挂单已换版或目标报价失效时重新核对，不能复用旧交易条件。
+      if (focus?.listing && !available.some(l => l.id === focus.listing)) return false;
+      const kind = f.kind.value;
+      const records = kind === 'asset' ? next.assets : kind === 'listing' ? available : null;
+      const index = records?.findIndex(a => kind === 'asset' ? a.fingerprint === selected?.fingerprint
+        : a.id === selected?.id && a.revision === selected?.revision);
+      if (records && selected && index < 0) return false;
+      state = next;
+      listings = available;
+      purchasedFile = null;
+      if (records && f.record) {
+        selected = records[index];
+        f.record.innerHTML = records.map((a, i) =>
+          `<option value="${i}">${esc(a.title)}${a.price ? ' · ' + money(a.price) : ''}</option>`).join('');
+        f.record.value = String(index);
+      } else if (records?.length) changeSource();
+      const target = f.target.value;
+      while (f.target.options.length > 2) f.target.remove(2);
+      for (const d of next.demands.filter(d => demandOpen(next, d))) {
+        f.target.add(new Option((d.buyer === next.did ? '我的 · ' : '') + d.title, d.id));
+      }
+      f.target.value = target;
+      if (target && !f.target.value) {
+        f.target.value = '';
+        invalidate();
+      }
+      updateTarget();
+      return true;
+    },
+    dispose() { analysis?.abort(); request?.abort(); version++; cancel(); },
+  };
 }

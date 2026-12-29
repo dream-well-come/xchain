@@ -2,6 +2,7 @@
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const { createServer } = require('node:net');
 const { readFile } = require('node:fs/promises');
 
 const click = (root, name) => root.getByRole('button', { name, exact: true }).click();
@@ -32,19 +33,17 @@ async function checkListingForm(page) {
 }
 
 async function publish(s, showSample = false) {
-  await click(s, '数据评估');
-  const setup = s.locator('.workspace');
-  await input(setup, 'kind').selectOption('file');
-  await input(setup, 'files').setInputFiles({ name: 'sales.csv', mimeType: 'text/csv', buffer: raw });
-  await s.locator('.file-info small[title]').waitFor();
+  await click(s, '发布数据');
+  const setup = dialog(s);
+  await setup.locator('[data-source-file]').setInputFiles({ name: 'sales.csv', mimeType: 'text/csv', buffer: raw });
+  await setup.locator('[data-source-hash]').waitFor();
   await input(setup, 'title').fill(title);
-  await input(setup, 'description').fill('公开的零售汇总');
-  await input(setup, 'price').fill('78');
-  await click(s, '去社区发布');
+  await input(setup, 'summary').fill('公开的零售汇总');
+  await input(setup, 'price').fill('0.00000078');
   await checkListingForm(s);
   await click(dialog(s), '确认发布');
   await dialog(s).locator('.error').filter({ hasText: /至少/ }).waitFor();
-  await input(dialog(s), 'price').fill('1000000');
+  await input(dialog(s), 'price').fill('0.01');
   const toggle = dialog(s).locator('[data-sample]');
   assert.ok(!await toggle.isChecked());
   assert.equal(await input(dialog(s), 'sampleUrl').count(), 0);
@@ -85,8 +84,42 @@ async function download(b) {
   await b.locator('.trade').getByText(/原件已核验/).waitFor();
 }
 
+// 在接收端注入一次真实通道中断，留存每次协商时报告的断点。
+function interruptFirstBlock() {
+  const send = RTCDataChannel.prototype.send;
+  window.offsets = [];
+  let cut = true;
+  RTCDataChannel.prototype.send = function(data) {
+    if (typeof data === 'string') {
+      const msg = JSON.parse(data);
+      if (msg.type === 'offset') window.offsets.push(msg.offset);
+      if (cut && msg.type === 'stored' && msg.offset === 524288) {
+        cut = false;
+        window.interruptedAt = msg.offset;
+        return this.close();
+      }
+    }
+    return send.call(this, data);
+  };
+}
+
+async function openCheckout(p, trade = p.locator('.trade'), timeout = 90000) {
+  const ready = trade.filter({ has: p.locator('[data-auto-transfer][data-stage=ready]') });
+  await ready.waitFor({ timeout });
+  await ready.locator('[data-action=transfer]').click();
+  await dialog(p).locator('[data-pay]').waitFor({ timeout });
+}
+
+async function freePort() {
+  const free = createServer().listen(0, '127.0.0.1');
+  await once(free, 'listening');
+  const port = String(free.address().port);
+  await new Promise(resolve => free.close(resolve));
+  return port;
+}
+
 async function run(test, port, demo = false) {
-  process.env.PORT = process.env.RC2_TEST_PORT || port;
+  process.env.PORT = process.env.RC2_TEST_PORT || port || await freePort();
   process.env.ICE_SERVERS = '[]';
   const { serveDemo } = await import('./demo/server.js');
   const { createHost } = await import('./rc2/server.mjs');
@@ -97,7 +130,7 @@ async function run(test, port, demo = false) {
   const errors = [];
   try {
     await once(server, 'listening');
-    browser = await chromium.launch({ channel: 'chrome' });
+    browser = await chromium.launch(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' });
     async function page(name, mobile = false) {
       const p = await browser.newPage(mobile ? { viewport: { width: 390, height: 840 } } : {});
       p.setDefaultTimeout(15000);
@@ -120,7 +153,7 @@ async function run(test, port, demo = false) {
     console.log(demo ? '演示浏览器通过' : 'RC2 浏览器通过', JSON.stringify(result));
   } catch (error) {
     for (const context of browser?.contexts() || []) for (const p of context.pages()) {
-      console.error(await p.locator('dialog[open] .error, .transfer-status, .empty, dialog[open] button').allTextContents());
+      console.error(await p.locator('dialog[open] .error, .transfer-status, .empty, dialog[open] button, [data-auto-transfer]').allTextContents());
     }
     throw error;
   } finally {
@@ -146,15 +179,15 @@ async function verify({ page, service }) {
   await click(b, '发布需求');
   await input(dialog(b), 'title').fill('求零售数据');
   await input(dialog(b), 'summary').fill('需要销售统计');
-  await input(dialog(b), 'budget').fill('1000000');
+  await input(dialog(b), 'budget').fill('0.01');
   await click(dialog(b), '发布需求');
   await b.locator('.grid').getByText('求零售数据').waitFor();
 
   await click(b, '修改需求');
-  await input(dialog(b), 'budget').fill('1050000');
-  await input(dialog(b), 'maxTotal').fill('1150000');
+  await input(dialog(b), 'budget').fill('0.0105');
+  await input(dialog(b), 'maxTotal').fill('0.0115');
   await click(dialog(b), '保存修改');
-  await b.locator('.grid').getByText('1,050,000').waitFor();
+  await b.locator('.grid').getByText('0.0105 测试币').waitFor();
   const preview = await publish(s, true);
   const before = (await service.read()).listings[0];
   await click(s, '修改挂单');
@@ -189,8 +222,11 @@ async function verify({ page, service }) {
   await assert.rejects(service.readSample(before.id));
   // 独立撤销同一资产的另一份挂单，不影响原件及已发布的样本。
   await s.locator('.bar [data-action=list]').click();
+  await dialog(s).locator('[data-source-file]').setInputFiles({ name:'sales.csv', mimeType:'text/csv', buffer:raw });
+  await dialog(s).getByText(/已关联同指纹资产/).waitFor();
   await input(dialog(s), 'title').fill('临时出售');
-  await input(dialog(s), 'price').fill('1100000');
+  await input(dialog(s), 'summary').fill('同一份公开零售汇总');
+  await input(dialog(s), 'price').fill('0.011');
   await click(dialog(s), '确认发布');
   const extra = s.locator('.grid .card').filter({ hasText:'临时出售' });
   await click(extra, '撤销挂单');
@@ -229,23 +265,47 @@ async function verify({ page, service }) {
   await b.locator('[data-action=owner][data-id=mine] .notice-count').filter({ hasText: /^1$/ }).waitFor();
   assert.equal(await b.locator('nav [data-id=demands] .notice-count').innerText(), '1');
   await click(b, '查看响应 (1)');
+  await dialog(b).getByRole('button', { name: '查看并交易' }).waitFor();
   assert.equal(await b.locator('.notice-count').count(), 0);
   await click(dialog(b), '查看并交易');
+  const evidence = dialog(b).locator('[data-evidence]');
+  assert.match(await evidence.innerText(), /锁款前[\s\S]*公开样本[\s\S]*领取结清后[\s\S]*挂单指纹/);
+  assert.doesNotMatch(await evidence.innerText(), /已核对密文/);
   await click(dialog(b), '创建订单');
-  await click(b, '接收数据');
-  await click(dialog(b), '开始接收');
-  assert.doesNotMatch(await dialog(b).innerText(), /接收码/);
+  await b.locator('.trade').waitFor();
+  assert.equal(await dialog(b).count(), 0);
   await s.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await s.locator('nav [data-id=trades] .notice-count').filter({ hasText: /^1$/ }).waitFor();
   await click(s, '我的交易');
-  await click(s, '发送数据');
+  await s.locator('.page:not([inert]) .trade').first().waitFor();
   assert.equal(await s.locator('.notice-count').count(), 0);
   assert.equal(await dialog(s).locator('[name=code],[name=preview]').count(), 0);
-  await click(dialog(s), '连接并发送');
+  await openCheckout(b);
+  assert.doesNotMatch(await dialog(b).innerText(), /接收码/);
   await next(b, '确认锁款');
   assert.match(await dialog(b).innerText(), /未完整验包/);
+  assert.match(await evidence.innerText(), /已核对密文[\s\S]*领取结清后 · 待核验/);
+  for (const [width, height] of [[1440, 1000], [390, 840]]) {
+    await b.setViewportSize({ width, height });
+    const [first, second] = await evidence.locator('.note').evaluateAll(cards =>
+      cards.map(el => ({ top: el.offsetTop, left: el.offsetLeft })));
+    assert.ok(width > 700 ? first.top === second.top && first.left < second.left
+      : first.top < second.top && first.left === second.left);
+    assert.ok(await dialog(b).evaluate(el => el.scrollWidth <= el.clientWidth));
+    if (process.env.EVIDENCE_SCREENSHOTS) {
+      await dialog(b).evaluate(el => { el.scrollTop = 0; });
+      await dialog(b).screenshot({ path: process.env.EVIDENCE_SCREENSHOTS + '/checkout-' + width + '.png' });
+    }
+  }
+  await dialog(b).getByText('查看密文摘要和待核验指纹').click();
+  const codes = await dialog(b).locator('details code').allTextContents();
+  assert.equal(codes.length, 2);
+  assert.match(codes[0], /^[0-9a-f]{64}$/);
+  assert.equal(codes[1], updated[0].fingerprint);
+  assert.ok(await dialog(b).evaluate(el => el.scrollWidth <= el.clientWidth));
+  console.log('下单与锁款前核验范围、密文摘要、预期原件指纹、桌面并列与窄屏分行布局通过');
   const confirmation = await dialog(b).innerText();
-  for (const field of ['领取方','退款签字方','退款原址','原址控制人','备款费','1,100,000','1,150,000']) {
+  for (const field of ['领取方','退款签字方','退款原址','原址控制人','备款费','0.011 测试币','0.0115 测试币']) {
     assert.ok(confirmation.includes(field), field);
   }
   assert.doesNotMatch(await dialog(b).innerText(), /随机抽样|没有抽样片段/);
@@ -260,11 +320,14 @@ async function verify({ page, service }) {
   assert.equal(intent.listingId,updated[0].id);
   assert.ok(intent.status === 'ordered' && !intent.txId && !intent.lockTxId && !intent.termsTxId && !intent.delivered);
   assert.ok(await dialog(b).evaluate(el => el.scrollWidth <= el.clientWidth));
-  await dialog(s).getByText(/可下线/).waitFor();
+  await s.locator('.trade').getByText(/已发送/).first().waitFor();
+  assert.equal(await dialog(s).count(), 0);
   await s.close();
   await b.reload();
   await click(b, '我的交易');
-  await click(b, '接收数据');
+  await openCheckout(b);
+  await next(b, '确认锁款');
+  assert.deepEqual(await dialog(b).locator('details code').allTextContents(), codes);
   await click(dialog(b), '确认锁款');
   await dialog(b).getByText(/领取交易已确认/).waitFor();
   await click(dialog(b), '返回交易');
@@ -276,6 +339,8 @@ async function verify({ page, service }) {
   for (const field of ['termsHash', 'termsTxId', 'txId']) {
     await dialog(b).getByText(settled[field], { exact: true }).waitFor();
   }
+  assert.match(await evidence.innerText(), /领取结清后/);
+  assert.doesNotMatch(await evidence.innerText(), /已核对密文|已核验签收/);
   const saved = b.waitForEvent('download');
   await dialog(b).getByText('下载对账记录').click();
   const record = JSON.parse(await readFile(await (await saved).path(), 'utf8'));
@@ -307,5 +372,5 @@ async function verify({ page, service }) {
     termsTxId: t.termsTxId, lockTxId: t.lockTxId, claimTxId: t.txId, review: state.reviews[0].id };
 }
 
-module.exports = { run, click, dialog, input, next, raw, publish, download, checkTerms };
-if (require.main === module) run(verify, '4198').catch(e => { console.error(e); process.exitCode = 1; });
+module.exports = { run, click, dialog, input, next, raw, publish, download, checkTerms, openCheckout, interruptFirstBlock, freePort };
+if (require.main === module) run(verify).catch(e => { console.error(e); process.exitCode = 1; });

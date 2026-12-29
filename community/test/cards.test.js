@@ -55,6 +55,18 @@ test('自己的数据可评估但不可自购，需求标题为纯文本', () =>
   assert.match(demands, /data-action="assess-demand"/);
 });
 
+test('独立版保留评估页签，关闭 AI 也能在直接发布与带需求评估之间选择', () => {
+  const s = fixtures();
+  s.did = 'did:demo:alex';
+  const page = render(s, { tab: 'assess', model: null });
+  assert.match(page, /data-action="tab" data-id="assess"/);
+  assert.match(page, /class="assessment"/);
+  const publish = dialog(s, 'list', '', 'd3', null);
+  assert.match(publish, /data-source-file/);
+  assert.match(publish, /data-source-url/);
+  assert.match(publish, /data-action="assess-data" data-id="" data-demand="d3"/);
+});
+
 test('仅展示有效响应，评估和交易都绑定同一挂单与需求并安全转义', () => {
   const s = fixtures();
   const [d] = s.demands, [listing] = s.listings;

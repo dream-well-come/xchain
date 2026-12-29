@@ -1,0 +1,26 @@
+.chain-page { margin: 0; background: var(--ws-bg); color: var(--ws-ink); font: 14px/1.55 var(--ws-font); }
+.chain-content { width: min(760px, 92%); margin: 0 auto; padding: clamp(24px, 5vw, 60px) 0; }
+.chain-content h1 { margin: 0 0 6px; font-size: clamp(24px, 4vw, 32px); }
+.chain-content > p { margin: 0 0 24px; color: var(--ws-muted); }
+.chain-panel { padding: clamp(16px, 4vw, 28px); background: white; border: 1px solid var(--ws-line); border-radius: var(--ws-radius); }
+.chain-tools { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
+.chain-tools p { margin: 0; }
+.chain-tools button { border: 0; border-radius: 8px; background: var(--ws-blue); color: #fff; padding: 8px 14px; font: inherit; cursor: pointer; }
+.chain-tools button:hover { background: var(--ws-hover); }
+.chain-tools button:disabled { opacity: .65; cursor: wait; }
+.chain-tools button:focus-visible { outline: 2px solid var(--ws-blue); outline-offset: 2px; }
+.chain-panel dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 22px 0 0; }
+.chain-panel dl div { background: var(--ws-bg); border-radius: 9px; padding: 12px; }
+.chain-panel dt { color: var(--ws-muted); }
+.chain-panel dd { margin: 3px 0 0; font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.chain-content a { color: var(--ws-blue); }
+.chain-tools p { display: flex; align-items: center; gap: 9px; flex: 1 1 180px; font-weight: 600; }
+.chain-tools p::before { content: ""; flex: none; width: 9px; height: 9px; background: var(--ws-muted); border-radius: 100%; }
+.chain-tools [data-state=online]::before { background: #14815d; }
+.chain-tools [data-state=offline] { color: #a33621; }
+.chain-tools [data-state=offline]::before { background: currentColor; }
+.chain-settings { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 20px; color: var(--ws-muted); font-size: 13px; }
+.chain-settings time { font-variant-numeric: tabular-nums; }
+.chain-settings select { margin-left: 4px; font: inherit; color: var(--ws-ink); padding: 6px; border-radius: 7px; border: 1px solid var(--ws-line); background: #fff; }
+.chain-settings select:focus-visible { outline: 2px solid var(--ws-blue); outline-offset: 2px; }
+.chain-content .chain-note { margin-top: 16px; font-size: 13px; }

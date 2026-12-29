@@ -12,13 +12,13 @@ export async function linkFile(value) {
 }
 
 // 下单只交指纹。取得订单号后才在本机留一份按订单加密的输入。
-export async function prepareInput(input, listing) {
+export async function prepareInput(input, listing, meter) {
   const file = input.buyerFile;
   delete input.buyerFile;
   if (!file?.name) return;
   if (listing?.delivery !== 'result' || !input.analysis?.trim()) throw new Error('请先确认结果订单和分析要求');
-  const inputFingerprint = input.inputFingerprint = await fingerprintOf(file);
-  return id => stageInput({ id, buyer: input.actor, seller: listing.seller, inputFingerprint }, file);
+  const inputFingerprint = input.inputFingerprint = await fingerprintOf(file, 'sha256', undefined, null, meter);
+  return id => stageInput({ id, buyer: input.actor, seller: listing.seller, inputFingerprint }, file, undefined, meter);
 }
 
 export async function localFile(id, fingerprint, signal) {
@@ -29,9 +29,9 @@ export async function localFile(id, fingerprint, signal) {
 
 export const hasInput = trade => hasLocal(inputContext(trade));
 
-export async function stageInput(trade, file, signal) {
+export async function stageInput(trade, file, signal, meter) {
   if (!trade.id) throw new Error('缺少订单编号');
   if (await hasInput(trade)) return;
   if (!file) throw new Error('请重新选择下单时的输入文件');
-  await saveLocalFile(file, trade.inputFingerprint, trade.buyer, inputContext(trade), signal);
+  await saveLocalFile(file, trade.inputFingerprint, trade.buyer, inputContext(trade), signal, meter);
 }

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>我的钱包 · Web3AI</title>
+  <link rel="icon" href="/src/mark.svg">
+  <link rel="stylesheet" href="/src/workspace.css">
+  <link rel="stylesheet" href="/src/wallet.css">
+</head>
+<body>
+  <div data-ws-page="wallet"></div>
+  <script src="/src/workspace.js"></script>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12Q12-4 22 12 12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="sync" viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M4 9a8.5 8.5 0 0 1 16 1M20 15a8.5 8.5 0 0 1-16-1"/></symbol>
+    <symbol id="wallet" viewBox="0 0 24 24"><path d="M19 8V4L5 6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1H3m18 4h-5a2 2 0 1 0 0 4h5"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+  </svg>
+  <main>
+    <header>
+      <h1>我的钱包</h1>
+      <div class="controls">
+        <a href="/login.html" id="team-profile" hidden title="管理团队测试身份"></a>
+        <button id="refresh" class="border"><svg aria-hidden="true"><use href="#sync"/></svg>刷新</button>
+        <label id="account" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1"/></svg><select id="identity" aria-label="切换测试身份"></select></label>
+      </div>
+    </header>
+    <div class="panels">
+      <section class="balance" aria-label="市场账户">
+        <div class="balance-top"><span class="network" id="network">市场账户</span>
+          <a id="height" href="/chain.html" hidden></a></div>
+        <div class="caption">账户可用余额<button id="mask" aria-label="隐藏金额" title="隐藏金额" disabled><svg aria-hidden="true"><use href="#eye"/><path id="slash" d="M3 3l18 18" hidden/></svg></button></div>
+        <div class="amount"><strong id="amount">—</strong><span id="unit">测试币</span></div>
+        <div id="meta" class="meta">正在核对链上记录…</div>
+        <div class="balance-actions">
+          <button class="solid" id="start-send" hidden disabled><svg aria-hidden="true"><use href="#arrow"/></svg>转账</button>
+          <button class="solid" id="show-address" disabled><svg aria-hidden="true"><use href="#wallet"/></svg><span id="address-label">账户地址</span></button>
+          <button class="glass" id="estimate" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="3"/><path d="M8 7h8m-8 5h.5m3.25 0h.5m3.25 0h.5m-8 5h.5m3.25 0h.5m3.25 0h.5"/></svg>试算费用</button>
+        </div>
+      </section>
+      <section class="panel breakdown" id="breakdown" hidden>
+        <div class="bill-head"><h2>钱包明细</h2><small>单位为测试币</small></div>
+        <dl>
+          <div><dt>普通地址可用</dt><dd id="ordinary"></dd></div>
+          <div><dt>市场账户可用</dt><dd id="market"></dd></div>
+          <div><dt>已预留</dt><dd id="reserved"></dd></div>
+          <div><dt>待确认到账</dt><dd id="pending"></dd></div>
+        </dl>
+        <small>可用余额合计两个地址的可用资金。已预留、已锁款和待确认资金均不可再次支付。</small>
+      </section>
+      <section class="panel extension" id="extension">
+        <div class="ext-heading"><span class="tile"><svg aria-hidden="true"><use href="#wallet"/></svg></span>
+          <div><h2>xChain 钱包</h2><span class="version">Chrome 扩展 · v1.2.0</span></div>
+          <span id="extension-state">检测中</span></div>
+        <p id="extension-description">在团队测试网 xctest2 收款、转账和备份。扩展独立保管密钥，与本机市场账户不互通。</p>
+        <div class="ext-actions">
+          <a class="button primary" id="download" download href="/wallet-extension.zip"><svg aria-hidden="true"><use href="#down"/></svg>下载联调版</a>
+          <button id="launch" class="primary" hidden>打开团队钱包<svg aria-hidden="true"><use href="#arrow"/></svg></button>
+          <button class="link" id="instructions">安装说明</button>
+        </div>
+        <small id="extension-info" role="status">正在检查当前浏览器…</small>
+      </section>
+    </div>
+    <div class="status-row"><span id="wallet-status" role="status" data-state="loading">正在更新账户信息…</span>
+      <button class="link" id="reset-identity" hidden>重新选择身份</button></div>
+    <section id="recovery" class="panel orders" hidden>
+      <div class="order-head"><h2>广播待核对</h2><small>请先核对原交易。重新提交不会更改签名或产生新交易。</small></div>
+      <div id="unresolved"></div>
+    </section>
+    <section class="panel orders">
+      <div class="order-head"><h2>市场订单</h2><div class="filters" role="group" aria-label="筛选订单">
+        <button data-side="all" aria-pressed="true">全部</button><button data-side="buy" aria-pressed="false">买入</button><button data-side="sell" aria-pressed="false">卖出</button>
+      </div><a href="/#trades">我的交易 <svg aria-hidden="true"><use href="#arrow"/></svg></a></div>
+      <div id="records" aria-live="polite"></div>
+    </section>
+    <section class="panel orders" id="ledger" hidden>
+      <div class="order-head"><h2>最近钱包流水</h2><small>普通地址与市场账户的净变动，含手续费</small></div>
+      <div id="history"></div>
+    </section>
+  </main>
+  <dialog id="guide" aria-labelledby="guide-title">
+    <div class="dialog-top"><h2 id="guide-title">安装 xChain 钱包</h2><button aria-label="关闭" data-close><svg><use href="#close"/></svg></button></div>
+    <ol><li>在电脑上将<a href="/wallet-extension.zip" download>联调版 ZIP</a> 解压到长期保留的目录。完整包也可以直接使用 <code>wallet/dist</code>。</li>
+      <li>在 Chrome 120 或更新版本打开 <code>chrome://extensions/</code>，开启开发者模式，选择「加载已解压的扩展程序」。</li>
+      <li>选择包含 <code>manifest.json</code> 的目录，核对「xChain 钱包 · Web3AI 联调版」和版本 1.2.0。在同一 Chrome 中打开本页，点击「重新检测」。</li>
+    </ol>
+    <p class="warning">R9 联调版仅连接本机 127.0.0.1 的 24961 端口。请先启动团队链钱包服务。此版不提供水龙头。已有联调版请先备份钱包，再更新原目录并重新加载。官方插件的资产不会自动导入，密码和备份只在插件内使用。</p>
+    <details><summary>核对联调包 SHA-256</summary><code id="checksum"></code></details>
+    <button class="primary" id="redetect">重新检测</button>
+  </dialog>
+  <dialog id="details" aria-labelledby="details-title">
+    <div class="dialog-top"><h2 id="details-title">本机市场账户地址</h2><button aria-label="关闭" data-close><svg><use href="#close"/></svg></button></div>
+    <p id="address-owner"></p><code id="address"></code>
+    <p id="address-hint" class="warning">仅用于核对当前隔离链的 P2SH32 账户。钱包扩展 v1.2.0 不支持向此类地址转账。服务重启后本机身份会重置。</p>
+    <button class="primary" id="copy-address"><svg aria-hidden="true"><use href="#copy"/></svg><span id="copy-label">复制本机地址</span></button>
+    <details id="market-info" hidden>
+      <summary>查看市场账户地址</summary>
+      <p>用于订单备款、结算和工作台内互转。请勿从 v1.2.0 插件向此地址普通转账。用 R9 插件备款时，请在订单中选择「用 Chrome 钱包备款」。</p>
+      <code id="market-address"></code>
+      <button class="link" id="copy-market"><svg aria-hidden="true"><use href="#copy"/></svg>复制市场账户地址</button>
+    </details>
+    <small role="status" id="copy-feedback"></small>
+  </dialog>
+  <dialog id="pricing" aria-labelledby="price-title">
+    <div class="dialog-top"><h2 id="price-title">试算市场交易费用</h2><button aria-label="关闭" data-close><svg><use href="#close"/></svg></button></div>
+    <label for="price">挂单价格（测试币）</label>
+    <input inputmode="decimal" type="text" id="price" maxlength="20" placeholder="最多 8 位小数" autocomplete="off">
+    <small id="range"></small><div id="quote" aria-live="polite"></div>
+    <p>按当前账户的费率试算，不会扣款。退款仅退本金，已付的备款、锁款和结算手续费不退。</p>
+  </dialog>
+  <dialog id="send" aria-labelledby="send-title">
+    <div class="dialog-top"><h2 id="send-title">转账</h2><button aria-label="关闭" data-close><svg><use href="#close"/></svg></button></div>
+    <div class="send-profile" id="sender"></div>
+    <form id="send-form" autocomplete="off">
+      <label>收款地址<textarea id="recipient" rows="3" maxlength="128" required spellcheck="false" autocapitalize="off" placeholder="xctesttwo:…"></textarea></label>
+      <small>支持 xctesttwo 普通地址和本社区的市场账户地址。</small>
+      <label>金额（测试币）<input type="text" inputmode="decimal" id="send-amount" required maxlength="20" placeholder="最多 8 位小数"></label>
+      <small id="amount-hint" aria-live="polite">请预留手续费，实际金额以报价为准。</small>
+      <button class="primary" id="check-send">核对转账</button>
+    </form>
+    <div id="confirmation" hidden>
+      <div id="payment-preview"></div>
+      <p class="warning" id="send-warning"></p>
+      <div class="send-actions">
+        <button class="border" id="edit-send">返回修改</button>
+        <button class="primary" id="confirm-send">确认签名并发送</button>
+      </div>
+    </div>
+    <div id="receipt" hidden>
+      <p id="receipt-state"></p>
+      <small>交易编号</small><code id="tx-id"></code>
+      <button class="primary" data-close>返回钱包</button>
+    </div>
+    <p id="send-status" role="status" aria-live="polite"></p>
+  </dialog>
+  <script type="module" src="/src/wallet.js"></script>
+</body>
+</html>

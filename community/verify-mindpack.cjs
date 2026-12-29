@@ -1,5 +1,5 @@
-// 用分支自带的示例，不访问日常经验库。先编译已应用补丁的 MindPack。
-const { run, click, dialog, input, next, checkTerms } = require('./verify-rc2.cjs');
+// 用分支自带的示例，不访问日常经验库。先编译仓库内的 MindPack。
+const { run, click, dialog, input, openCheckout, checkTerms } = require('./verify-rc2.cjs');
 const { join, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { tmpdir } = require('node:os');
@@ -7,6 +7,8 @@ const { once } = require('node:events');
 const { mkdtemp, readFile, rm } = require('node:fs/promises');
 const assert = require('node:assert/strict');
 const origin = 'http://127.0.0.1:4789';
+const marketPort = '4178';
+const marketOrigin = 'http://127.0.0.1:' + marketPort;
 const title = 'MindPack 单份交易验收';
 const price = '1000000';
 const cloud = process.argv.includes('--cloud');
@@ -42,7 +44,7 @@ async function checkMarket({ page, service }) {
   assert.equal(await boxes.count(), 2);
   await mp.locator('[name=unitForSale][value^=exp_]').check();
   await mp.locator('#marketGroup').fill('联调验收');
-  await mp.locator('#marketHost').selectOption({label:'http://127.0.0.1:4173'});
+  assert.equal(await mp.locator('#marketHost').inputValue(), marketOrigin);
   const errors = [];
   async function send() {
     const popup = mp.waitForEvent('popup');
@@ -53,11 +55,15 @@ async function checkMarket({ page, service }) {
     s.on('request', r => {
       if (/source_file_hash|example\.org\/private/.test(r.postData() || '')) errors.push('原件或地址泄漏');
     });
-    await dialog(s).getByText(/来自本机 MindPack/).waitFor();
+    await dialog(s).getByText(/来自 MindPack/).waitFor();
     assert.equal(new URL(s.url()).hash, '');
-    const downloaded = s.waitForEvent('download');
-    await click(dialog(s), '下载本次原件 ZIP');
-    return [s, await readFile(await (await downloaded).path())];
+    const backup = dialog(s).getByRole('link', { name: '下载本次原件 ZIP' });
+    assert.match(await backup.getAttribute('href'), /^blob:/);
+    const [download] = await Promise.all([
+      s.waitForEvent('download', { timeout: 60000 }),
+      backup.click(),
+    ]);
+    return [s, await readFile(await download.path())];
   }
   const [cancel, previous] = await send();
   await click(dialog(cancel), '取消');
@@ -69,7 +75,7 @@ async function checkMarket({ page, service }) {
   assert.deepEqual(bytes, previous);
   const fingerprint = await checkZip(bytes);
   await input(dialog(s),'title').fill(title);
-  await input(dialog(s),'price').fill(price);
+  await input(dialog(s),'price').fill('0.01');
   await dialog(s).locator('[data-sample]').check();
   await input(dialog(s),'sampleRate').fill('20');
   const preview = await dialog(s).locator('pre.sample-content').textContent();
@@ -82,13 +88,14 @@ async function checkMarket({ page, service }) {
   const listing = original.listings[0];
   assert.equal(original.assets.length, 1);
   assert.equal(listing.fingerprint, fingerprint);
+  assert.equal(await mp.locator('#marketStatus').innerText(), '已发布 · 挂单编号 ' + listing.id);
   assert.equal(listing.title, title);
   assert.ok(listing.tags.includes('合集·联调验收'));
   assert.equal(listing.sample.unit, '行');
   const [second, again] = await send();
   assert.deepEqual(again,bytes);
   await input(dialog(second),'title').fill('同一经验另一标题');
-  await input(dialog(second),'price').fill(price);
+  await input(dialog(second),'price').fill('0.01');
   await click(dialog(second),'确认发布');
   await second.locator('.grid').getByText('同一经验另一标题').waitFor();
   await second.close();
@@ -103,61 +110,93 @@ async function checkMarket({ page, service }) {
   await card.locator('[data-action=sample]').click();
   assert.equal(await dialog(b).locator('pre.sample-content').textContent(),preview);
   await b.keyboard.press('Escape');
+  await s.goto('about:blank');
   await click(card,'发起交易');
   await click(dialog(b),'创建订单');
-  await click(b,'接收数据');
-  await click(dialog(b),cloud ? '云盘密文' : '开始接收');
+  async function cloudChoice(p) {
+    await p.locator('.trade [data-action=transfer]').click();
+    await click(dialog(p),'云盘密文');
+  }
   if (cloud) {
+    await cloudChoice(b);
     await dialog(b).getByText(/已登记本机接收公钥/).waitFor();
     await b.goto('about:blank');
   }
-  await s.reload();
+  await s.goto(marketOrigin + '/');
   await click(s,'我的交易');
-  if (cloud) await s.locator('.trade').getByText(/买家已登记接收公钥/).waitFor();
-  await click(s,'发送数据');
   if (cloud) {
-    await click(dialog(s),'云盘密文');
+    await s.locator('.trade').getByText(/买家已登记接收公钥/).waitFor();
+    await cloudChoice(s);
     const download = s.waitForEvent('download');
     await dialog(s).getByText('下载本单密文').click();
-    const cipher = await readFile(await (await download).path());
+    const upload = await download;
+    assert.match(upload.suggestedFilename(), /\.dsenc$/);
+    const cipher = await readFile(await upload.path());
     assert.ok(!cipher.includes('manifest.json'));
+    // 模拟独立存储，买家必须通过浏览器取回附件。拦截整个域名，测试不向外站发出请求。
+    const downloads = [];
+    await b.context().route('https://example.org/**', async route => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      downloads.push([request.method(), path, request.headers().referer]);
+      if (path !== '/private/1') return route.fulfill({ status: 410, contentType: 'text/html; charset=utf-8', body: '<p>已失效</p>' });
+      return route.fulfill({ contentType: 'application/octet-stream',
+        headers: { 'Content-Disposition': 'attachment; filename="sale.dsenc"' }, body: cipher });
+    });
+    let received;
     // 买家已读后原链接失效。换地址要再次提醒，只重发地址，原密文仍可验证。
     for (const revision of [0,1]) {
       if (revision) {
         await b.goto('about:blank');
-        await s.goto('http://127.0.0.1:4173/');
+        await s.goto(marketOrigin + '/');
         await click(s,'我的交易');
-        await click(s,'发送数据');
-        await click(dialog(s),'云盘密文');
+        await cloudChoice(s);
       }
       const url = 'https://example.org/private/' + revision;
       await dialog(s).locator('[type=url]').fill(url);
       await click(dialog(s),'签单并发送地址');
       await dialog(s).getByText(/已发送加密地址/).waitFor();
       await s.goto('about:blank');
-      await b.goto('http://127.0.0.1:4173/');
+      await b.goto(marketOrigin + '/');
       await b.locator('nav [data-id=trades] .notice-count').filter({hasText:/^1$/}).waitFor();
       await click(b,'我的交易');
       await b.locator('.trade').getByText(/云盘密文地址已发送/).waitFor();
-      await click(b,'接收数据');
-      await click(dialog(b),'云盘密文');
-      assert.equal(await dialog(b).locator('a[target=_blank]').getAttribute('href'),url);
+      await cloudChoice(b);
+      const link = dialog(b).locator('a[target=_blank]');
+      await link.waitFor();
+      assert.match(await dialog(b).innerText(), /\.dsenc[\s\S]*\.mpenc/);
+      assert.equal(await link.getAttribute('href'),url);
+      if (!revision) {
+        const [expired, response] = await Promise.all([
+          b.context().waitForEvent('page'), b.context().waitForEvent('response', r => r.url() === url), link.click(),
+        ]);
+        assert.equal(response.status(), 410);
+        await expired.close();
+        assert.equal((await service.read()).trades[0].status,'ordered');
+      } else {
+        const [file] = await Promise.all([b.waitForEvent('download'), link.click()]);
+        assert.equal(file.suggestedFilename(), 'sale.dsenc');
+        received = await readFile(await file.path());
+        assert.deepEqual(received, cipher);
+        assert.deepEqual(downloads.filter(([,path]) => path.startsWith('/private/')),
+          [['GET','/private/0',undefined], ['GET','/private/1',undefined]]);
+        console.log('模拟存储已检查旧址失效、换址提醒、无来源地址、浏览器下载 .dsenc 和逐字节比对');
+      }
     }
     await s.close();
     const setCipher = buffer => dialog(b).locator('[type=file]').setInputFiles({
       name:'sale.dsenc',mimeType:'application/octet-stream',buffer });
-    const tampered = Buffer.from(cipher);
+    const tampered = Buffer.from(received);
     tampered[0] ^= 1;
     await setCipher(tampered);
     await click(dialog(b),'核验密文');
     await dialog(b).getByText(/密文校验失败/).waitFor();
     assert.equal((await service.read()).trades[0].status,'ordered');
-    await setCipher(cipher);
+    await setCipher(received);
     await click(dialog(b),'核验密文');
   } else {
-    await click(dialog(s),'连接并发送');
-    await next(b,'确认锁款');
-    await dialog(s).getByText(/可下线/).waitFor();
+    await openCheckout(b);
+    await s.locator('.trade').getByText(/已发送/).first().waitFor();
     await s.close();
   }
   await click(dialog(b),'确认锁款');
@@ -188,8 +227,10 @@ async function verify() {
   const mp = resolve(process.argv[3]);
   const load = name => import(pathToFileURL(join(mp,'dist',name+'.js')));
   const home = process.env.HOME;
+  const originalMarketPort = process.env.WEB3AI_MARKET_PORT;
   process.env.HOME = dir;
   process.env.MINDPACK_HOME = dir;
+  process.env.WEB3AI_MARKET_PORT = marketPort;
   let server;
   try {
     const { ExperienceVault } = await load('storage/vault');
@@ -216,10 +257,13 @@ async function verify() {
     const multi = await (await pack([id,'other'])).formData();
     assert.equal([...multi].length,11);
     assert.equal(JSON.parse(await multi.get('manifest.json').text()).stats.units_count,2);
-    await run(checkMarket,'4173');
+    await run(checkMarket, marketPort);
   } finally {
     server?.close();
-    process.env.HOME = home;
+    if (home === undefined) delete process.env.HOME;
+    else process.env.HOME = home;
+    if (originalMarketPort === undefined) delete process.env.WEB3AI_MARKET_PORT;
+    else process.env.WEB3AI_MARKET_PORT = originalMarketPort;
     await rm(dir,{recursive:true,force:true});
   }
 }

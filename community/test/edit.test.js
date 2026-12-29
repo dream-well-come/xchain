@@ -56,7 +56,7 @@ test('本人可修改数据公开信息、报价、授权和样本，保留指�
   assert.ok(canEditListing(state,original));
   await assert.rejects(b.execute({...edit,actor:buyer}),/自己/);
   await assert.rejects(s.execute({...edit,fingerprint:state.assets[0].fingerprint}),/指纹/);
-  await assert.rejects(s.execute({...edit,price:'0'}),/正整数/);
+  await assert.rejects(s.execute({...edit,price:'0'}),/测试币金额无效/);
   await assert.rejects(s.execute({...edit,delivery:'link'}),/条件/);
   await assert.rejects(s.execute({...edit,title:original.title}),/没有变化/);
   await s.execute({type:'promote',actor:seller,listingId,...state.promotionPlan,requestId:'order1'});
@@ -91,7 +91,7 @@ test('需求编辑复用发布校验，清除可选条件，保留原时间，�
   assert.ok(!canEditDemand(state,state.demands[0]));
   await assert.rejects(s.execute({...revise,actor:seller}),/自己/);
   await assert.rejects(b.execute({...revise,deliveries:[]}),/交付/);
-  await assert.rejects(b.execute({...revise,budget:'-2'}),/正整数/);
+  await assert.rejects(b.execute({...revise,budget:'-2'}),/测试币金额无效/);
   await assert.rejects(b.execute({...revise,expiresAt:Date.now()}),/截止/);
   const before = (await b.read()).demands[0];
   assert.throws(()=>prepare({...state,did:buyer},{...revise,expiresAt:before.expiresAt+500},before.expiresAt),/截止/);
@@ -136,8 +136,9 @@ test('同版本同时修改和旧价下单仅允许一个请求成功，创建�
   await assert.rejects(s.execute({...withdraw,listingRevision:1}),/交易/);
 });
 
-test('SQLite 写入时复核需求版本及首条报价，旧版本写入不覆盖现有响应', ()=>{
-  using db = new DatabaseSync(':memory:');
+test('SQLite 写入时复核需求版本及首条报价，旧版本写入不覆盖现有响应', t=>{
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
   const board = createBoard(db);
   board.post({ type:'demand',buyer,title:'旧需求',expiresAt:Date.now()+360000 });
   const { id,...d } = board.read().demands[0];

@@ -15,6 +15,8 @@ async function verify() {
     await page.addInitScript(id => sessionStorage.setItem('demo-did', id), did);
     await page.route('**/api/**', async route => {
       const req = route.request();
+      if (req.url() === origin + '/api/presence' && req.method() === 'POST' &&
+          req.headers()['x-demo-did'] === did) return route.fulfill({ json: {} });
       if (req.url() !== origin + '/api/community' || req.headers()['x-demo-did'] !== did) {
         errors.push(req.url());
         return route.abort();
@@ -56,21 +58,42 @@ async function verify() {
     const s = await session('did:demo:alex');
     const read = () => demo.forUser('did:demo:alex').read();
     const original = '会员消费标签包', title = '会员月度标签', demand = '寻找月度消费标签';
-    await s.page.locator('.bar [data-action=list]').click();
-    await s.field('fingerprint').selectOption('demo:1fd488c0');
-    await s.field('price').fill('860');
+    async function openListing() {
+      await s.page.locator('.bar [data-action=list]').click();
+      await s.modal.locator('[data-source-file]').setInputFiles({
+        name:'tags.txt', mimeType:'text/plain', buffer:Buffer.from('sample tags'),
+      });
+      await s.modal.locator('[data-source-hash]').waitFor();
+      await s.field('title').fill(original);
+      await s.field('summary').fill('测试标签说明');
+    }
+    await openListing();
+    const price = s.field('price');
+    assert.equal(await price.getAttribute('inputmode'), 'decimal');
+    for (const value of ['1e-8', '-1', '0.000000001', '01', '0.123456789']) {
+      await price.fill(value);
+      assert.equal(await price.evaluate(field => field.checkValidity()), false);
+    }
+    for (const value of ['0', '21000000.00000001']) {
+      await price.fill(value);
+      await s.modal.locator('footer button.primary').click();
+      await s.modal.locator('.error').filter({ hasText: /测试币/ }).waitFor();
+    }
+    assert.deepEqual(refused, []);
+    await price.fill('0.0000086');
     await s.submit();
     const initial = (await read()).listings.find(l => l.title === original);
+    assert.equal(initial.price, '860');
     await s.page.locator('[data-action=owner][data-id=mine]').click();
     await s.action(original,'editListing').click();
-    assert.equal(await s.field('price').inputValue(),'860');
-    await s.field('price').fill('1111');
+    assert.equal(await s.field('price').inputValue(),'0.0000086');
+    await s.field('price').fill('0.00001111');
     await s.cancel();
     await s.action(original,'editListing').click();
-    assert.equal(await s.field('price').inputValue(),'860');
+    assert.equal(await s.field('price').inputValue(),'0.0000086');
     await s.field('title').fill(title);
     await s.field('tags').fill('月度、会员');
-    await s.field('price').fill('920');
+    await s.field('price').fill('0.0000092');
     await s.field('license').selectOption('train');
     await s.field('summary').fill('按月度、消费频次分组');
     await s.submit();
@@ -101,7 +124,7 @@ async function verify() {
     await b.page.locator('.bar [data-action=demand]').click();
     await b.field('title').fill(demand);
     await b.field('summary').fill('用于会员偏好分类');
-    await b.field('budget').fill('1500');
+    await b.field('budget').fill('0.000015');
     await b.submit();
     const posted = (await read()).demands.find(d => d.title === demand);
     await s.tab('demands');
@@ -110,6 +133,8 @@ async function verify() {
     await s.action(demand,'respond').click();
     await s.field('listingId').selectOption(listing.id);
     await b.action(demand,'editDemand').click();
+    assert.equal(await b.field('budget').inputValue(),'0.000015');
+    assert.equal(await b.field('maxTotal').inputValue(),'');
     await b.field('title').fill('取消这次修改');
     await b.cancel();
     await b.action(demand,'editDemand').click();
@@ -118,8 +143,8 @@ async function verify() {
     await b.field('title').fill(updated);
     await b.field('tags').fill('分类、训练');
     await b.field('summary').fill('训练会员偏好分类模型');
-    await b.field('budget').fill('1200');
-    await b.field('maxTotal').fill('1300');
+    await b.field('budget').fill('0.000012');
+    await b.field('maxTotal').fill('0.000013');
     await b.field('license').selectOption('train');
     for (const mode of ['link','result']) await b.modal.locator('[name=deliveries][value=' + mode + ']').uncheck();
     await b.submit();
@@ -160,12 +185,11 @@ async function verify() {
     console.log('响应后双方编辑入口锁定，成交按更新后的条款及关联需求完成');
 
     // 另一份挂单没有响应。买家在卖家编辑时直接下单，不能追改已确认的条款。
-    await s.page.locator('.bar [data-action=list]').click();
-    await s.field('fingerprint').selectOption('demo:1fd488c0');
-    await s.field('price').fill('940');
+    await openListing();
+    await s.field('price').fill('0.0000094');
     await s.submit();
     await s.action(original,'editListing').click();
-    await s.field('price').fill('990');
+    await s.field('price').fill('0.0000099');
     await b.tab('plaza');
     await b.action(original,'buy').click();
     await b.submit();
@@ -180,10 +204,9 @@ async function verify() {
 
     // 买家已打开下单表单，但卖家先撤销，旧表单不能成交。
     const extra = '可撤销的月度标签';
-    await s.page.locator('.bar [data-action=list]').click();
-    await s.field('fingerprint').selectOption('demo:1fd488c0');
+    await openListing();
     await s.field('title').fill(extra);
-    await s.field('price').fill('960');
+    await s.field('price').fill('0.0000096');
     await s.submit();
     const withdrawn = (await read()).listings.find(l => l.title === extra);
     await b.tab('plaza');

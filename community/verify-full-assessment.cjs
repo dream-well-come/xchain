@@ -1,3 +1,4 @@
+const { openAssessment } = require('./verify-workspace.cjs');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { chromium } = require('playwright');
@@ -86,7 +87,7 @@ async function verify() {
     }
 
     await page.goto(origin);
-    await click(page, '数据评估');
+    await openAssessment(page);
     await field('kind').selectOption('file');
     await click(form, '全选 / 清空');
     await form.locator('[name=checks][value=quality]').check();
@@ -120,7 +121,7 @@ async function verify() {
     await form.locator('.file-info small[title="' + fingerprint + '"]').waitFor();
     await field('title').fill('开放链接评估验收');
     await field('description').fill('按月汇总的销售记录');
-    await field('price').fill('1000');
+    await field('price').fill('0.00001');
     assert.deepEqual(reads, []);
     await evaluate(0);
     const range = 'bytes=0-' + (prefix - 1);
@@ -148,7 +149,7 @@ async function verify() {
     assert.deepEqual(errors, []);
     console.log('发布保留 link-v1 指纹，公开抽样已禁用，未向社区或模型发送链接和单元格');
 
-    await click(page, '数据评估');
+    await openAssessment(page);
     await field('kind').selectOption('asset');
     await field('record').selectOption({ label:'开放链接评估验收' });
     await click(form, '全选 / 清空');

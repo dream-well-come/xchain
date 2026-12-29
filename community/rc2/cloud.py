@@ -34,7 +34,8 @@ def exchange(db, order, action, data):
     package = data.get('cloud')
     require(isinstance(package,dict) and set(package)=={'sender','iv','cipher'}
             and isinstance(package['iv'],str) and re.fullmatch('[0-9a-f]{24}',package['iv'])
-            and isinstance(package['cipher'],str) and re.fullmatch('(?:[0-9a-f]{2}){17,4096}',package['cipher']),
+            and isinstance(package['cipher'],str) and 34<=len(package['cipher'])<=(76000 if order.get('proofPolicy') else 8192)
+            and len(package['cipher'])%2==0 and re.fullmatch('[0-9a-f]+',package['cipher']),
             '云盘密封包格式无效')
     _public(package['sender'])
     return json.dumps(package)

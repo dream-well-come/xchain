@@ -51,7 +51,7 @@ async function verify() {
     assert.notEqual((await titles())[0], own.title);
     await button('付费推广').click();
     const text = await modal.innerText();
-    for (const value of [own.title, '100 聪', '24 小时', '模拟']) assert.ok(text.includes(value), text);
+    for (const value of [own.title, '0.000001 测试币', '24 小时', '模拟']) assert.ok(text.includes(value), text);
     await button('取消').click();
     assert.equal(payments.length, 0);
     await button('付费推广').click();
@@ -70,7 +70,7 @@ async function verify() {
     assert.match(await cards.first().locator('.tags .promoted').innerText(), /推广/);
     assert.equal(await button('付费推广').count(), 0);
     await fit();
-    await page.locator('[name=q]').fill('最高价格 500 聪');
+    await page.locator('[name=q]').fill('最高价格 0.000005 测试币');
     await button('搜索').click();
     assert.deepEqual((await titles()).sort(), before.listings.filter(l => +l.price <= 500).map(l => l.title).sort());
     assert.equal(await cards.locator('.promoted').count(), 0);

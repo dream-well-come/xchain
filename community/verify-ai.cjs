@@ -1,3 +1,4 @@
+const { openAssessment, marketTab } = require('./verify-workspace.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
@@ -35,9 +36,9 @@ async function verify() {
       await page.keyboard.press('Escape');
       await search('饭店顾客评论');
       assert.equal(await page.locator('.name').first().innerText(), '餐饮门店点评语料');
-      await search('饭店顾客评论 预算 500 聪');
+      await search('饭店顾客评论 预算 0.000005 测试币');
       assert.equal(await page.locator('.card').count(), 0);
-      await click('需求广场');
+      await marketTab(page, '需求广场');
       await page.getByRole('heading', { name: '需求广场' }).waitFor();
       await click('发布需求');
       const form = page.locator('dialog[open]');
@@ -57,9 +58,12 @@ async function verify() {
       await click('匹配需求');
       await ready();
       assert.equal(await page.locator('.name').first().innerText(), '连锁品牌分析报告');
-      await click('数据广场');
+      await marketTab(page, '数据广场');
       await click('发布数据');
-      await page.locator('summary').click();
+      await form.locator('[data-source-file]').setInputFiles({
+        name: 'report.txt', mimeType: 'text/plain', buffer: Buffer.from('季度销售报告'),
+      });
+      await form.locator('.assistant summary').click();
       assert.equal(await page.locator('dialog .model').inputValue(), model);
       const field = page.locator('[name=summary]');
       const initial = await field.inputValue();
@@ -72,7 +76,7 @@ async function verify() {
       await click('填入公开摘要');
       assert.equal(await field.inputValue(), draft);
       await page.keyboard.press('Escape');
-      await click('数据评估');
+      await openAssessment(page);
       await page.locator('[name=kind]').selectOption('file');
       await page.locator('[type=file]').setInputFiles({ name: 'test.csv', mimeType: 'text/csv',
         buffer: Buffer.from('门店,品类,月度销售额,手机号\n本机样本,食品,200,13812345678') });
@@ -86,11 +90,11 @@ async function verify() {
       await report.getByText(/说明与文件内容的语义相似度/).waitFor();
       const text = await report.innerText();
       assert.match(text, /华东便利店全年销售数据/);
-      assert.match(text, /1,240 聪/);
+      assert.match(text, /0\.0000124 测试币/);
       assert.match(text, /包含字段 门店、品类、月度销售额/);
       assert.doesNotMatch(text, /本机样本|13812345678|AI 不可用/);
       assert.equal(await page.locator('[name=description]').inputValue(), '');
-      await click('数据广场');
+      await marketTab(page, '数据广场');
       await ready();
       console.log(model, '通过');
     }

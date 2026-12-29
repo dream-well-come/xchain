@@ -1,4 +1,5 @@
 import { models, languageModels } from './match.js';
+import { marketCoins, parseCoins, coinPattern } from './coins.js';
 
 const paths = {
   assess: 'M4 20h16M6 16v-5m6 5V4m6 12V8',
@@ -27,7 +28,29 @@ function esc(value) {
 }
 
 const nameOf = (s, did) => esc(s.identities.find(i => i.did === did)?.name || did);
-const money = value => BigInt(value).toLocaleString('en-US') + ' 聪';
+const money = value => marketCoins(value) + ' 测试币';
+export function coinHint(value) {
+  try {
+    if (value) parseCoins(value);
+    return '最多 8 位小数';
+  } catch (err) { return err.message; }
+}
+export function amountField(key, label, units, placeholder) {
+  const value = units == null || units === '' ? '' : marketCoins(units);
+  return `<label>${label}（测试币）<input name="${key}" value="${value}" data-coin-input
+    inputmode="decimal" pattern="${coinPattern}" title="请填写测试币金额，最多 8 位小数"
+    ${placeholder ? '' : 'required'} placeholder="${placeholder || '输入金额'}"><small data-coins>${coinHint(value)}</small></label>`;
+}
+export function walletIdentity(state) {
+  if (!state.chain?.team) return '';
+  if (state.chain.plugin) {
+    const identity = state.chain.guest ? '提交时请连接插件并授权 DID' :
+      '插件 DID ' + esc(state.did.slice(0,10)) + '…' + esc(state.did.slice(-8));
+    return '<small class="wallet-identity">团队测试链 · ' + identity + '</small>';
+  }
+  return '<small class="wallet-identity">团队测试链 · 本机授权账户 ' + nameOf(state,state.did) +
+    ' · ' + esc(state.did.slice(0,10)) + '…' + esc(state.did.slice(-8)) + '</small>';
+}
 const options = values => Object.entries(values).map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join('');
 const action = (key, id, label, style = 'link', demandId) =>
   `<button type="button" class="${style}" data-action="${key}" data-id="${esc(id)}"${demandId ? ` data-demand="${esc(demandId)}"` : ''}>${label}</button>`;

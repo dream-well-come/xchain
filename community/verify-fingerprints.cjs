@@ -1,3 +1,4 @@
+const { openAssessment } = require('./verify-workspace.cjs');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
@@ -32,7 +33,7 @@ async function verify() {
     };
     const publish = async fp => {
       await field('description').fill('公开描述');
-      await field('price').fill('100');
+      await field('price').fill('0.000001');
       await click('去社区发布');
       await click('确认发布');
       await page.locator('.grid').waitFor();
@@ -40,7 +41,7 @@ async function verify() {
       assert.equal(posts.at(-1).fingerprint, fp);
     };
     await page.goto('http://127.0.0.1:' + (process.env.PORT || 4173));
-    await click('数据评估');
+    await openAssessment(page);
     await field('kind').selectOption('file');
     const ordinary = part('other.zip', 'PK普通文件');
     await field('files').setInputFiles(ordinary);
@@ -63,7 +64,7 @@ async function verify() {
     assert.equal(await page.locator('.results details summary').count(), 2);
     await publish(fp);
 
-    await click('数据评估');
+    await openAssessment(page);
     await field('kind').selectOption('stream');
     await field('files').setInputFiles(first);
     await check(source(first), 'stream-v1');

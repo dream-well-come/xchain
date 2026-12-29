@@ -41,7 +41,7 @@ async function verify() {
       await picked('all');
       assert.equal(await cards.count(), demand ? seed.demands.length : seed.listings.length);
       assert.deepEqual(await cards.locator('.owner-badge').allTextContents(), [demand ? '我的需求' : '我的挂单']);
-      await query.fill('预算 1500 聪');
+      await query.fill('预算 0.000015 测试币');
       await query.press('Enter');
       await find('.chips [data-id=报告]').click();
       await sort.selectOption('amountDesc');
@@ -59,8 +59,12 @@ async function verify() {
       await find('[data-action=assessment-back]').click();
       await picked('mine');
       assert.deepEqual(await titles(), [own.title]);
+      await cards.locator(demand ? '[data-action=respond]' : '[data-action=details]').click();
+      await find('dialog[open] .close').click();
+      await picked('mine');
+      assert.deepEqual(await titles(), [own.title]);
       assert.equal(await sort.inputValue(), 'amountDesc');
-      assert.equal(await query.inputValue(), '预算 1500 聪');
+      assert.equal(await query.inputValue(), '预算 0.000015 测试币');
       assert.equal(await find('.selected-tag').innerText(), '报告');
       for (const width of [390, 320]) {
         await page.setViewportSize({ width, height: 800 });
@@ -81,7 +85,7 @@ async function verify() {
     await owner('mine').click();
     assert.deepEqual((await titles()).sort(), seed.demands.filter(d => d.buyer === 'did:demo:lab').map(d => d.title).sort());
     assert.deepEqual(errors, []);
-    console.log('两广场归属、标签与排序、评估返回、资产匹配排除本人、切换身份及移动端通过');
+    console.log('两广场归属、标签与排序、评估与详情返回、资产匹配排除本人、切换身份及移动端通过');
   } finally {
     await browser.close();
     demo.close();

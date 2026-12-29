@@ -1,29 +1,55 @@
-import { render, browseRows, showNotices, statusOf } from './views.js';
+import { exportPurchase } from './wallet-recovery.js';
+import { downloadResend } from './resend.js';
+import { submitBackup } from './backup-dialog.js';
+import { render, browseRows, showNotices, statusOf, settlementHint, automaticButtons } from './views.js';
+import { automaticTransfers } from './automatic.js';
+import { chatUI } from './chat-ui.js';
 import { createNotifications } from './notifications.js';
 import { isConfirmed } from './trade.js';
-import { dialog, updateDelivery } from './dialogs.js';
-import { action, esc } from './ui.js';
-import { available, recentTags, semanticTags, tagLibrary } from './tags.js';
+import { dialog } from './dialogs.js';
+import { marketCoins, parseCoins } from './coins.js';
+import { action, esc, coinHint, walletIdentity } from './ui.js';
+import { available, directTags, recentTags, semanticTags, tagLibrary } from './tags.js';
 import { tagKey, splitTags, uniqueTags } from './tag-names.js';
 import { autoMatch, languageModels, models, semanticMatch, candidates } from './match.js';
 import { configureModel, destination } from './model-settings.js';
-import { checkQuote, demandOpen, fits, fitsAsset, identityIssue } from './community.js';
-import { updateRights } from './rights-view.js';
+import { checkQuote, demandOpen, fits, fitsAsset, identityIssue, localFeedback } from './community.js';
+import { mountSourcePicker, reviewSource, applyReview } from './publish-source.js';
+import { fileProgress } from './file-progress.js';
 import { updateSample, showSample } from './sample-view.js';
 
-export function mountCommunity(root, service, { switchDemoIdentity, matcher, readSummarySource, saveLocalFile, transfer, receiveDraft, catalog = [], ai = true } = {}) {
+export function mountCommunity(root, service, { switchDemoIdentity, matcher, readSummarySource, saveLocalFile, transfer, automaticHost, chatPost, receiveDraft, catalog = [], ai = true, workspace } = {}) {
   root.classList.add('ds');
   root.innerHTML = '<div class="page"></div><dialog aria-labelledby="dialog-title"></dialog><output role="status"></output>';
   const page = root.querySelector('.page');
   const modal = root.querySelector('dialog');
   const toast = root.querySelector('output');
   const demo = Boolean(switchDemoIdentity);
-  const filters = { tab: 'plaza', owner: 'all', selected: [], query: '', model: ai ? 'auto' : null };
+  const filters = { tab: workspace?.startTab() ?? 'plaza', owner: 'all', selected: [], query: '', model: ai ? 'auto' : null };
+  if (!['plaza', 'demands', 'assess', 'trades'].includes(filters.tab)) filters.tab = 'plaza';
+  workspace?.show(filters.tab);
   const parents = [];
   const notifications = createNotifications();
   let counts, latest, polling = false;
   let state, timer, encoder, busy = false, draftVersion = 0, searchVersion = 0;
-  let disposeAssessment, searchRequest, connection, tagVersion = 0;
+  let assessment, searchRequest, connection, pendingRoute, tagVersion = 0;
+  const chat = chatPost && chatUI(root,chatPost,message);
+  const automatic = automaticHost && automaticTransfers(automaticHost,job => {
+    for (const el of page.querySelectorAll('[data-auto-transfer]')) {
+      if (el.dataset.autoTransfer !== job.id) continue;
+      if (el.dataset.stage !== job.stage) el.closest('.trade').querySelector('[data-auto-buttons]').innerHTML = automaticButtons(job);
+      el.dataset.stage = job.stage;
+      el.textContent = job.text;
+    }
+  });
+  function syncPeers(snapshot) {
+    chat?.sync(snapshot);
+    automatic?.sync(snapshot,service).catch(() => message('未能自动传输，请在交易中核对订单。'));
+  }
+  function disconnect() {
+    chat?.sync(null);
+    automatic?.stop();
+  }
 
   function settings() {
     if (!ai || modal.open) return;
@@ -73,6 +99,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   let expiryTimer;
   function paint(opened = false) {
     page.innerHTML = render(state, filters, demo, Boolean(matcher));
+    chat?.sync(state);
     if (opened) counts = notifications(state, { trades: filters.tab === 'trades' });
     showNotices(page, filters.tab, counts);
     scheduleExpiry();
@@ -129,7 +156,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     const { elements: f } = form;
     const tags = splitTags(f.tags.value);
     const original = synonym && tags.at(-1);
-    const title = f.title?.value || form.draft?.asset.title || (f.fingerprint && selectedAsset().title);
+    const title = f.title?.value || form.draft?.asset.title || '';
     const out = form.querySelector('.suggestions');
     const version = ++tagVersion;
     const model = filters.model;
@@ -150,12 +177,19 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         const ranked = await semanticTags(choices, original, model, texts => encode(model, texts, 'search'));
         return show(ranked.map(t => t.name));
       }
-      const { assess } = await import('./assessment.js');
+      // 标签只匹配用户当前填写的公开字段，无需挂载数据评估或读取原件。
+      const { redact, sensitiveField } = await import('./summary.js');
       if (!current()) return;
-      const asset = { title: title ?? '', summary: f.summary.value };
-      const report = await assess(state, { asset, checks: new Set(['tags']), model }, encode,
-        basic => show(basic.tags, '正在本机补充语义建议…'));
-      show(report.tags, report.fallback ? '模型不可用，已保留关键词建议。' : '');
+      const library = tagLibrary(state).filter(({ name }) =>
+        name.length <= 20 && redact(name) === name && !sensitiveField.test(name));
+      const topic = redact([title, f.summary.value].join(' ')).replaceAll('***', ' ');
+      const names = directTags(library, topic).map(t => t.name).slice(0, 5);
+      if (!Object.hasOwn(models, model)) return show(names);
+      show(names, '正在本机补充语义建议…');
+      try {
+        const more = await semanticTags(library, topic, model, texts => encode(model, texts, 'search'));
+        show([...new Set([...names, ...more.map(t => t.name)])].slice(0, 5));
+      } catch { show(names, '模型不可用，已保留关键词建议。'); }
     } catch { show([], '推荐不可用，可手动填写。'); }
   }
 
@@ -184,8 +218,16 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (issue) return message(issue);
     modal.innerHTML = dialog(state, 'list', '', '', filters.model, draft);
     const form = modal.querySelector('form');
-    for (const [key, value] of Object.entries(draft.terms)) form.elements[key].value = value;
-    form.draft = draft;
+    for (const [key, value] of Object.entries(draft.terms)) {
+      form.elements[key].value = key === 'price' && value ? marketCoins(value) : value;
+    }
+    form.draft = { ...draft, checkedDid: state.did };
+    const backup = form.querySelector('[data-backup-zip]');
+    if (backup) {
+      const url = URL.createObjectURL(draft.file);
+      backup.href = url;
+      modal.addEventListener('close', () => URL.revokeObjectURL(url), { once: true });
+    }
     modal.showModal();
     if (draft.sampleRate) {
       form.elements.sampleRate.value = draft.sampleRate;
@@ -194,7 +236,15 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     }
   }
 
-  function navigate(tab) {
+  function disposeAssessment() {
+    assessment?.dispose();
+    assessment = null;
+  }
+
+  function navigate(tab, replace = false) {
+    disposeAssessment();
+    if (!['plaza', 'demands', 'assess', 'trades'].includes(tab)) tab = 'plaza';
+    workspace?.show(tab, replace);
     filters.owner = 'all';
     filters.sort = 'default';
     searchVersion++;
@@ -280,7 +330,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   }
 
   async function generateSummary() {
-    const asset = selectedAsset();
+    const { file, asset } = modal.querySelector('form').draft;
     const select = modal.querySelector('.model');
     const model = select?.value;
     const source = modal.querySelector('.source');
@@ -290,14 +340,16 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     const stale = () => current !== draftVersion || !modal.open || !modal.contains(status);
     status.textContent = '正在本机提取摘要…';
     try {
-      if (!source.value.trim() && readSummarySource && !asset.fingerprint.startsWith('link-v1:')) {
-        const text = await readSummarySource(asset.fingerprint);
+      if (!source.value.trim() && !asset.fingerprint.startsWith('link-v1:')) {
+        const text = /[.](txt|md|csv|tsv|json|jsonl|ndjson|log)$/i.test(file.name)
+          ? (await file.slice(0, 48000).text()).slice(0, 12000)
+          : await readSummarySource?.(asset.fingerprint);
         if (stale()) return;
         source.value = text ?? '';
       }
       const { summarize } = await import('./summary.js');
       if (stale()) return;
-      const input = { title: asset.title, tags: asset.tags ?? [], text: source.value };
+      const input = { title: modal.querySelector('[name=title]').value, tags: splitTags(modal.querySelector('[name=tags]').value), text: source.value };
       let draft = await summarize(input);
       let label = '基础摘录';
       if (model) {
@@ -320,7 +372,9 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   }
 
   function viewState(snapshot) {
-    return { ...snapshot, canTransfer: Boolean(transfer), get modelDestination() { return destination(connection); } };
+    const canChat = Boolean(chat && Array.isArray(snapshot.chatInvites) && !snapshot.chain?.guest && !identityIssue(snapshot));
+    return { ...snapshot, canChat, automatic: snapshot.automaticTransfer && snapshot.chain && automatic,
+      workspace: Boolean(workspace?.embedded), canTransfer: Boolean(transfer), get modelDestination() { return destination(connection); } };
   }
 
   // 待确认的挂单只记交易号和目标需求。确认后恢复响应草稿，始终由卖家点击提交。
@@ -361,19 +415,25 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     }
   }
 
-  // 只读窗口随快照更新。表单草稿、传输连接及评估任务拥有各自的生命周期。
+  // 只读窗口随快照更新。表单草稿、传输连接拥有各自的生命周期。
   function refreshDialog() {
     const form = modal.firstElementChild;
     const id = form?.dataset.waitFor;
     if (id) {
       const trade = state.trades.find(t => t.id === id);
       const label = form.querySelector('.transfer-status');
+      if (form.updateFunding) {
+        form.updateFunding(trade);
+        if (!trade || trade.status === 'ordered') return;
+      }
       if (!label || !trade) return;
       if (isConfirmed(trade)) {
         const payload = trade.delivery === 'link' ? '链接' : trade.delivery === 'result' ? '结果' : '原件';
         label.textContent = '领取交易已确认，货款已结清。请返回交易核验' + payload + '。';
-      } else if (trade.status !== 'ordered') label.textContent = statusOf(trade) + '。请返回交易查看。';
-      else if (trade.resultFingerprint) label.textContent = '结果已准备，请返回交易继续。';
+      } else if (trade.status !== 'ordered') {
+        const hint = settlementHint(trade, state.chain);
+        label.textContent = statusOf(trade) + '。' + (hint || '请返回交易查看') + '。';
+      } else if (trade.resultFingerprint) label.textContent = '结果已准备，请返回交易继续。';
     }
     if (!form?.live) return;
     const { type, key, markup } = form.live;
@@ -383,7 +443,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     const top = modal.scrollTop;
     modal.innerHTML = next;
     // 新块到达时保留本机核验进度和结果，订单状态与其他操作仍按新快照显示。
-    for (const old of form.querySelectorAll('[data-action=inspectCopy],[data-action=refundTicket]')) {
+    for (const old of form.querySelectorAll('[data-action=inspectCopy],[data-action=refundTicket],[data-action=resendCipher],[data-action=savePurchase],[data-action=saveCipher]')) {
       const current = modal.querySelector('[data-action=' + old.dataset.action + ']');
       if (!current) continue;
       current.nextElementSibling.replaceWith(old.nextElementSibling);
@@ -397,10 +457,21 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   // 自动更新不重建搜索区，不重复调用模型，不把新到的消息标记为已读。
   function refreshRows() {
     const main = page.querySelector('main');
-    if (!main || filters.tab === 'assess') return;
+    if (!main) return;
     const fresh = document.createElement('template');
     fresh.innerHTML = render(state, filters, demo, Boolean(matcher));
     const content = fresh.content.querySelector('main');
+    const balance = page.querySelector('[data-wallet-connect]');
+    const updated = fresh.content.querySelector('[data-wallet-connect]');
+    if (balance && updated && balance.innerHTML !== updated.innerHTML) balance.replaceChildren(...updated.childNodes);
+    const inbox = page.querySelector('[data-chat-inbox]');
+    const nextInbox = fresh.content.querySelector('[data-chat-inbox]');
+    if (inbox && !nextInbox) inbox.remove();
+    if (!inbox && nextInbox) {
+      page.querySelector('[data-action=refresh]')?.before(nextInbox);
+      chat?.sync(state);
+    }
+    if (filters.tab === 'assess') return;
     const hero = main.querySelector('.hero');
     const focus = document.activeElement;
     if (hero) {
@@ -420,15 +491,19 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
 
   let pollTimer, failures = 0, version = 0;
   const listeners = new AbortController();
+  workspace?.listen(switchSection, { signal: listeners.signal });
   function schedulePoll() {
     if (!service.poll) return;
     clearTimeout(pollTimer);
     if (!page.isConnected) return listeners.abort();
-    if (document.hidden || !navigator.onLine) return;
+    if ((document.hidden && !state?.automatic && !state?.canChat) || !navigator.onLine) return;
     const waiting = targets.size || state?.pendingRecords?.length || modal.querySelector('[data-wait-for]') ||
       state?.trades.some(t => (t.seller === state.did || t.buyer === state.did) &&
-        ['pending', 'locked', 'claimPending', 'refundPending'].includes(t.status));
+        (['pending', 'locked', 'claimPending', 'refundPending'].includes(t.status) ||
+        (state.automatic && t.status === 'ordered' && !t.prepared && !t.cloudStatus && !t.fundingPending)));
+    // 团队链直连协商时，信令请求也会逐次查链。让后台刷新让出队列，仍定期核对身份和订单。
     const delay = failures ? Math.min(60000, 3000 * 2 ** failures) :
+      state?.chain?.team && automatic?.connecting ? 10000 :
       waiting ? 2500 : ['trades', 'demands'].includes(filters.tab) ? 5000 : 10000;
     pollTimer = setTimeout(checkNotices, delay);
   }
@@ -437,21 +512,31 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     clearTimeout(pollTimer);
     if (polling) return;
     const start = version;
-    const ready = () => start === version && page.isConnected && !document.hidden && navigator.onLine && !busy &&
-      (!modal.open || modal.firstElementChild?.live || modal.querySelector('[data-wait-for]'));
+    const background = () => document.hidden || (modal.open && !modal.firstElementChild?.live && !modal.querySelector('[data-wait-for]'));
+    const ready = () => start === version && page.isConnected && navigator.onLine && !busy &&
+      (!background() || state?.automatic || state?.canChat);
     if (!ready()) return schedulePoll();
     if (!page.querySelector('main')) return load();
     polling = true;
     try {
-      const next = await service.poll();
-      if (!ready() || next.did !== state.did) return;
+      const settling = modal.querySelector('[data-wait-for]');
+      const next = await service.poll(state?.chain?.team && (automatic?.pending || settling) ? AbortSignal.timeout(20000) : undefined);
+      if (!ready()) return;
+      if (next.did !== state.did) {
+        disconnect();
+        if (modal.open) modal.close();
+        return load();
+      }
+      const snapshot = viewState(next);
+      syncPeers(snapshot);
+      if (background()) { failures = 0; return; }
       const changed = JSON.stringify(latest) !== JSON.stringify(next);
       latest = next;
-      state = viewState(next);
+      state = snapshot;
       counts = notifications(next);
       if (changed) {
         const height = page.querySelector('.session small');
-        if (height && next.chain) height.textContent = (next.chain.isolated ? '隔离测试链' : 'xctest2') + ' #' + next.chain.height;
+        if (height && next.chain) height.textContent = (next.chain.isolated ? '隔离测试链' : next.chain.team ? '团队测试链' : 'xctest2') + ' #' + next.chain.height;
         refreshRows();
       }
       showNotices(page, filters.tab, counts);
@@ -471,6 +556,10 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     document.addEventListener('visibilitychange', checkNotices, options);
     window.addEventListener('focus', checkNotices, options);
     window.addEventListener('online', checkNotices, options);
+    window.addEventListener('offline',disconnect,options);
+    window.addEventListener('pagehide',disconnect,options);
+    window.addEventListener('pageshow',e => { if (e.persisted) checkNotices(); },options);
+    listeners.signal.addEventListener('abort',disconnect);
   }
 
   async function retryRecord(txId) {
@@ -493,8 +582,6 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     filters.notice = '';
     busy = true;
     page.inert = true;
-    disposeAssessment?.();
-    disposeAssessment = null;
     try {
       const next = await service.read();
       if (state && state.did !== next.did) {
@@ -508,14 +595,28 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       }
       latest = next;
       state = viewState(next);
+      syncPeers(state);
       failures = 0;
+      const retained = assessment?.resume(state) && page.querySelector('.assessment');
+      if (!retained) disposeAssessment();
       paint(true);
+      if (filters.tab === 'assess') {
+        const slot = page.querySelector('.assessment');
+        if (retained) slot.replaceWith(retained);
+        else {
+          const { mountAssessment } = await import('./assessment-page.js');
+          assessment = mountAssessment(slot, state, {
+            model: filters.model, catalog, focus: filters.focus, encode, cancel: () => encoder?.cancel(), publish: showPublish,
+            getConnection: () => connection, settings,
+          });
+        }
+      }
       if (receiveDraft) {
         const receive = receiveDraft;
         receiveDraft = null;
         const progress = document.createElement('p');
         progress.className = 'notice';
-        progress.textContent = '正在本机接收并核对 MindPack 经验包…';
+        progress.textContent = '正在本机接收并核对工具草稿…';
         page.prepend(progress);
         try {
           const draft = await receive(state);
@@ -526,24 +627,59 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         }
       }
       resumeOffer();
-      if (filters.tab === 'assess') {
-        const { mountAssessment } = await import('./assessment-page.js');
-        disposeAssessment = mountAssessment(page.querySelector('.assessment'), state, {
-          model: filters.model, catalog, focus: filters.focus, encode, cancel: () => encoder?.cancel(), publish: showPublish,
-          getConnection: () => connection, settings,
-        });
-      }
     } catch (error) {
       failures++;
+      disposeAssessment();
       page.innerHTML = `<div class="empty">加载失败，${esc(error.message)} <button data-action="refresh" class="link">重新加载</button></div>`;
     } finally {
       page.inert = false;
       busy = false;
       schedulePoll();
+      if (pendingRoute) {
+        const next = pendingRoute;
+        pendingRoute = null;
+        queueMicrotask(() => switchSection(...next));
+      }
     }
   }
 
   async function execute(form) {
+    if (state.chain?.guest && service.connect) {
+      // Keep the selected file or one-time MindPack message port in this document.
+      // Review and submit again as the newly authorized DID.
+      return service.connect(async () => {
+        await load();
+        if (!modal.contains(form)) return;
+        const notice = form.querySelector('.error');
+        if (state.chain?.guest) {
+          notice.textContent = '暂未同步登录身份，草稿已保留。请核对钱包连接。';
+          return;
+        }
+        const identity = form.querySelector('.wallet-identity');
+        if (identity) identity.outerHTML = walletIdentity(state);
+        const owner = form.querySelector('[data-handoff-owner]');
+        if (owner) owner.textContent = state.did;
+        if (form.dataset.type === 'list' && form.draft?.file) {
+          const previous = form.draft;
+          const submit = form.querySelector('footer .primary');
+          submit.disabled = true;
+          notice.textContent = '正在核对当前身份的发布授权…';
+          try {
+            const checked = await reviewSource(state, previous);
+            if (!modal.contains(form) || form.draft !== previous) return;
+            applyReview(form, checked);
+            if (checked.blocked) {
+              notice.textContent = '此身份没有转售许可，请核对上游授权。';
+              return;
+            }
+          } catch (error) {
+            notice.textContent = error.message;
+            return;
+          }
+        }
+        notice.textContent = '已连接钱包。请核对内容并再次确认提交。';
+      });
+    }
     const data = new FormData(form);
     const input = { ...Object.fromEntries(data), type: form.dataset.type, actor: state.did };
     const listing = input.type === 'list' || input.type === 'editListing';
@@ -562,15 +698,32 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       delete input.tags;
     }
     if (input.type === 'promote') input.durationMs = Number(input.durationMs);
-    if (input.type === 'review') input.score = Number(input.score);
+    if (input.type === 'review') {
+      input.score = Number(input.score);
+      if (input.productScore) input.productScore = Number(input.productScore);
+      else delete input.productScore;
+    }
     busy = true;
     const error = form.querySelector('.error');
     error.textContent = '';
     const pending = document.createElement('p');
     pending.setAttribute('role', 'status');
+    const meter = fileProgress(({ text, timing }) => {
+      pending.textContent = [text, timing].filter(Boolean).join(' · ');
+    });
     form.inert = true;
     try {
+      // 只有用户填写的金额需要换算。下单、响应和推广携带的是已确认的整数报价。
+      for (const field of form.querySelectorAll('[data-coin-input]')) {
+        if (field.required || input[field.name] !== '') input[field.name] = parseCoins(input[field.name]);
+      }
       const draft = form.draft;
+      if (input.type === 'list') {
+        const source = draft?.file || (draft?.existing && selectedAsset());
+        if (!source || draft.asset.fingerprint !== input.fingerprint || draft.checkedDid !== state.did || draft.blocked) {
+          throw new Error('请先选择数据来源并核对发布授权');
+        }
+      }
       if (draft?.importTxId) input.importTxId = draft.importTxId;
       if (draft?.file || form.elements.buyerFile?.files.length) {
         pending.textContent = '正在本机核对文件指纹，请保持页面打开…';
@@ -587,7 +740,8 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       if (input.type === 'buy' && form.elements.buyerFile) {
         const { prepareInput } = await import('./delivery.js');
         input.buyerFile = form.elements.buyerFile?.files[0];
-        saveInput = await prepareInput(input, state.listings.find(l => l.id === input.listingId));
+        saveInput = await prepareInput(input, state.listings.find(l => l.id === input.listingId), meter);
+        if (saveInput) meter.update('正在提交订单');
       }
       if (listing) {
         const original = Number(form.elements.sampleRate.defaultValue);
@@ -613,19 +767,28 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       }
       if (draft?.file) {
         if (draft.handoff && (await service.read()).did !== input.actor) throw new Error('发布身份已变化，请重新交接');
-        const { title, tags, level, fingerprint } = draft.asset;
+        const { fingerprint } = draft.asset;
+        const { title, tags, level } = draft.fromPicker
+          ? { title: input.title, tags: input.listingTags, level: form.querySelector('[data-source-level]').value }
+          : draft.asset;
         const metadata = { type: 'asset', actor: state.did, fingerprint, title, tags, level, summary: input.summary };
         pending.textContent = '正在核对原件并保存本机加密副本，请保持页面打开…';
-        await saveLocalFile?.(draft.file, fingerprint, state.did);
-        pending.textContent = draft.importTxId ? '正在核对已上链挂单…' : '正在提交挂单…';
-        if (!draft.existing) await service.execute(metadata);
+        await saveLocalFile?.(draft.file, fingerprint, state.did, undefined, undefined, meter);
+        meter.update(draft.importTxId ? '正在核对已上链挂单' : '正在提交挂单');
+        if (!draft.existing) {
+          await service.execute(metadata);
+          draft.existing = true;
+          if (draft.fromPicker) form.querySelector('[data-source-level]').disabled = true;
+        }
       }
       const receipt = await service.execute(input);
       draft?.handoff?.finish(receipt);
+      const feedback = receipt.status === 'saved' && localFeedback(state, input.type);
       const notices = {
-        ordered: '订单已创建，请双方在「我的交易」连接并传输文件。',
+        ordered: state.automatic ? '订单已创建，双方在线后自动传输。请在「我的交易」核验后再付款。' : '订单已创建，请双方在「我的交易」连接并传输文件。',
         delivered: demo ? '已模拟交付，未传输真实数据' : '交付已确认',
-        saved: editing ? '修改已保存' : listing ? '挂单已发布' : input.type === 'offer' ? '已提交响应，等待买家确认' : '需求已发布',
+        saved: feedback ? feedback + '已由社区保存 · 链下记录 ' + receipt.recordId.slice(0, 10) + '…' :
+          editing ? '修改已保存' : listing ? '挂单已发布' : input.type === 'offer' ? '已提交响应，等待买家确认' : '需求已发布',
         withdrawn: '挂单已撤销',
         pending: input.type === 'promote' ? '推广付款待确认，请稍后刷新核对' : '已提交，等待链上确认',
         promoted: '推广已生效，符合条件的挂单在综合排序中优先展示',
@@ -642,9 +805,9 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       message(notices[receipt.status] || '请刷新核对交易状态');
       if (editing || input.type === 'withdraw') Object.assign(filters, { ranking: null, scores: null, explanations: null });
       if (receipt.status === 'promoted' && (!filters.sort || filters.sort === 'default')) filters.page = 0;
-      if (input.type === 'buy') navigate('trades');
+      if (input.type === 'buy') navigate('trades', true);
       if (input.type === 'list') {
-        navigate('plaza');
+        navigate('plaza', true);
         if (target && receipt.status === 'pending' && receipt.txId) {
           targets.set(receipt.txId, target);
           saveTargets();
@@ -672,7 +835,12 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (modal.open) parents.push({ form: modal.firstElementChild, top: modal.scrollTop, button });
     const markup = dialog(state, type, id, demand, filters.model);
     modal.innerHTML = markup;
-    if (type === 'list' && demand) modal.firstElementChild.dataset.demand = demand;
+    if (type === 'list') {
+      if (demand) modal.firstElementChild.dataset.demand = demand;
+      if (modal.querySelector('[data-source-picker]')) {
+        mountSourcePicker(modal.firstElementChild, () => state, resetDraft);
+      }
+    }
     if (['details', 'trade', 'reputation'].includes(type) ||
         (type === 'respond' && state.demands.some(d => d.id === id && d.buyer === state.did))) {
       modal.firstElementChild.live = { type, key: id, markup };
@@ -691,6 +859,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   }
 
   function dismiss() {
+    modal.firstElementChild?.cancelBackup?.();
     const parent = parents.pop();
     if (!parent) return modal.close();
     modal.replaceChildren(parent.form);
@@ -701,14 +870,30 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
 
   async function returnFromAssessment() {
     const { back, listing, demand, scroll, modalScroll } = filters.focus;
-    navigate(back.tab);
+    navigate(back.tab, true);
     Object.assign(filters, back);
-    if (filters.model === 'user-llm' && !connection) setSearchMode('auto');
+    if (filters.model === 'user-llm' && !connection) resetSearchMode(filters, 'auto');
     await load();
     window.scrollTo(0, scroll);
     if (listing && demand && page.querySelector('.grid')) {
       openDialog('respond', demand);
       modal.scrollTop = modalScroll;
+    }
+  }
+
+  function switchSection(section, history) {
+    if (!page.isConnected) return listeners.abort();
+    if (busy) {
+      pendingRoute = [section, history];
+      return;
+    }
+    if (history && modal.open && modal.firstElementChild?.live) modal.close();
+    if (modal.open) return workspace.show(filters.tab, true);
+    if (section === 'market' && history && filters.focus?.back) return returnFromAssessment();
+    const tab = section === 'market' ? 'plaza' : section;
+    if (tab !== filters.tab) {
+      navigate(tab, history);
+      return load();
     }
   }
 
@@ -729,16 +914,6 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (!button || busy) return;
     const { action, id, demand } = button.dataset;
     switch (action) {
-      case 'backup-zip': {
-        const file = button.form.draft?.file;
-        if (!file) return;
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(file);
-        a.download = 'mindpack-dataset.zip';
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-        return;
-      }
       case 'model-settings': return settings();
       case 'close': return dismiss();
       case 'refresh': return load();
@@ -746,26 +921,11 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       case 'sample':
         openDialog(action, id, demand, button);
         return showSample(modal.querySelector('.sample-preview'), service, state.listings.find(l => l.id === id));
-      case 'tab': navigate(id); return load();
+      case 'tab':
+        if (id === 'assess' && filters.tab === id) return;
+        navigate(id);
+        return load();
       case 'assessment-back': return returnFromAssessment();
-      case 'inspectCopy':
-      case 'refundTicket': {
-        button.disabled = true;
-        const status = button.nextElementSibling;
-        const inspectCopy = action === 'inspectCopy';
-        const controller = new AbortController();
-        const cancel = () => controller.abort();
-        modal.addEventListener('close', cancel, { once: true });
-        status.textContent = inspectCopy ? '正在本机解密并核对指纹…' : '正在核对原锁款…';
-        return transfer({ state, id, refundTicket: !inspectCopy, inspectCopy, signal: controller.signal })
-          .then(text => { status.textContent = text; }, error => { status.textContent = error.message; })
-          .finally(() => {
-            button.disabled = false;
-            modal.removeEventListener('close', cancel);
-          });
-      }
-      case 'batch-transfer':
-      case 'transfer': return transfer({ modal, service, state, id, batch: action === 'batch-transfer', reload: load });
       case 'assess-listing':
       case 'assess-demand':
       case 'assess-data': {
@@ -777,6 +937,33 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         filters.focus = focus;
         return load().then(() => window.scrollTo(0, 0));
       }
+      case 'savePurchase':
+      case 'saveCipher':
+      case 'resendCipher':
+      case 'inspectCopy':
+      case 'refundTicket': {
+        button.disabled = true;
+        const status = button.nextElementSibling;
+        const inspectCopy = action === 'inspectCopy';
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        modal.addEventListener('close', cancel, { once: true });
+        const resend = action === 'resendCipher';
+        const saving = action === 'savePurchase' || action === 'saveCipher';
+        status.textContent = saving ? '正在核对本单密文…' : resend ? '正在核对并重建原单密文…' : inspectCopy ? '正在本机解密并核对指纹…' : '正在核对原锁款…';
+        const operation = saving ? exportPurchase(service,state,button,controller.signal)
+          : resend ? downloadResend(service, state, button, controller.signal)
+          : transfer({ state, id, refundTicket: !inspectCopy, inspectCopy, signal: controller.signal });
+        return operation.then(text => { status.textContent = text; }, error => { status.textContent = error.message; })
+          .finally(() => {
+            button.disabled = false;
+            modal.removeEventListener('close', cancel);
+          });
+      }
+      case 'auto-pause': return automatic?.pause(id);
+      case 'auto-resume': automatic?.resume(id); return checkNotices();
+      case 'batch-transfer':
+      case 'transfer': return transfer({ modal, service, state, id, batch: action === 'batch-transfer', reload: load });
       case 'owner':
         if (id === filters.owner) return;
         return search(filters.asset ? '' : filters.query, null, id);
@@ -816,6 +1003,9 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   };
 
   root.oninput = e => {
+    if (e.target.nextElementSibling?.matches('[data-coins]')) {
+      e.target.nextElementSibling.textContent = coinHint(e.target.value);
+    }
     if (e.target.name === 'sampleRate') return updateSample(e.target, state.did);
     if (modal.contains(e.target) && ['tags', 'title', 'summary'].includes(e.target.name)) {
       tagVersion++;
@@ -839,7 +1029,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       page.querySelector('[name=sort]').focus({ preventScroll: true });
       return;
     }
-    if (e.target.matches('[data-sample], form[data-type=list] [name=fingerprint]')) updateSample(e.target, state.did);
+    if (e.target.matches('[data-sample]')) updateSample(e.target, state.did);
     if (e.target.matches('.model')) {
       if (modal.contains(e.target)) {
         resetDraft();
@@ -858,22 +1048,12 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       return search(query, query === filters.query ? filters.asset : null);
     }
     if (e.target.closest('.switch')) {
+      disconnect();
       connection = null;
       if (filters.model === 'user-llm') filters.model = 'auto';
       switchDemoIdentity(e.target.value);
       navigate(filters.tab);
       load();
-    }
-    if (e.target.name === 'fingerprint' && e.target.form.dataset.type === 'list') {
-      updateRights(e.target.form, state);
-      updateDelivery(e.target.form);
-      e.target.form.elements.title.value = selectedAsset().title;
-      e.target.form.elements.summary.value = selectedAsset().summary ?? '';
-      e.target.form.elements.tags.value = selectedAsset().tags?.join('、') ?? '';
-      tagVersion++;
-      modal.querySelector('.suggestions').replaceChildren();
-      modal.querySelector('.source').value = '';
-      resetDraft();
     }
   };
 
@@ -882,6 +1062,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (busy) return;
     if (modal.contains(e.target)) {
       if (e.target.matches('.transfer, .model-config')) return;
+      if (['backupExport','backupImport'].includes(e.target.dataset.type)) return submitBackup(e.target, state, service, modal, checkNotices);
       if (e.target.dataset.type === 'asset-match') return modal.querySelector('[data-action=match-selected]').click();
       return execute(e.target);
     }

@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { orderOf } from '../src/transfer.js';
+import { automaticOrder, orderOf } from '../src/transfer.js';
 
 const ttl = 130_000;
 const invalid = () => { throw new Error('信令无效或已过期，请双方重新连接'); };
 
 // 仅中转浏览器生成的单路数据通道描述，拒绝媒体轨道、额外字段和非 SDP 载荷。
-function description(sdp) {
+export function description(sdp) {
   if (typeof sdp !== 'string' || sdp.length > 16384 || !/^v=0\r?\n/.test(sdp)
     || (sdp.match(/^m=/gm) ?? []).length !== 1
     || !/^m=application \d+ UDP\/DTLS\/SCTP webrtc-datachannel\r?$/m.test(sdp)
@@ -23,8 +23,9 @@ export function createSignals(now = Date.now) {
   return function exchange(state, tradeId, message) {
     // 每次都从宿主会话和订单重算角色与条款，不接受客户端自报的买卖身份。
     let order;
-    try { order = orderOf(state, tradeId); } catch {}
-    if (!order || order.waiting || order.trade.delivered || (order.rc2 && order.trade.status !== 'ordered')) {
+    const trade = state.trades.find(t => t.id === tradeId);
+    try { order = trade?.network === 'xctest2' ? automaticOrder(state,trade) : orderOf(state,tradeId); } catch {}
+    if (!order || order.waiting || order.trade.delivered) {
       throw new Error('仅允许待交付的本地文件交易双方连接');
     }
     const buyer = order.role === 'buyer';

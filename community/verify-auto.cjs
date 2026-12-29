@@ -20,12 +20,12 @@ async function verify() {
       console.log(query, await status.innerText(), await result.allTextContents());
     };
     await page.goto(origin);
-    await run('预算 500 聪', /金额筛选/);
+    await run('预算 0.000005 测试币', /金额筛选/);
     await run('华东便利店', /关键词/);
     assert.deepEqual(weights, []);
     await run('饭店顾客评论', /BGE/);
     assert.equal(await result.first().innerText(), '餐饮门店点评语料');
-    await run('饭店顾客评论 预算 500 聪', /BGE/);
+    await run('饭店顾客评论 预算 0.000005 测试币', /BGE/);
     assert.equal(await result.count(), 0);
     await run('restaurant reviews', /E5/);
     assert.equal(await result.first().innerText(), '餐饮门店点评语料');

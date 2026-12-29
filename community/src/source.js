@@ -9,21 +9,28 @@ export const AUTO_BYTES = 16 * MiB;
 const tooLarge = '直链读取最多 32 MiB，请改用「仅传链接」或下载后选择本地文件';
 const html = '这是网页，请提供可直接下载的文件链接';
 const empty = '文件为空，请重新选择';
+let dataOrigins;
+export function configureDataOrigins(origins) {
+  dataOrigins = new Set(origins);
+}
 const textTypes = new Map([
   ['text/csv', 'csv'], ['text/tab-separated-values', 'tsv'], ['application/json', 'json'],
   ['application/x-ndjson', 'ndjson'], ['text/plain', 'txt'], ['text/markdown', 'md'],
 ]);
 
 const extensionOf = name => name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase() ?? '';
+// 直链下载得到的候选名称可能含 URL 令牌，不随本地单件原名一起交付。
+const remoteFiles = new WeakSet();
+export const isRemoteFile = file => remoteFiles.has(file);
 
-export async function readFile(file, kind = 'auto', { signal, stream, part } = {}) {
+export async function readFile(file, kind = 'auto', { signal, stream, part, meter } = {}) {
   if (!file?.size) throw new Error(empty);
   if (file.size > MAX_FILE_BYTES) throw new Error('单个文件不能超过 2 GiB');
   const { name, size } = file;
   const extension = extensionOf(name);
   if (kind === 'auto') kind = extension === 'zip' && await isDatasetZip(file, signal) ? 'dataset-v1' : 'sha256';
   // 指纹基于原始字节，保留 BOM、换行方式等差别。
-  const fingerprint = await fingerprintOf(part ?? file, kind, signal, stream);
+  const fingerprint = await fingerprintOf(part ?? file, kind, signal, stream, meter);
   const data = { fingerprint, name, size, extension };
   if (kind === 'dataset-v1') data.note = '已计算整包指纹。评估时将逐份检查支持的文件。';
   else if (!['csv', 'tsv', 'json', 'jsonl', 'ndjson', 'txt', 'md', 'log'].includes(extension)) {
@@ -78,6 +85,9 @@ function downloadName(url, type) {
 // 只在等待网络时计时，模型推理和本机分析不会占用下载时限。
 async function remote(kind, input, mode, signal, limit = MAX_TEXT_BYTES) {
   const url = publicLink(kind, input);
+  if (dataOrigins && !dataOrigins.has(url.origin)) {
+    throw new Error('本站未开放该来源的在线读取。可下载后选择本地文件评估，或仅传链接。');
+  }
   const prefix = mode === 'prefix';
   const stop = new AbortController();
   let reader;
@@ -183,6 +193,7 @@ async function remote(kind, input, mode, signal, limit = MAX_TEXT_BYTES) {
     return { stream, extension, partial: false, total };
   }
   const file = new File(chunks, name, { type });
+  remoteFiles.add(file);
   if (mode === 'file') return file;
   return { stream: file.stream(), extension, size: file.size, total: partial ? total : file.size, partial,
     ...(partial ? { prefix: file } : { file }) };

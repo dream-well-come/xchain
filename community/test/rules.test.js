@@ -127,12 +127,12 @@ test('备款费纳入匹配、最低预算与总支出，只从已响应的需�
   assert.deepEqual(responsesFor(s, d), [l]);
   assert.deepEqual(responsesFor(buyer, d), []);
   assert.throws(() => prepare(buyer, buy), /含费上限/);
-  assert.throws(() => prepare(buyer, { ...d, actor: 'B', type: 'demand', maxTotal: '179' }), /180 聪/);
+  assert.throws(() => prepare(buyer, { ...d, actor: 'B', type: 'demand', maxTotal: '179' }), /0\.0000018 测试币/);
   d.maxTotal = '280';
   assert.deepEqual(prepare(buyer, { ...buy, maxTotal: '999' }).context, { demandId: 'D', maxTotal: '280' });
   assert.deepEqual(prepare(buyer, { ...buy, demandId: null, maxTotal: '999' }).context, {});
-  assert.match(dialog(buyer, 'buy', 'L', 'D'), /备款费.*50 聪/);
-  assert.match(dialog(buyer, 'buy', 'L', 'D'), /买家锁款总支出.*280 聪/);
+  assert.match(dialog(buyer, 'buy', 'L', 'D'), /备款费.*0\.0000005 测试币/);
+  assert.match(dialog(buyer, 'buy', 'L', 'D'), /买家锁款总支出.*0\.0000028 测试币/);
   s.chain.fundingFee = null;
   assert.equal(buyerTotal('200', s.chain), null);
   assert.throws(() => prepare(buyer, buy), /费用待核实/);
@@ -149,7 +149,7 @@ test('身份待核暂停依赖身份的写入，不影响浏览和个人资产�
     }
     const html = render(s, { tab: 'demands' }) + render(s, { tab: 'plaza' });
     assert.match(html, /需核实身份/);
-    assert.match(html, /数据评估/);
+    assert.match(html, /data-action="tab" data-id="assess"/);
     assert.doesNotMatch(html, /发布需求|发布数据|修改挂单|响应需求/);
     assert.match(dialog(s, 'details', 'L'), /数据详情/);
     assert.doesNotMatch(dialog(s, 'list'), /确认发布/);
@@ -205,9 +205,9 @@ test('开放链接只能以链接交付，不可抽样、上传原件或附买�
   assert.equal(prepare(s, listing).record.delivery, 'link');
   assert.throws(() => prepare(s, { ...listing, sample: {} }), /原件抽样/);
   assert.throws(() => prepare(s, { ...listing, delivery: 'result' }), /交易条件/);
-  assert.match(dialog(s, 'list'), /data-sample disabled/);
-  assert.doesNotMatch(dialog(s, 'list'), /value="key"|value="result"/);
-  assert.match(dialog(s, 'list'), /class="assistant" hidden/);
+  const draft = dialog(s, 'list', '', '', null, { asset:s.assets[0] });
+  assert.match(draft, /data-sample disabled/);
+  assert.doesNotMatch(draft, /value="key"|value="result"|class="assistant"/);
   const elements = { fingerprint: { value: original }, delivery: { value: 'link' } };
   updateDelivery({ elements, querySelector: () => null });
   assert.doesNotMatch(elements.delivery.innerHTML, /value="link"/);

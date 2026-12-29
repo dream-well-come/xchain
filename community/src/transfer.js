@@ -1,11 +1,12 @@
-import { inputContext, localFile, resultId } from './delivery.js';
-import { fileFingerprint, isTransferable, peerOf } from './trade.js';
+import { measure } from './file-progress.js';
+import { inputContext, resultId } from './delivery.js';
+import { disclosed, fileFingerprint, isTransferable, peerOf } from './trade.js';
 import { SHA256 } from './sha256.js';
-import { byteSize, plainSize, legacy, random, hex, binary, seal, unseal, digest, readLocal, addLocal, cacheFile, removeLocal, saveLocalFile, sellerId, buyerId, readSecret, checkedFile, partials, markPrepared } from './vault.js';
+import { transferBlock, receiverId, protectedReceiver, localSource, byteSize, plainSize, legacy, random, hex, binary, seal, unseal, digest, readLocal, addLocal, cacheFile, removeLocal, saveLocalFile, sellerId, buyerId, readSecret, checkedFile, partials, markPrepared } from './vault.js';
 import { orderContext, commitments, sellerPacket } from './rc2-package.js';
 
 const utf8 = new TextEncoder();
-const frame = 16 * 1024, block = frame * 32;
+const frame = 16 * 1024, block = transferBlock;
 const curve = { name: 'ECDH', namedCurve: 'P-256' };
 const invalid = () => { throw new Error('传输数据或顺序异常，请重新连接'); };
 
@@ -39,6 +40,17 @@ export function orderOf(state, id) {
   return fileOrder(state, state.trades.find(t => t.id === id));
 }
 
+// 自动通道只处理待交付的测试链订单。演示通道收包会触发模拟锁款，不能后台运行。
+export function automaticOrder(state, t) {
+  if (state.chain?.guest || (state.chain?.identityStatus && state.chain.identityStatus !== 'active') ||
+      t?.network !== 'xctest2' || t.status !== 'ordered' || t.fundingPending || t.prepared ||
+      t.accountNotice || t.cloudStatus || disclosed(t)) return;
+  try {
+    const order = fileOrder(state, t);
+    if (!order.waiting && order.listing.active !== false) return order;
+  } catch { /* 无权访问或条款不完整，等待刷新 */ }
+}
+
 export function pendingSales(state) {
   const orders = [];
   for (const t of state.trades) {
@@ -56,12 +68,13 @@ export async function ephemeral() {
   return { privateKey: pair.privateKey, publicKey: hex(await crypto.subtle.exportKey('raw', pair.publicKey)) };
 }
 
-export async function transferKeys(order) {
+export async function transferKeys(order, automatic = false) {
   if (!order.rc2 || order.input || order.role !== 'buyer') return ephemeral();
-  const id = 'rc2-receiver:' + order.context;
+  const id = receiverId(order.context);
   const saved = await readLocal(id);
   if (saved) return saved;
-  const keys = { ...await ephemeral(), draw: crypto.getRandomValues(new Uint32Array(1))[0] };
+  const keys = await protectedReceiver(order.context);
+  if (automatic) keys.autoCreated = true;
   await addLocal(id, keys);
   return keys;
 }
@@ -116,12 +129,13 @@ export async function sealSale(order, sale, advance, cloud) {
   return proof;
 }
 
-export async function savePurchase(context, packet, details, advance, signal) {
+export async function savePurchase(context, packet, details, advance, signal, meter) {
   const fields = await commitments(context, packet, details);
   await advance('verify', fields);
   signal.throwIfAborted();
   const id = buyerId(context);
-  await cacheFile(id, packet, details, true);
+  meter?.update('正在保存本机密文和钥匙包');
+  await measure(meter, 'io', () => cacheFile(id, packet, details, true));
   await partials.clear(id).catch(() => {});
   return fields;
 }
@@ -160,7 +174,8 @@ function pipe(channel, signal) {
       pending = Promise.withResolvers();
       // 大文件打包、重读断点和验签可能耗时，网络帧和逐块确认仍使用原先的空闲超时。
       const processing = ['header','offset','verified','prepared','accepted'].includes(type);
-      const timeout = setTimeout(closed, processing ? 900000 : 120000);
+      // 专属包要等对方在钱包中签单，等待窗口需覆盖 210 秒的签单请求。
+      const timeout = setTimeout(closed, processing ? 900000 : type === 'package' ? 240000 : 120000);
       try { data = await pending.promise; } finally { clearTimeout(timeout); }
     }
     if (!type) {
@@ -175,44 +190,53 @@ function pipe(channel, signal) {
   return { send, receive };
 }
 
-async function sell({ order, peerKey, keys, advance, progress, signal }, { send, receive }) {
+async function sell({ order, peerKey, keys, advance, progress, signal, meter }, { send, receive }) {
   const { context, listing: l, trade: t } = order;
   const { wrapping, sign, check } = await sessionKeys(keys.privateKey, peerKey, context);
   const { mac, draw } = await receive('hello');
   await check(mac, 'buyer', peerKey, keys.publicKey, draw);
   const source = order.sourceId ?? sellerId(t.seller, l.fingerprint);
-  const sale = !order.input && order.rc2 && await sellerPacket(order, peerKey, draw, signal);
+  const sale = !order.input && order.rc2 && await sellerPacket(order, peerKey, draw, signal, meter);
   // 演示模式也不能把同一份原件或链接密文发给不同订单。输入和结果已经逐单保存。
   const separate = !order.rc2 && l.delivery !== 'result';
   const id = separate ? 'outgoing:' + context : source;
-  let stored = sale ? sale.packet : await readLocal(id);
+  let stored = sale ? sale.packet : await measure(meter, 'io', () => readLocal(id));
   if (!stored && separate) {
-    await saveLocalFile(await localFile(source, l.fingerprint, signal), l.fingerprint, t.seller, id, signal);
-    stored = await readLocal(id);
+    const local = await measure(meter, 'io', () => readLocal(source));
+    if (!local) throw new Error('此设备缺少本单文件，请在原设备上操作。');
+    const file = await localSource(local, await readSecret(source, local), l.fingerprint, signal, meter);
+    await saveLocalFile(file, l.fingerprint, t.seller, id, signal, meter);
+    stored = await measure(meter, 'io', () => readLocal(id));
   }
   if (!stored) throw new Error('本机未找到加密文件，请重新选择原件');
   const { cipher, iv, digest: hash } = stored;
   const size = byteSize(cipher);
   if (!plainSize(size)) invalid();
   send({ type: 'header', size, iv, hash, mac: await sign('seller', peerKey, keys.publicKey, size, iv, hash) });
-  let { offset } = await receive('offset');
+  meter?.update('正在等待接收方核对断点');
+  let { offset } = await measure(meter, 'network', () => receive('offset'));
+  meter?.update('');
   if (!Number.isInteger(offset) || offset < 0 || offset > size || (offset !== size && offset % block)) invalid();
   progress(offset, size);
   while (offset < size) {
     const end = Math.min(offset + block, size);
     const part = cipher.slice(offset, end);
-    const bytes = part instanceof Blob ? await part.arrayBuffer() : part;
-    for (let i = 0; i < bytes.byteLength; i += frame) send(bytes.slice(i, i + frame));
-    if ((await receive('stored')).offset !== end) invalid();
+    const bytes = part instanceof Blob ? await measure(meter, 'io', () => part.arrayBuffer()) : part;
+    await measure(meter, 'network', async () => {
+      for (let i = 0; i < bytes.byteLength; i += frame) send(bytes.slice(i, i + frame));
+      if ((await receive('stored')).offset !== end) invalid();
+    });
     offset = end;
     progress(offset, size);
   }
+  meter?.update('');
   if ((await receive('verified')).hash !== hash) invalid();
   if (sale) {
-    const { factor, secretHash, ext } = sale.details;
+    const { factor, secretHash, ext, fileName, keyHash, zk } = sale.details;
     const proof = await sealSale(order, sale, advance);
-    const wrapped = await seal(wrapping, context + hash, utf8.encode(JSON.stringify({ factor, secretHash, ext })));
+    const wrapped = await seal(wrapping, context + hash, utf8.encode(JSON.stringify({ factor, secretHash, ext, fileName, keyHash })));
     send({ type: 'package', iv: wrapped.iv, cipher: hex(wrapped.cipher) });
+    if (zk) send(binary(zk).buffer);
     if ((await receive('prepared')).hash !== proof.packageHash) invalid();
     // 回执已确认买家落盘。最后的通知或本地回收失败不撤销交付。
     await markPrepared(context).catch(() => {});
@@ -231,17 +255,19 @@ async function sell({ order, peerKey, keys, advance, progress, signal }, { send,
   send({ type: 'done' });
 }
 
-async function buy({ order, peerKey, keys, advance, progress, signal }, { send, receive }) {
+async function buy({ order, peerKey, keys, advance, progress, signal, meter }, { send, receive }) {
   const { context, listing: l } = order;
   const { wrapping, sign, check } = await sessionKeys(keys.privateKey, peerKey, context);
   send({ type: 'hello', draw: keys.draw, mac: await sign('buyer', keys.publicKey, peerKey, keys.draw) });
-  const { size, iv, hash, mac } = await receive('header');
+  meter?.update('已连接，等待对方准备本单密文');
+  const { size, iv, hash, mac } = await measure(meter, 'network', () => receive('header'));
   const length = plainSize(size);
   if (!length || (l.delivery === 'link' && length > 8192) ||
       !/^[a-f0-9]{64}$/.test(hash) || !/^[a-f0-9]{24}$/.test(iv)) invalid();
   await check(mac, 'seller', keys.publicKey, peerKey, size, iv, hash);
   const id = buyerId(context);
-  const chunks = await partials.list(id);
+  meter?.update('正在检查本机断点');
+  const chunks = await measure(meter, 'io', () => partials.list(id));
   if (chunks.some((c, i) => c.hash !== hash || c.offset !== i * block ||
       byteSize(c.data) !== Math.min(block, size - c.offset))) {
     await partials.clear(id);
@@ -252,29 +278,35 @@ async function buy({ order, peerKey, keys, advance, progress, signal }, { send, 
   const parts = [], sha = new SHA256();
   for (const { data } of chunks) {
     signal.throwIfAborted();
-    sha.update(data instanceof Blob ? await data.arrayBuffer() : data);
+    const raw = data instanceof Blob ? await measure(meter, 'io', () => data.arrayBuffer()) : data;
+    await measure(meter, 'crypto', () => sha.update(raw));
     parts.push(data);
+    meter?.update('正在复核已保存的密文', sha.length, Math.min(size, chunks.length * block));
   }
   let offset = Math.min(size, chunks.length * block);
+  meter?.update('');
   send({ type: 'offset', offset });
   progress(offset, size);
   while (offset < size) {
     const start = offset;
     const end = Math.min(offset + block, size);
     const bytes = new Uint8Array(end - start);
-    while (offset < end) {
-      const data = await receive();
-      if (data.byteLength !== Math.min(frame, end - offset)) invalid();
-      bytes.set(new Uint8Array(data), offset - start);
-      offset += data.byteLength;
-    }
-    sha.update(bytes);
+    await measure(meter, 'network', async () => {
+      while (offset < end) {
+        const data = await receive();
+        if (data.byteLength !== Math.min(frame, end - offset)) invalid();
+        bytes.set(new Uint8Array(data), offset - start);
+        offset += data.byteLength;
+      }
+    });
+    await measure(meter, 'crypto', () => sha.update(bytes));
     const data = large ? new Blob([bytes]) : bytes;
-    await partials.put(id, start / block, { hash, offset: start, data });
+    await measure(meter, 'io', () => partials.put(id, start / block, { hash, offset: start, data }));
     parts.push(data);
     progress(offset, size);
     send({ type: 'stored', offset });
   }
+  meter?.update('');
   if (sha.hex() !== hash) {
     await partials.clear(id);
     throw new Error('密文校验失败，已清除断点，请重试');
@@ -283,19 +315,26 @@ async function buy({ order, peerKey, keys, advance, progress, signal }, { send, 
   send({ type: 'verified', hash });
   const wrapped = await receive(order.rc2 && !order.input ? 'package' : 'key');
   const plain = await unseal(wrapping, context + hash, { iv: wrapped.iv, cipher: binary(wrapped.cipher) });
-  const { key, ext, proof, factor, secretHash } = JSON.parse(new TextDecoder().decode(plain));
+  const { key, ext, fileName, proof, factor, secretHash, keyHash } = JSON.parse(new TextDecoder().decode(plain));
   const blob = new Blob(parts);
   const packet = { cipher: large ? blob : await blob.arrayBuffer(), iv, digest: hash };
   if (order.rc2 && !order.input) {
-    const details = { factor, secretHash, sample: '', ext, receiver: keys.publicKey, draw: keys.draw };
-    const fields = await savePurchase(context, packet, details, advance, signal);
+    const details = { factor, secretHash, sample: '', ext, fileName, receiver: keys.publicKey, draw: keys.draw };
+    if (order.trade.proofPolicy) {
+      if (!/^[0-9a-f]{64}$/.test(keyHash)) invalid();
+      const bytes = await receive();
+      if (bytes.byteLength !== 16224) invalid();
+      Object.assign(details,{keyHash,zk:hex(bytes)});
+    }
+    const fields = await savePurchase(context, packet, details, advance, signal, meter);
     // 包已落盘，即使最后一次确认丢失，买家仍可独立决定是否锁款。
     try { send({ type: 'prepared', hash: fields.packageHash }); await receive('done'); } catch {}
     return { fields };
   }
-  const file = await checkedFile(packet, { key, ext }, l.fingerprint, signal);
+  const file = await checkedFile(packet, { key, ext, fileName }, l.fingerprint, signal, meter);
   signal.throwIfAborted();
-  await cacheFile(id, packet, { key, ext, proof });
+  meter?.update('正在保存本机加密副本');
+  await measure(meter, 'io', () => cacheFile(id, packet, { key, ext, fileName, proof }));
   if (order.input) await advance('inputReceived', { inputFingerprint: l.fingerprint });
   else if (l.delivery !== 'link') await advance('accept', hash, proof);
   await partials.clear(id).catch(() => {});
@@ -312,5 +351,6 @@ export function transferFile(channel, options) {
   const io = pipe(channel, options.signal);
   if (options.order.waiting) throw new Error('卖家尚未准备结果');
   const sending = options.order.role === (options.order.input ? 'buyer' : 'seller');
-  return sending ? sell(options, io) : buy(options, io);
+  const work = sending ? sell(options, io) : buy(options, io);
+  return work.finally(() => options.meter?.update(''));
 }

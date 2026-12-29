@@ -1,10 +1,16 @@
+import { marketCoins, maxMoney as MAX_MONEY } from './coins.js';
 import { fileFingerprint, isConfirmed, peerOf } from './trade.js';
 import { normalizeTag, uniqueTags } from './tag-names.js';
 import { checkedSample, sampleInfo } from './sample.js';
 import { resale, resaleLookup } from './rights.js';
-import { canReview } from './reputation.js';
+import { validTime } from './order.js';
+import { canReview, canStartReview, validReviewMarker, publicRating, productRating, validStars } from './reputation.js';
 
 export const licenses = { use: '下载使用', train: '用于训练', resell: '转售' };
+const feedbackLabels = { review:'评价', reply:'回复', statement:'来源声明' };
+export function localFeedback(state, type) {
+  return state.chain?.plugin === true && Object.hasOwn(feedbackLabels, type) ? feedbackLabels[type] : '';
+}
 export const modes = { bundle: '整包买断', perUse: '按次付费' };
 export const deliveries = { key: '原始数据（付款换钥匙）', link: '开放链接', result: '最终结果' };
 export function deliveryOptions(fingerprint) {
@@ -31,7 +37,7 @@ function text(value, label, limit = 500) {
 }
 
 function amount(value) {
-  check(typeof value === 'string' && /^[1-9]\d*$/.test(value), '金额须为正整数，单位为聪');
+  check(typeof value === 'string' && /^[1-9]\d*$/.test(value), '测试币金额无效，请输入大于零的金额，最多 8 位小数');
   return value;
 }
 
@@ -78,7 +84,7 @@ function checkRevision(item, version = 0) {
 }
 
 function quoteIssue(chain, price) {
-  if (chain?.minimum != null && price < BigInt(chain.minimum)) return '当前收款与退款要求成交额至少 ' + chain.minimum + ' 聪';
+  if (chain?.minimum != null && price < BigInt(chain.minimum)) return '当前收款与退款要求成交额至少 ' + marketCoins(chain.minimum) + ' 测试币';
   if (chain?.maximum != null && price > BigInt(chain.maximum)) return '金额超出本网络或钱包允许范围';
 }
 
@@ -96,10 +102,9 @@ export function buyerTotal(price, chain) {
 }
 
 // 与 xChain SDK 的 MAX_MONEY 和 RC2 _budget 一致。chain.maximum 仅约束标价。
-const MAX_MONEY = 21_000_000n * 100_000_000n;
 export function settlementRangeIssue(total, maxTotal) {
   if (total != null && total > MAX_MONEY) return '含费总额超出可结算范围';
-  if (maxTotal && BigInt(amount(maxTotal)) > MAX_MONEY) return '含费上限不能超过 ' + MAX_MONEY + ' 聪';
+  if (maxTotal && BigInt(amount(maxTotal)) > MAX_MONEY) return '含费上限不能超过 ' + marketCoins(MAX_MONEY) + ' 测试币';
 }
 
 // 仅限制依赖当前身份的新操作，旧单的付款和退款由各自原始权限判断。
@@ -252,7 +257,7 @@ export function prepare(state, input, now = Date.now()) {
         check(minimum != null, '费用待核实，暂无法设置含费上限');
         const range = state.chain && settlementRangeIssue(minimum, post.maxTotal);
         check(!range, range);
-        check(BigInt(post.maxTotal) >= minimum, '含费上限须至少为 ' + minimum + ' 聪');
+        check(BigInt(post.maxTotal) >= minimum, '含费上限须至少为 ' + marketCoins(minimum) + ' 测试币');
       }
       if (old) return { post: { ...post, demandId:old.id, demandRevision:old.revision ?? 0 } };
       return { post };
@@ -328,17 +333,26 @@ export function prepare(state, input, now = Date.now()) {
     }
     case 'review': {
       const trade = find(trades, input.tradeId);
-      check(canReview(trade) && peerOf(trade, did), '仅已确认结清货款且买家已签收的交易双方可以评价');
+      check(canStartReview(trade, did), '仅已确认结清货款的交易双方可以评价，未签收时请由买家发起');
       check(!reviews.some(r => r.tradeId === trade.id && r.author === did), '已评价，不能再次提交');
-      const { score } = input;
-      check(Number.isInteger(score) && score >= 1 && score <= 5, '评分须为 1 至 5 星');
-      return { record: { type, tradeId: trade.id, author: did, score, text: text(input.text, '评价') } };
+      check(!trade.reviewClosed, '互评期已结束，可回复已公布的评价');
+      const { score, productScore } = input;
+      check(validStars(score), '评分须为 1 至 5 星');
+      const record = { type, tradeId: trade.id, author: did, score, text: text(input.text, '评价') };
+      if (!trade.delivered) record.unaccepted = true;
+      if (Object.hasOwn(input, 'productScore')) {
+        check(state.chain?.plugin && did === trade.buyer, '仅使用钱包签名的买家可以评价商品');
+        check(validStars(productScore), '商品评分须为 1 至 5 星');
+        record.productScore = productScore;
+      }
+      return { record };
     }
     case 'reply': {
       const review = find(reviews, input.reviewId);
       const trade = find(trades, review.tradeId);
-      check(canReview(trade) && peerOf(trade, review.author) === did, '仅结清货款且签收后的被评方可以回复');
-      check(review.reply == null, '只能公开回复一次');
+      check(!Object.hasOwn(review, 'pendingUntil') && canReview(trade) && validReviewMarker(trade, review) &&
+        peerOf(trade, review.author) === did, '仅结清货款的被评方可以回复，回复不代表签收');
+      check(review.reply == null, localFeedback(state, type) ? '只能回复一次' : '只能公开回复一次');
       return { record: { type, reviewId: review.id, author: did, text: text(input.text, '回复') } };
     }
     case 'statement': {
@@ -394,6 +408,8 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
     const terms = 'license mode delivery';
     const listings = project(s.listings, 'id seller price active offchain evidence publishedAt revision ' + metadata + ' ' + terms);
     s.listings.forEach((l, i) => {
+      const rating = productRating(l.productRating);
+      if (rating) listings[i].productRating = rating;
       if (l.active === false) return;
       if (l.sample && canSample(l.fingerprint, l.delivery) && typeof board.sample === 'function' && /^[a-f0-9]{64}$/.test(l.sample.hash)) {
         try {
@@ -409,11 +425,20 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
       'lockFee settleFee commission sellerNet pendingTxId ' + terms);
     s.trades.forEach((trade, i) => {
       if (!peerOf(trade, s.did)) return;
-      for (const k of ['termsHash', 'termsTxId']) {
+      if (validTime(trade.reviewUntil)) trades[i].reviewUntil = trade.reviewUntil;
+      if (trade.reviewClosed === true) trades[i].reviewClosed = true;
+      for (const k of ['termsHash', 'termsTxId', 'digest']) {
         if (typeof trade[k] === 'string' && /^[a-f0-9]{64}$/.test(trade[k])) trades[i][k] = trade[k];
       }
-      if (trade.status === 'ordered' && trade.fundingPending === true) trades[i].fundingPending = true;
-      Object.assign(trades[i], project([trade], 'accountNotice refundNotice fundingFee maxTotal issueReported cloudStatus')[0]);
+      if (trade.status === 'ordered' && trade.fundingPending === true) {
+        trades[i].fundingPending = true;
+        if (trades[i].termsTxId && Object.hasOwn(trade,'fundingHeight')) {
+          const h = trade.fundingHeight;
+          trades[i].fundingHeight = Number.isSafeInteger(h) && h > 0 &&
+            Number.isSafeInteger(s.chain?.height) && h <= s.chain.height ? h : 0;
+        }
+      }
+      Object.assign(trades[i], project([trade], 'accountNotice refundNotice fundingFee maxTotal issueReported cloudStatus unpaidUntil releasedAt proofPolicy')[0]);
       if (trade.buyer === s.did && trade.cloudStatus === 'sent' && Number.isSafeInteger(trade.cloudRevision)) {
         trades[i].cloudRevision = trade.cloudRevision;
       }
@@ -428,15 +453,21 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
     return {
       canEditListing, canEditDemand: typeof board.editDemand === 'function',
       did: s.did, canDeliver: typeof deliver === 'function', canSaveAsset: typeof saveAsset === 'function',
-      ...(s.chain ? { chain: project([s.chain], 'height minimum maximum lockFee settleFee fundingFee commission isolated identityStatus identityNotice offchainListings')[0] }
+      ...(s.chain ? { chain: project([s.chain], 'height minimum maximum lockFee settleFee fundingFee commission isolated team plugin guest protocolBalance identityStatus identityNotice offchainListings')[0] }
         : { offchainListings: offchainListings(s) }),
       ...(s.pendingRecords && { pendingRecords: project(s.pendingRecords, 'txId type status') }),
-      identities: project(s.identities, 'did name ownerDid status'),
+      identities: project(s.identities, 'did name ownerDid status').map((identity, i) => {
+        const rating = publicRating(s.identities[i], s.chain?.height);
+        if (rating) identity.reputation = rating;
+        return identity;
+      }),
       assets: project(s.assets.filter(a => a.owner === s.did), 'owner ' + metadata),
       listings, trades,
       ...(ads?.plan && { promotionPlan: ads.plan }),
-      reviews: project(s.reviews, 'id tradeId author score text reply'),
-      statements: project(s.statements, 'id fingerprint author text'),
+      reviews: s.chain?.guest ? [] : project(s.reviews.filter(r => !Object.hasOwn(r, 'pendingUntil')
+        || r.author === s.did && validTime(r.pendingUntil)),
+        'id tradeId author score productScore text reply offchain replyOffchain replyId pendingUntil unaccepted'),
+      statements: project(s.statements, 'id fingerprint author text offchain'),
       demands: project(posts.demands, 'id buyer title summary budget maxTotal license publishedAt expiresAt deliveries tags revision'),
       offers: project(posts.offers, 'demandId listingId seller'),
     };
@@ -499,6 +530,11 @@ export function createCommunity({ snapshot, board, submit, importRecord, deliver
       if (record.type === 'withdraw') {
         check(receipt?.status === 'withdrawn' && receipt.listingId === record.listingId, '撤销结果不符，请刷新核对');
         return { status:'withdrawn', listingId:record.listingId };
+      }
+      if (localFeedback(state, record.type)) {
+        check(receipt?.status === 'saved' && typeof receipt.recordId === 'string' &&
+          /^[a-f0-9]{64}$/.test(receipt.recordId) && receipt.txId == null, '链下记录凭证无效，请刷新核对');
+        return { status:'saved', recordId:receipt.recordId };
       }
       if (!importing && record.type === 'list' && receipt?.status === 'saved') {
         if (record.replaces && !offchainListings(state)) return { status:'saved' };

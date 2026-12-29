@@ -71,6 +71,22 @@ test('严格 Schema 模式和原生 Ollama 保持本地模型输入格式，可�
   }
 });
 
+test('OpenAI 和 Ollama 的长度截断、损坏 JSON、连接中断与访问失败分别提示，不显示回复原文', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch');
+  const message = { content: '{"result":"PRIVATE' };
+  for (const [protocol, response, expected] of [
+    ['schema', Response.json({ choices: [{ finish_reason: 'length', message }] }), /被截断/],
+    ['ollama', Response.json({ done_reason: 'length', message }), /被截断/],
+    ['schema', Response.json({ choices: [{ finish_reason: 'stop', message }] }), /JSON 格式/],
+    ['schema', new Response(new ReadableStream({ start(c) { c.error(new Error('PRIVATE')); } })), /连接中断/],
+    ['schema', new Response('PRIVATE', { status: 503 }), /HTTP 503/],
+  ]) {
+    fetch.mock.mockImplementation(() => response);
+    await assert.rejects(connect({ protocol }).generate({ messages, schema }), error =>
+      expected.test(error.message) && !error.message.includes('PRIVATE'));
+  }
+});
+
 test('连接测试只发送固定指令，要求严格的成功对象，超长、异常与未授权响应不泄露原文', async t => {
   const c = connect({ apiKey: 'test-key' });
   let result;

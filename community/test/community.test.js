@@ -215,6 +215,8 @@ test('链下挂单回执只返回挂单编号，撤销必须匹配目标编号�
 
 test('成交存证仅向交易双方投影摘要和交易号，排除签名快照和无效字段', async () => {
   const s = state(), t = s.trades[0];
+  s.chain = {height:120};
+  t.fundingHeight = 120;
   Object.assign(t,{status:'ordered',fundingPending:true,termsHash:'a'.repeat(64),termsTxId:'b'.repeat(64),listing:{signature:'PRIVATE'}});
   Object.assign(s.listings[0],{offchain:true,signature:'PRIVATE'});
   const service = createCommunity({ snapshot:()=>s, board:{read:()=>s} });
@@ -226,10 +228,20 @@ test('成交存证仅向交易双方投影摘要和交易号，排除签名快�
     assert.equal(view.trades[0].termsHash, did === 'other' ? undefined : t.termsHash);
     assert.equal(view.trades[0].termsTxId, did === 'other' ? undefined : t.termsTxId);
     assert.equal(view.trades[0].fundingPending, did === 'other' ? undefined : true);
+    assert.equal(view.trades[0].fundingHeight, did === 'other' ? undefined : 120);
   }
   s.did = t.buyer;
+  for (const h of [0,121,-1,99.5,'119',null]) {
+    t.fundingHeight = h;
+    assert.equal((await service.read()).trades[0].fundingHeight,0);
+  }
+  t.fundingHeight = 119;
+  t.status = 'locked';
+  assert.equal((await service.read()).trades[0].fundingHeight,undefined);
+  t.status = 'ordered';
   t.termsHash = [t.termsHash];
   t.termsTxId = 'PRIVATE';
+  assert.equal((await service.read()).trades[0].fundingHeight,undefined);
   assert.equal((await service.read()).trades[0].termsHash,undefined);
   assert.equal((await service.read()).trades[0].termsTxId,undefined);
 });

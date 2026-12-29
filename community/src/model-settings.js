@@ -1,4 +1,4 @@
-import { createConnection, testConnection } from './connection.js';
+import { modelOrigins, createConnection, testConnection } from './connection.js';
 import { action, icon } from './ui.js';
 
 export function destination(connection) {
@@ -27,6 +27,11 @@ export function configureModel(modal, current, save) {
       <button class="primary">保存并选用</button></footer>
   </form>`;
   const form = modal.firstElementChild, f = form.elements;
+  if (modelOrigins) {
+    f.endpoint.nextElementSibling.textContent = modelOrigins.length
+      ? '本站可连接 ' + modelOrigins.join('、') + '。请确认服务商和数据使用范围。'
+      : '本站未启用外部模型连接。';
+  }
   const status = form.querySelector('.connection-status'), test = form.querySelector('[data-test]');
   if (current) for (const k of ['protocol','endpoint','modelId']) f[k].value = current[k];
   let task;
