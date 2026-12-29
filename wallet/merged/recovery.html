@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>xChain · 恢复购买数据</title>
+  <style>
+    .shell.restore {width:min(100%,550px); margin:24px auto; border-radius:20px; padding:28px}
+    [hidden] {display:none!important}
+    .restore select {width:100%;padding:12px;border-radius:8px;color:inherit;background:var(--card);border:1px solid var(--line);margin-top:8px}
+    .restore a, .restore summary {color:var(--green);cursor:pointer}
+    #status {white-space:pre-wrap;overflow-wrap:anywhere}
+    .restore a.btn {text-align:center;text-decoration:none;color:white}
+  </style>
+</head>
+<body>
+  <main class="shell stack restore">
+    <h2>恢复购买数据</h2>
+    <p>换设备请先恢复原钱包。凭据保存在签署锁款的设备，普通钱包备份不包含凭据和文件。恢复不会签收、付款或打开数据中的链接。</p>
+    <label>本机签过的锁款<select id="saved"><option value="">从备份文件恢复</option></select></label>
+    <a id="export" hidden>另存加密凭据 .xck</a>
+    <label id="external">完整恢复包 .xcp 或加密凭据 .xck<input id="file" type="file" accept=".xcp,.xck"></label>
+    <label id="separate">原单密文 .bin（完整恢复包无需另选）<input id="cipher" type="file" accept=".bin"></label>
+    <label>钱包密码<input id="password" type="password" autocomplete="off"></label>
+    <details><summary>离线恢复</summary>
+      <label>填入已公开的本单领取秘密，跳过联网查链<input id="secret" autocomplete="off" maxlength="64" placeholder="64 位十六进制，切勿输入钱包私钥"></label>
+      <small>只核对解密和文件指纹，无法判断交易是否结清。</small>
+    </details>
+    <small>默认向<a href="refund.html#node-settings" target="_blank" rel="noopener">已配置的独立节点</a>查询锁款交易编号。密文、凭据和密码留在本机。</small>
+    <button id="recover" class="btn">验证并恢复</button>
+    <p id="status" role="status" aria-live="polite"></p>
+    <a id="download" hidden class="btn">保存已校验文件</a>
+    <small>密文丢失时可向原卖家索取原单密文。请单独保管凭据，避免连同钱包备份一起分享。</small>
+  </main>
+  <script type="module" src="./src/recovery.ts"></script>
+</body>
+</html>

@@ -139,7 +139,13 @@ def exercise(f, wallet, db):
     h = http("status")
     check(h["height"] == 207 and h["tip"] == rpc("getbestblockhash"))
     check(h["checkpoint"] is None and h["teamAnchor"] is None)
-    check(http("wallet/" + info["market"], expected=400)["detail"])
+    # A new index can read a script account. Ordinary transfers still require
+    # a regular recipient, checked separately during preflight below.
+    account = http("wallet/" + info["market"])
+    check(account["address"] == info["market"] and account["tip"] == h["tip"])
+    check(account["available"] == sum(o["amount"] for o in account["utxos"]))
+    check(all(o["script"] == address_script(info["market"]).hex() for o in account["utxos"]))
+    check(http("wallet/" + info["market"][:-1], expected=400)["detail"])
     check(f.read(f.recipient)["available"] == 0)
     prev = f.rpc.get_output(f.source, 0)
     amount, fee = info["value"], info["fee"]
@@ -166,7 +172,7 @@ def exercise(f, wallet, db):
     http("preflight", sign(info["market"]).serialize().hex(), 400)
     http("preflight", sign(f.recipient, fee_out=fee+1).serialize().hex(), 409)
     check(not rpc("getrawmempool") and not wallet.index.submitted(tx.txid))
-    print("PASS 拒绝 P2SH32 市场地址查询及转账，拒绝高出 1 聪的双输出手续费，未写链")
+    print("PASS 允许查询 P2SH32 账户，拒绝错误地址、向脚本账户普通转账及多收 0.00000001 测试币手续费，未写链")
     f.submit("preflight", raw)
     check(not wallet.index.reserved(f.source, 0) and not wallet.index.submitted(tx.txid))
     sent = f.submit("broadcast", raw)

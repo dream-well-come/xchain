@@ -1,0 +1,5 @@
+[package]
+name = "delivery"
+type = "bin"
+authors = [""]
+[dependencies]

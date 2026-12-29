@@ -1,0 +1,36 @@
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -1051,6 +1051,7 @@
+               <LockKeyhole />
+               解锁
+             </button>
++            <button type="button" className="text" onClick={() => chrome.tabs.create({ url: 'refund.html' })}>独立退款</button>
+             <small>关闭钱包页面或闲置 5 分钟后自动锁定</small>
+           </form>
+         )
+@@ -1135,6 +1136,7 @@
+                 <RefreshCw />
+               </button>
+             </div>
++            <button type="button" className="text" onClick={() => chrome.tabs.create({ url: 'refund.html' })}>独立退款</button>
+             <div className="service-pick">
+               <label htmlFor="wallet-route">余额与转账</label>
+               <select id="wallet-route" value={route} disabled={busy}
+--- a/src/protocol/popup.ts
++++ b/src/protocol/popup.ts
+@@ -22,6 +22,7 @@
+   type Context,
+   type Wallet,
+ } from './state'
++import { rememberLock } from '../refund-ticket'
+ import { reviewFunding, authorizeFunding } from './funding'
+ import { signRequest } from './keys'
+ import {
+@@ -639,6 +640,7 @@
+           : reviewed.funding
+             ? await authorizeFunding(reviewed.funding, ordinary!, seed, verifyConsent)
+             : signRequest(seed!, r, use.keys, reviewed.s.height, origin, reviewed.digest)
++        if (lock && 'signature' in result) await rememberLock(r, result, seed!)
+         verifyConsent()
+         await post('approve', { result, proof: bundle.proof })
+       }

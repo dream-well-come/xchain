@@ -1,4 +1,6 @@
-# Web3AI 服务器版 V0.8.1 源码来源
+# Web3AI 服务器版 V0.8.2 源码来源
+
+交付证明的依赖、公开参数来源与许可证见[第三方声明](scripts/delivery-proof/THIRD_PARTY_NOTICES.txt)。
 
 | 组件 | 拉取来源 | 固定提交 |
 | --- | --- | --- |
@@ -18,10 +20,12 @@
 
 服务器版按[站点钱包说明](wallet/SEED.md)在构建时指定 HTTPS 来源。下文介绍完整源码包的本机构建及历史组件。
 
-本分支的 [钱包 2.1.0 源码](https://github.com/cokechen1108-source/xchain-wallet/tree/bceb2660d9304720208a170a6c16805ee3bf13cd) 保存于 wallet/upstream。[构建脚本](scripts/build-wallet.mjs) 先校验上游文件并生成两个 2.1.0 包，再在临时构建目录应用 [Web3AI 统一版修改](wallet/merged/)，生成项目版 2.2.4，保留第三方声明。社区和团队钱包通过[市场接口](market/community/rc2/wallet-bridge.mjs)和[本机钱包进程](scripts/team/lite_bridge.py)对接。详见[首次登记与发布验收记录](DID-REGISTRATION.md)。旧 1.2.0 附件和适配代码仅用于历史对照。
+本分支的 [钱包 2.1.0 源码](https://github.com/cokechen1108-source/xchain-wallet/tree/bceb2660d9304720208a170a6c16805ee3bf13cd) 保存于 wallet/upstream。[构建脚本](scripts/build-wallet.mjs) 先校验上游文件并生成两个 2.1.0 包，再在临时构建目录应用 [Web3AI 统一版修改](wallet/merged/)，生成项目版 2.2.7，保留第三方声明。社区和团队钱包通过[市场接口](market/community/rc2/wallet-bridge.mjs)和[本机钱包进程](scripts/team/lite_bridge.py)对接。详见[首次登记与发布验收记录](DID-REGISTRATION.md)。旧 1.2.0 附件和适配代码仅用于历史对照。
 
 钱包 SDK wheel 的 SHA-256 为 `9a914cea11ce60469f3587c975258839d93d78cf2118d6abd96aba68d61113c7`。[校验脚本](scripts/check-wallet-sdk.py) 核对源码、wheel 与安装后的模块。简化版隔离市场和钱包后端使用这套 SDK，公开 RC2 SDK 保留独立解释器与回归用例。详见 [源码说明](00-SOURCE.md) 和 [验证记录](LITE-TESTS.md)。
 
 MindPack 从 `165b838` 更新至 [`708c464`](https://github.com/chocolateJL/mindpack/commit/708c46477568b0c2f688d81551fbccb0d32edc47)，沿用 MindPack 原版界面与交互，适配窄屏显示、返回市场和选中经验交接。已核对上游至 `1c238a6`，仅合入脱敏、内容指纹、经验库和本地网页校验的核心更新。
 
 本地 xChain 演练脚本的 RPC 预热修正见[补丁](xchain-rpc-warmup.patch)。xChain 的公开范围与第三方归属以 [xchain/NOTICE.md](xchain/NOTICE.md) 为准。本次合版按项目方确认的授权发布，保留上游声明。本次发布不另行授予下游商业使用或再发布许可。
+
+交付证明使用 Noir 1.0.0-beta.9、Aztec bb.js 0.87.9、BN254 公共参数和本地电路，见[来源、校验和复编步骤](scripts/delivery-proof/README.md)与[依赖锁](scripts/delivery-proof/package-lock.json)。

@@ -182,6 +182,7 @@ export function seedSnapshot(state) {
   for (const item of state.offers) visible.add(item.seller);
   if (chain.guest) {
     state.assets = [];
+    state.reviews = [];
     state.pendingRecords = [];
     state.trades = [];
     delete chain.protocolBalance;

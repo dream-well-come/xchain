@@ -129,5 +129,8 @@ export function createChat({ ice = () => [], relayOnly = false, now = Date.now }
     if (me.received && other.received) expire(room,Math.min(me.last,other.last)+90_000);
     return result;
   }
-  return {exchange,invites};
+  function revoke(did) {
+    for (const room of rooms.values()) if (room.from.did === did || room.recipient === did) remove(room);
+  }
+  return {exchange,invites,revoke};
 }

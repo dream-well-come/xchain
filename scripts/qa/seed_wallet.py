@@ -17,7 +17,7 @@ from web_proof import approved, check_message
 
 SITE = 'https://market.example.org'
 API = SITE + '/api/extension/v1/'
-BUILD = browser.DIST.parents[1] / '.stage/seed-wallet/market.example.org'
+BUILD = Path(os.environ.get('WEB3AI_WALLET_OUTPUT',browser.DIST.parents[1] / '.stage')) / 'seed-wallet/market.example.org'
 DIST = BUILD / 'dist-unified'
 
 
@@ -107,7 +107,7 @@ if __name__ == '__main__':
     assert meta['sha256'] == hashlib.sha256((BUILD/meta['file']).read_bytes()).hexdigest()
     manifest = json.loads((DIST/'manifest.json').read_text())
     assert manifest['externally_connectable']['matches'] == [SITE + '/*']
-    assert manifest['host_permissions'] == [SITE + '/*', 'https://wallet.xchain-team.workers.dev/*']
+    assert manifest['host_permissions'] == [SITE + '/*', 'https://wallet.xchain-team.workers.dev/*', 'http://127.0.0.1:24972/*']
     chrome = Path(os.environ['CHROME_BIN'])
     assert chrome.is_absolute() and chrome.name == 'Google Chrome for Testing'
     args = dict(SITE=SITE, COMMUNITY=API, DENIED_SITE=browser.SITE)

@@ -136,7 +136,18 @@ function header(size, magic) {
 }
 
 // 生成确定性的 ZIP32（STORE），仅含相对路径和原始内容。固定日期，不写本机元数据。
-export async function datasetFile(files, signal, meter) {
+export function datasetFile(files, signal, meter) {
+  return zipFile(files, MAX_FILE_BYTES, signal, meter);
+}
+
+// 已核验的单件原文可达 2 GiB。仅给下载副本的 ZIP 头与安全说明预留空间。
+export function protectiveZip(file, note, signal, meter) {
+  if (!file.size || file.size > MAX_FILE_BYTES) throw new Error('原件长度无效');
+  return zipFile([new File([note], 'XCHAIN-PROTECTED-v1.txt'), new File([file], 'original.bin')],
+    MAX_FILE_BYTES + 2048, signal, meter);
+}
+
+async function zipFile(files, limit, signal, meter) {
   signal?.throwIfAborted();
   if (!files.length || files.length >= 65535) throw new Error('数据集需包含 1 至 65,534 个文件');
   const names = new Set();
@@ -155,7 +166,7 @@ export async function datasetFile(files, signal, meter) {
     const name = utf8.encode(relative);
     if (name.length > 65535) throw new Error('相对路径过长');
     size += 76 + 2 * name.length + file.size;
-    if (size > MAX_FILE_BYTES) throw new Error('数据集打包后不能超过 2 GiB');
+    if (size > limit) throw new Error('数据集打包后不能超过 2 GiB');
     return { relative, name, file };
   });
   for (const path of names) {

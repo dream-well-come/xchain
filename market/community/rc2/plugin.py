@@ -14,7 +14,7 @@ from urllib.request import build_opener, ProxyHandler, Request
 from xchain import address, CScript, Transaction, TxOutput, p2pqh, script_address, sha256, verify
 from xchain.protocol import Account, CREDENTIAL, Coin, fund, Record
 from market import Wallet
-from terms import canonical, commitment, identity_state, require, MarketError
+from terms import canonical, commitment, conditions, identity_state, require, MarketError
 from wallet_summary import _confirmed, _reservations
 from web_proof import check_message, team_origin, ORIGINS
 
@@ -37,6 +37,16 @@ def binary(s, n):
 
 def describe(account):
     return dict(keys=[k.hex() for k in account.keys], delay=account.delay)
+
+
+def payment_details(payment, buyer, seller):
+    """备款时展示的固定条件与锁款时的实际模板共用同一描述。"""
+    require(payment.refund_lock==buyer.lock and len(payment.payments)==1
+            and payment.payments[0].script==seller.lock, '收款或退款账户与原签单不符')
+    return dict(claimant=payment.claimant.hex(), refundKey=payment.refund_key.hex(),
+                refundAccount=describe(buyer), sellerAccount=describe(seller),
+                amount=payment.principal, fee=payment.fee, secretHash=payment.secret_hash.hex(),
+                wait=payment.wait, margin=payment.margin)
 
 
 def unsigned(tx, coin):
@@ -113,12 +123,17 @@ class BrowserSigner(WebKey):
             return previous['listing']
         return dict(publishedAt=int(time.time()*1000),nonce=secrets.token_hex(16))
 
-    def ask(self, action, params, **values):
+    def ask(self, action, params, *, lock_plan=None, **values):
         request,previous,result = self.intent
+        # 备款不绑定区块。仅实际锁款须同时绑定链尖，防止同高换分支后复用旧审批。
+        tip = self.portal.chain.tip if action=='signLock' else None
+        challenge = canonical([action,params,lock_plan,tip])
         if previous is None:
-            prompt = self.portal.actions.issue(action,params,dict(request=request,action=action,params=params,**values))
+            prompt = self.portal.actions.issue(action,params,dict(request=request,challenge=challenge,**values))
+            if lock_plan is not None:
+                prompt['lockPlan'] = lock_plan
             raise Approval(prompt)
-        require(previous['action']==action and previous['params']==params, '交易条件或链尖已改变，请重新核对')
+        require(previous['challenge']==challenge, '交易条件或链尖已改变，请重新核对')
         return result
 
     def message(self, purpose, digest, **values):
@@ -134,9 +149,14 @@ class BrowserSigner(WebKey):
                 '当前网络或费用不支持此付款方式')
         buyer = market.wallets[order['buyer']].account
         seller = market.wallets[order['seller']].account
-        details = dict(block=payment.block, claimant=payment.claimant.hex(), refundKey=payment.refund_key.hex(),
-            refundAccount=describe(buyer),sellerAccount=describe(seller),amount=payment.principal,fee=FEE,
-            secretHash=payment.secret_hash.hex(),wait=payment.wait,margin=payment.margin)
+        if refund:
+            # Even after a seller rotates, construct only the original payment descriptors.
+            if buyer.lock != payment.refund_lock or seller.lock != payment.payments[0].script:
+                old = {a.lock: a for a in market.chain.accounts}
+                buyer, seller = old.get(payment.refund_lock), old.get(payment.payments[0].script)
+            require(buyer and seller and sha256(self.refund.pubkey)==payment.refund_key,
+                    '请用原钱包和原签退权限办理退款')
+        details = dict(block=payment.block, **payment_details(payment,buyer,seller))
         if refund:
             tx = Transaction((coin.input(),),(TxOutput(payment.principal,payment.refund_lock),),
                              locktime=payment.deadline)
@@ -171,12 +191,20 @@ class BrowserSigner(WebKey):
             return dict(status='fundingPending',txId=signed.txid)
         require(self.portal.lab or team, '请在已连接的团队市场或本机隔离环境中备款')
         terms = commitment('order',order)
-        result = self.ask('fundOrder',dict(amount=amount,termsHash=terms.hex()))
+        account = market.wallets[order['buyer']].account
+        plan = None
+        if (team and order.get('anchor')=='funding/1' and not order.get('separateFunding')
+                and order.get('commission')=='0' and order.get('refundKey')==sha256(self.refund.pubkey).hex()):
+            # 仅返回签单中的公开付款条件。旧版仍只处理 amount 和 termsHash，回执格式不变。
+            pay = conditions(order,market.chain.height+1)
+            require(pay.fee==FEE and pay.value+FEE==amount, '备款与锁款模板金额不符')
+            plan = dict(orderId=order['id'],buyer=order['buyer'],seller=order['seller'],termsHash=terms.hex(),
+                        payment=payment_details(pay,account,market.wallets[order['seller']].account))
+        result = self.ask('fundOrder',dict(amount=amount,termsHash=terms.hex()),lock_plan=plan)
         raw = result.get('raw')
         require(set(result)=={'raw','txid'} and type(raw) is str and 0 < len(raw) <= 2*LIMIT,
                 '缺少完整备款交易')
         chain = market.chain
-        account = market.wallets[order['buyer']].account
         try:
             tx = Transaction.parse(binary(raw,len(raw)//2))
             require(tx.serialize().hex()==raw and tx.txid==result['txid'] and 1<=len(tx.inputs)<=26
@@ -244,13 +272,16 @@ class Portal:
         self.allocations = {}
         self.chain = market.chain
         self.market.db.execute('CREATE TABLE IF NOT EXISTS web_notes(ref TEXT PRIMARY KEY,author TEXT,body BLOB,sig BLOB)')
+        self.market.db.execute('''CREATE TABLE IF NOT EXISTS web_bindings(
+            did TEXT, identity BLOB, pub BLOB, refund BLOB, PRIMARY KEY(did,identity))''')
         self.guest = next(iter(market.wallets),None)
         self.hidden = set(market.wallets)
         if team_home:
             db = market.db
             db.execute('CREATE TABLE IF NOT EXISTS web_accounts(did TEXT PRIMARY KEY,account TEXT,pub BLOB,refund BLOB)')
-            for did,account,pub,refund in db.execute('SELECT * FROM web_accounts'):
-                self.remember(did,descriptor(json.loads(account)),pub,refund,restore=True)
+            with db:
+                for did,account,pub,refund in db.execute('SELECT * FROM web_accounts'):
+                    self.remember(did,descriptor(json.loads(account)),pub,refund,restore=True)
 
     def preallocated(self, pub, purpose, amount):
         coin, _ = self._allocation(pub, purpose, amount)
@@ -341,9 +372,11 @@ class Portal:
 
     def snapshot(self, did):
         state = self.market.snapshot(self.guest if did==GUEST else did)
+        if did!=GUEST and state['chain'].get('identityStatus') not in (None,'active'):
+            state['sessionRevoked'] = True
         state['identities'] = [i for i in state['identities'] if i['did'] not in self.hidden]
         if did==GUEST:
-            state.update(did=GUEST,trades=[],pendingRecords=[])
+            state.update(did=GUEST,trades=[],pendingRecords=[],reviews=[])
             # Show visitors the same buyer quote as a connected plugin account.
             state['chain']['fundingFee']=str(FEE)
             state['identities'].append(dict(did=GUEST,name='访客',status='active'))
@@ -499,19 +532,39 @@ class Portal:
             self.lab.mine()
             self.chain.sync()
         require(did not in self.hidden and identity_state(self.chain.index,did,a)[0]=='active','登记待确认，请重新连接')
-        self.remember(did,a,pub,refund)
+        self.remember(did,a,pub,refund,authorized=True)
         return dict(did=did)
 
-    def remember(self,did,a,pub,refund,*,restore=False):
+    def remember(self,did,a,pub,refund,*,restore=False,authorized=False):
         require(did not in self.hidden and sha256(pub)==a.keys[0] and sha256(refund) not in a.keys
                 and sha256(self.market.operator) not in a.keys, '钱包权限不符')
         existing=self.market.wallets.get(did)
-        require(not existing or (existing.account==a and existing.signer.refund.pubkey==refund),
-                '此 DID 的原退款权限已发生变化')
-        if self.team_home and not restore:
-            with self.market.db:
-                self.market.db.execute('INSERT OR IGNORE INTO web_accounts VALUES(?,?,?,?)',
-                                       (did,json.dumps(describe(a)),pub,refund))
+        db = self.market.db
+        known = db.execute('SELECT pub,refund FROM web_bindings WHERE did=? AND identity=?',
+                           (did,a.identity_lock)).fetchone()
+        require(not known or tuple(known)==(pub,refund), '此 DID 的原退款权限已发生变化')
+        changed = existing and existing.account != a
+        if changed:
+            # A reorg may restore an already authenticated registration. Never import
+            # the refund authority from another account, even for the same DID.
+            require(authorized and not restore and identity_state(self.chain.index,did,a)[0]=='active'
+                    and any(e['accepted'] and e['output_script']==a.identity_lock.hex()
+                            and (e['phase'] in ('rotate','finish') or
+                                 (known and e['phase']=='register' and e['txid']==did))
+                            for e in self.chain.index.identity_history.get(did,())),
+                    '换钥或找回尚未在当前链确认，请核对原 DID')
+        elif existing:
+            require(existing.signer.pubkey==pub and existing.signer.refund.pubkey==refund,
+                    '此 DID 的原退款权限已发生变化')
+        with db:
+            db.execute('INSERT OR IGNORE INTO web_bindings VALUES(?,?,?,?)',(did,a.identity_lock,pub,refund))
+            if self.team_home and not restore:
+                db.execute('''INSERT INTO web_accounts VALUES(?,?,?,?) ON CONFLICT(did) DO UPDATE SET
+                    account=excluded.account,pub=excluded.pub,refund=excluded.refund''',
+                    (did,json.dumps(describe(a)),pub,refund))
+        if changed:
+            self.actions.pending = {k:v for k,v in self.actions.pending.items() if v[1]['request'][0]!=did}
+            self.sessions.pending = {k:v for k,v in self.sessions.pending.items() if v[1]['did']!=did}
         signer=BrowserSigner(self,pub,refund)
         self.market.wallets[did]=Wallet('DID '+did[:6],a,signer,None,funding_fee=FEE,refund_key=sha256(refund),
                                             old_signers=(signer.refund,),supports_data=True)

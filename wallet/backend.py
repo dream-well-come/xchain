@@ -29,6 +29,8 @@ class _OwnReservations:
         self.owned = {tuple(row) for row in rows}
         check(self.owned == {(item.txid, item.vout) for item in tx.inputs},
               "原交易的预留记录不完整，请先核对账本。", 409)
+        # Let upstream recheck the real index scope, including on exact retry.
+        self.bind_scope = index.bind_scope
 
     def reserved(self, prev, n):
         # Never write to the database. All competing signatures continue to
@@ -37,7 +39,7 @@ class _OwnReservations:
 
 
 class Wallet(BaseWallet):
-    """Same routes and transaction validation as v1.2.0, with exact replay."""
+    """Use upstream transaction validation, including on an exact retry."""
 
     def _state(self, tid, status):
         with self.index.db:
@@ -62,7 +64,8 @@ class Wallet(BaseWallet):
                 # Restrict the exception to the upstream validator's one
                 # reservation check. Recheck every UTXO, maturity, signature,
                 # fee, and the node's acceptance policy even on exact retries.
-                validator = BaseWallet(self.reader, self.client, _OwnReservations(self.index, tx))
+                validator = BaseWallet(self.reader, self.client, _OwnReservations(self.index, tx),
+                                       isolated=self.isolated)
             validator._validate(tx, status)
             require(self.status() == status)
             if not broadcast:

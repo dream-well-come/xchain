@@ -1,3 +1,4 @@
+import { purchaseAttachment, purchaseCheckout } from './wallet-recovery.js';
 import { walletBuilds } from './wallet-release.js';
 import { coinText, walletBalanceText, maxMoney } from './coins.js';
 import { esc } from './ui.js';
@@ -20,29 +21,74 @@ export function configureSeedWallet({origin, wallet, walletSync}) {
 }
 const network = teamPluginOrigin ? '团队测试链' : '本机隔离链';
 const actions = new Set(['connect','signMessage','fundOrder','signLock','signRefund']);
-if (teamPluginOrigin) actions.add('openRegistration').add('registrationStatus').add('walletBalance').add('signFunding');
-const version = teamPluginOrigin ? '2.2.4' : '2.1.0';
+if (teamPluginOrigin) actions.add('purchaseSupport').add('checkoutSupport').add('checkoutStatus').add('cancelCheckout')
+  .add('openRegistration').add('registrationStatus').add('walletBalance').add('signFunding');
+const version = teamPluginOrigin ? walletBuilds.team.file.split('-')[3] : '2.1.0';
 const missing = '请使用 Chrome 打开此页面，加载解压后的' + network + '插件 ' + version + '，再重新连接。';
 let current, busy = false;
 
-async function wallet(action, params) {
+// 锁款只对一个高度有效。失败后只读核对，不重放请求，也不把网络校验失败说成拒签。
+async function lockNetworkError(target) {
+  let reason = '钱包未能核对本次锁款的网络、区块或交易池状态。';
+  if (teamPluginOrigin && Number.isSafeInteger(target) && target > 0) {
+    try {
+      const res = await fetch('/api/chain-status', {cache:'no-store', redirect:'error', signal:AbortSignal.timeout(6000)});
+      if (res.ok) {
+        const tip = await res.json();
+        if (tip.mode === 'xctest2' && Number.isSafeInteger(tip.height) && tip.height >= 0) {
+          if (tip.height >= target) reason = '原锁款只在区块 #' + target + ' 有效，当前已到 #' + tip.height + '，需要重新确认。';
+          else reason += ' 当前区块 #' + tip.height + '，目标区块 #' + target + '。';
+        }
+      }
+    } catch { /* 只读核对失败时不推测原因 */ }
+  }
+  return Object.assign(Error(reason + ' 请刷新「我的交易」，原单仍显示备款已确认时再点「继续锁款」，勿重复备款。'),
+    { code:'NETWORK' });
+}
+
+async function wallet(action, params, attachment, flow) {
   if (!pluginEntry || !current?.chain?.plugin || !actions.has(action) || self !== top)
     throw Error('请从当前数据市场打开对应网络的插件');
   const runtime = globalThis.chrome?.runtime;
   if (!runtime?.sendMessage) throw Error(missing);
   const id = crypto.randomUUID().replaceAll('-','');
   const message = {v:1,id,network:'xctest2',action,params};
+  if (flow && action === 'fundOrder') {
+    message.lockPlan = flow.plan;
+    message.recovery = flow.recovery;
+    let cancelled = false;
+    const cancel = () => {
+      if (cancelled || flow.signed) return;
+      cancelled = true;
+      void wallet('cancelCheckout',{checkoutId:id}).catch(() => {});
+    };
+    flow.close = () => {
+      flow.progress.signal.removeEventListener('abort',cancel);
+      if (!flow.signed) cancel();
+    };
+    flow.progress.signal.throwIfAborted();
+    flow.progress.signal.addEventListener('abort',cancel,{once:true});
+    flow.progress.show(1,'请在钱包核对收款人、总支出和退款权限，一次确认备款与锁款。');
+  } else if (flow && action === 'signLock') {
+    flow.progress.signal.throwIfAborted();
+    if (!flow.confirmed || !attachment || Date.now() >= flow.ends) throw Error('锁款授权无效或已到期。');
+    message.checkoutId = flow.id;
+    flow.progress.show(3,'正在核对目标区块 #' + params.payment.block + ' 并签署锁款。',flow.txId);
+  } else if (attachment && action === 'signLock') message.recovery = attachment.recovery;
+  const timeout = action === 'walletBalance' ? 35000 : action.startsWith('checkout') || action === 'cancelCheckout' ? 6000 : 180000;
   let timer, response;
   try {
     response = await Promise.race([
       runtime.sendMessage(build.id,message).catch(() => { throw Error(missing); }),
-      new Promise((_,reject) => { timer = setTimeout(() => reject(Error('等待插件确认超时，请核对操作状态')),action === 'walletBalance' ? 35000 : 180000); })
+      new Promise((_,reject) => { timer = setTimeout(() => reject(Error('等待插件确认超时，请核对操作状态')),timeout); })
     ]);
   } finally { clearTimeout(timer); }
   if (response?.v !== 1 || response.id !== id) throw Error('插件响应不匹配，请核对原操作');
   if (response.ok !== true) {
     const loginOnly = (action === 'connect' && !params.registration) ||
       (action === 'signMessage' && params.purpose === 'session');
+    if (action === 'signLock' && response.error?.code === 'NETWORK')
+      throw await lockNetworkError(params?.payment?.block);
     const error = Error(loginOnly && response.error?.code === 'UNAVAILABLE'
       ? '钱包服务暂时无法核实登录，请稍后重新连接。' : response.error?.message || '插件未授权此次请求');
     error.code = response.error?.code;
@@ -53,10 +99,27 @@ async function wallet(action, params) {
   if (action === 'connect' && !params.registration && teamPluginOrigin)
     return {...response.result, registrationFollow:response.registrationFollow === true,
       walletOrderFunding:response.walletOrderFunding === true};
+  if (flow) {
+    const keys = action === 'fundOrder' ? ['raw','txid'] : ['digest','publicKey','signature'];
+    if (Object.keys(response.result).length !== keys.length ||
+        !keys.every(k => typeof response.result[k] === 'string' && response.result[k]))
+      throw Error('钱包回执字段不符，已停止提交。请核对原订单。');
+  }
+  if (flow && action === 'fundOrder') {
+    const ends = response.checkout?.ends;
+    if (response.checkout?.id !== id || !Number.isSafeInteger(ends) || ends <= Date.now() ||
+        ends > Date.now()+180000 || !isTxId(response.result.txid)) throw Error('本次授权与备款不符，已停止提交。');
+    Object.assign(flow,{id,ends,txId:response.result.txid,status:()=>wallet('checkoutStatus',{checkoutId:id})});
+    flow.progress.show(2,'钱包已签署备款，正在提交。请保留本页和钱包窗口。',flow.txId);
+  } else if (flow && action === 'signLock') {
+    flow.signed = true;
+    flow.progress.show(3,'锁款已签署，正在提交。请勿重复操作。',flow.txId);
+  }
+  if (attachment) attachment.saved(response.sealedPurchase);
   return response.result;
 }
 
-export async function approve(prompt, actor, transferAction) {
+export async function approve(prompt, actor, transferAction, tradeId) {
   const funding = teamPluginOrigin && !current?.chain?.walletAccount ? 'signFunding' : 'fundOrder';
   const allowed = transferAction === 'lock' ? [funding,'signLock'] :
     transferAction === 'refund' ? ['signRefund'] :
@@ -65,9 +128,51 @@ export async function approve(prompt, actor, transferAction) {
       !allowed.includes(prompt.action) ||
       (prompt.action === 'signMessage' && prompt.params?.purpose === 'session'))
     throw Error('请核对当前身份和待确认请求');
+  if (teamPluginOrigin && tradeId && prompt.action === funding &&
+      current.trades?.some(t => t.id === tradeId && (t.fundingPending || t.termsTxId || t.lockTxId)))
+    throw Error('本单已有资金记录，已停止重复备款。请刷新「我的交易」核对原订单。');
   busy = true;
   try {
-    const result = await wallet(prompt.action,prompt.params);
+    let attachment, flow;
+    const active = teamPluginOrigin && transferAction === 'lock' && purchaseCheckout(tradeId,actor);
+    if (active?.txId) {
+      if (!active.confirmed || prompt.action !== 'signLock' || !current.chain.walletAccount)
+        throw Error('未收到匹配的原单锁款请求，已停止。');
+      flow = active;
+    } else if (active && prompt.action === 'fundOrder' && prompt.lockPlan) {
+      const {trade,progress,recovery} = active, plan = prompt.lockPlan;
+      if (plan.orderId !== tradeId || plan.buyer !== actor || plan.seller !== trade.seller ||
+          plan.termsHash !== recovery.termsHash || plan.termsHash !== prompt.params?.termsHash ||
+          plan.payment?.secretHash !== recovery.secretHash || plan.payment.amount !== Number(trade.amount) ||
+          plan.payment.fee !== Number(trade.lockFee) || plan.payment.fee !== Number(trade.settleFee) ||
+          prompt.params.amount !== plan.payment.amount + plan.payment.fee * 2)
+        throw Error('收款条件与本机订单不符，已停止备款。');
+      try {
+        if ((await wallet('checkoutSupport',{})).checkout === 1) {
+          flow = active;
+          flow.plan = plan;
+        }
+      } catch (e) { if (e.code !== 'INVALID') throw e; }
+      progress.signal.throwIfAborted();
+      if (actor !== current.did || current.chain.guest || !current.chain.walletAccount)
+        throw Error('钱包身份已变化，请重新核对');
+      if (!flow) progress.show(1,'当前插件需分两次确认。请先核对备款，入块后再确认锁款。');
+    }
+    if (teamPluginOrigin && prompt.action === 'signLock' && tradeId) {
+      attachment = purchaseAttachment(tradeId,actor,prompt.params);
+      if (attachment && !flow) {
+        try {
+          if ((await wallet('purchaseSupport',{})).purchase !== 1) throw Error('钱包恢复能力不匹配');
+        } catch (e) {
+          // 旧版只拒绝这次无签名的能力查询。绝不降级重试已经发出的锁款请求。
+          if (e.code !== 'INVALID') throw e;
+          attachment.legacy();
+          attachment = undefined;
+        }
+        if (actor !== current.did || current.chain.guest) throw Error('钱包身份已变化，请重新核对');
+      }
+    }
+    const result = await wallet(prompt.action,prompt.params,attachment,flow);
     if (actor !== current.did) throw Error('钱包身份已变化，请核对原操作');
     return {id:prompt.id,result};
   } finally { busy = false; }
@@ -92,7 +197,7 @@ function sameWallet(a,b) {
 async function progress(snapshot) {
   const result = await wallet('registrationStatus',{});
   if (result.phase === 'ready' && result.registrationTxId === undefined)
-    throw Error('登记状态已变化。请在扩展程序中重新加载 2.2.4，再刷新社区，勿重复转账。');
+    throw Error('登记状态已变化。请在扩展程序中重新加载 ' + version + '，再刷新社区，勿重复转账。');
   if (result.address !== snapshot.address || !['pending','active','incoming','duplicate','empty','ready'].includes(result.phase) ||
       ((result.did != null || result.phase === 'active') && !isTxId(result.did)) ||
       (result.phase === 'ready' && (result.did !== null || !isTxId(result.registrationTxId))))
@@ -182,7 +287,7 @@ async function login(status, resume) {
     const sign = next.prompt;
     if (sign?.action !== 'signMessage' || sign.params.purpose !== 'session') throw Error('登录请求无效');
     status.textContent = teamPluginOrigin && snapshot.status === 'unregistered'
-      ? '当前插件使用旧版登记流程。升级到 2.2.4 可免去登记前的登录签名。'
+      ? '当前插件使用旧版登记流程。升级到 ' + version + ' 可免去登记前的登录签名。'
       : '请在插件中确认登录签名。此操作不支付资金。';
     next = await post('authorize',{id:sign.id,result:await wallet(sign.action,sign.params)});
   }
@@ -329,7 +434,7 @@ export function showWallet(preserveDraft) {
   modal.innerHTML = '<form method="dialog"><div class="row"><h2 id="plugin-title">'+label+
     '</h2><button type="submit" class="outline" aria-label="关闭">关闭</button></div>'+
     '<small>'+network+' · xChain Wallet '+version+' 下载版</small>' +
-    (guest ? '<p>使用 Chrome 插件授权 DID。私钥和口令留在插件中，每笔交易由你单独确认。</p>'+
+    (guest ? '<p>使用 Chrome 插件授权 DID。私钥和口令留在插件中。付款只授权当前订单。</p>'+
       (teamPluginOrigin
         ? '<p>已有 DID 可直接签名登录。首次使用会自动检查登记款，仅在余额不足时提示领币。登记需 0.0015 测试币，准备登记款另收转账手续费。</p>'
         : '<p>首次登记可领取 1 测试币。隔离链重启后，身份、订单和余额会清空。</p>')+

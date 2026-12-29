@@ -188,7 +188,7 @@ async function verify() {
         await dialog(buyer).locator('a[download]').click();
         const result = await downloaded;
         assert.ok(expected.equals(await readFile(await result.path())), '下载内容应逐字节相同');
-        assert.ok(!result.suggestedFilename().includes('secret'));
+        assert.equal(result.suggestedFilename(), kind === 'dataset' ? title + '.zip' : files[0].name);
       }
       await checkDownload();
       for (const p of [seller, buyer]) {

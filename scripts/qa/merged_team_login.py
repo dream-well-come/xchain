@@ -67,11 +67,13 @@ def check(pw, role, ordinary=False):
                         name != 'check' or req.post_data_json['action']!='connect'):
                     user.errors.append('unexpected wallet action')
         user.ctx.on('response',observe)
-        worker=next(w for w in user.ctx.service_workers if w.url==qa.PREFIX+'protocol-unified-2.2.4.js')
+        version = json.loads((qa.EXTENSION/'manifest.json').read_bytes())['version']
+        assert version in ('2.2.4', '2.2.5', '2.2.6', '2.2.7')
+        worker=next(w for w in user.ctx.service_workers if w.url==qa.PREFIX+f'protocol-unified-{version}.js')
         meta=worker.evaluate("""async () => [chrome.runtime.getManifest().version,
           !!(await chrome.storage.local.get('unifiedWallet')).unifiedWallet]""")
         print(role, 'Chrome version and existing QA device',meta,flush=True)
-        assert meta == ['2.2.4',True]
+        assert meta == [version,True]
         try:
             user.login()
         except Exception:
@@ -171,7 +173,7 @@ def main():
         assert qa.record['verified'] and qa.record['delivered'] and qa.record['network']=='xctest2'
     qa.EXTENSION=qa.EXTENSION.with_name('dist-unified')
     qa.SERVICE=qa.SITE
-    assert json.loads((qa.EXTENSION/'manifest.json').read_bytes())['version']=='2.2.4'
+    assert json.loads((qa.EXTENSION/'manifest.json').read_bytes())['version'] in ('2.2.4','2.2.5','2.2.6', '2.2.7')
     with sync_playwright() as pw:
         for role in (('seller',) if ordinary else qa.ROLES):
             # Refresh only an unsigned or cancelled login across a new block.

@@ -26,10 +26,12 @@ export function createNotifications() {
       const id = 'order:' + t.id;
       const version = t.status + (t.delivered ? ':delivered' : '') +
         (t.fundingPending ? (t.termsTxId ? ':anchor' : ':funding') : '') +
+        (t.fundingPending && t.fundingHeight > 0 && t.buyer === s.did ? ':funded' : '') +
         (t.cloudStatus === 'sent' || (t.cloudStatus === 'requested' && t.seller === s.did) ? ':cloud' : '') +
         (t.cloudStatus === 'sent' && t.buyer === s.did && t.cloudRevision > 0 ? ':' + t.cloudRevision : '') +
         (t.resultFingerprint ? ':result' : t.inputReceived ? ':input' : '') +
         (t.accountNotice ? ':account' : '') + (t.refundNotice ? ':refund' : '') +
+        (t.reviewClosed ? ':revealed' : t.reviewUntil ? ':review' : '') +
         (t.issueReported ? ':issue' : '') + (t.disclosureRisk ? ':disclosed' : '');
       orders.add(t.id);
       // 初次使用时不把历史交付、取消和退款当成新交易。

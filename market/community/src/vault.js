@@ -1,12 +1,12 @@
-import { deliveryURL } from './source.js';
+import { deliveryURL, isRemoteFile } from './source.js';
+import { safeExtension, safeFileName, sourceExtension, verifiedDownload } from './file-format.js';
 import { SHA256 } from './sha256.js';
 import { measure } from './file-progress.js';
 import { chunkFingerprint, fingerprintOf, hashBlob, MAX_FILE_BYTES } from './fingerprint.js';
 
-// 文件密文与不可导出的本机包裹密钥留在当前浏览器。只允许下载用户确认的通用数据格式。
+// 文件密文与不可导出的本机包裹密钥留在当前浏览器。
 const utf8 = new TextEncoder();
 const aes = { name: 'AES-GCM', length: 256 };
-const suffix = /^(csv|tsv|txt|json|jsonl|ndjson|md|log|png|jpg|jpeg|webp|mp3|mp4|pdf|zip|parquet|xlsx)$/;
 export const random = n => crypto.getRandomValues(new Uint8Array(n));
 export const hex = data => Array.from(new Uint8Array(data), b => b.toString(16).padStart(2, '0')).join('');
 export const digest = async (data, signal, meter) => data instanceof Blob ? hashBlob(data, signal, meter)
@@ -68,17 +68,22 @@ async function* checkedChunks(file, fp, signal, meter, phase) {
 }
 
 export async function sealFile(key, fp, file, signal, meter, phase = '正在准备本单密文') {
+  return encryptFile(key, fp, file, hex(random(12)), signal, meter, phase);
+}
+
+// 显式 IV 只用于本模块重建已经核验过的同一份密文，不允许外部导入。
+async function encryptFile(key, fp, file, iv, signal, meter, phase) {
   if (!file.size || file.size > MAX_FILE_BYTES) throw new Error('请选择非空且不超过 2 GiB 的文件');
   signal?.throwIfAborted();
   if (file.size <= legacy) {
     meter?.update(phase);
     const bytes = await measure(meter, 'io', () => file.arrayBuffer());
     return measure(meter, 'crypto', async () => {
-      const packet = await seal(key, fp, bytes);
-      return { ...packet, digest: await digest(packet.cipher) };
+      const cipher = await crypto.subtle.encrypt({ ...aes, iv: binary(iv), additionalData: utf8.encode(fp) }, key, bytes);
+      return { iv, cipher, digest: await digest(cipher) };
     });
   }
-  const iv = hex(random(12)), hash = new SHA256(), parts = [];
+  const hash = new SHA256(), parts = [];
   for await (const { pos, raw } of checkedChunks(file, fp, signal, meter, phase)) {
     const cipher = await measure(meter, 'crypto', async () => {
       const bytes = await crypto.subtle.encrypt(partParams(iv, fp, file.size, pos / segment), key, raw);
@@ -110,6 +115,7 @@ async function store(operation) {
 
 // 断点只保存密文，按订单和连续分块序号隔离。密文变更时从头开始。
 const range = id => IDBKeyRange.bound([id, 0], [id, Number.MAX_SAFE_INTEGER]);
+export const transferBlock = 512 * 1024;
 export const partials = {
   list: id => store(s => s.getAll(range(id))),
   put: (id, index, block) => store(s => s.put(block, [id, index])),
@@ -123,7 +129,7 @@ export const hasLocal = id => store(s => s.count(id));
 export const sellerId = (did, fingerprint) => JSON.stringify(['seller', did, fingerprint]);
 export const buyerId = context => 'buyer:' + context;
 
-const packetPrefix = 'rc2-seller:', preparedPrefix = 'rc2-prepared:';
+const packetPrefix = 'rc2-seller:', preparedPrefix = 'rc2-prepared:', resendPrefix = 'rc2-resend:';
 export const sellerPacketId = context => packetPrefix + context;
 export const preparedId = context => preparedPrefix + context;
 
@@ -145,26 +151,31 @@ export function markPrepared(context) {
   });
 }
 
-export async function cacheSellerPacket(context, packet, secret) {
-  const id = sellerPacketId(context);
+export async function cacheSellerPacket(context, packet, secret, key, fingerprint) {
+  const id = sellerPacketId(context), resend = resendPrefix + context;
   const saved = await protect(id, packet, secret);
+  // 原单 AES 密钥只保留不可导出的加密权限。补发记录不保存原文、专属包、随机因子或领取秘密。
+  const receipt = await protect(resend, { key }, { iv: packet.iv, digest: packet.digest, fingerprint });
   const sent = await checkAndWrite(preparedId(context), (s, exists) => {
-    if (!exists) s.add(saved, id);
+    if (exists) return;
+    s.add(saved, id);
+    s.add(receipt, resend);
   });
   if (sent) throw new Error('本单已发送，请刷新核对');
 }
 
-// 仅索引两类卖家订单键，不读取文件内容，也不逐笔重删本机没有的历史订单。
-export function syncSellerCache(closed) {
+// 清理传输缓存。已成交单保留重建凭据，取消、到期释放和退款时一并移除。
+export function syncSellerCache(closed, cancelled) {
   return store(s => {
-    function prune(prefix) {
+    function prune(prefix, drop = closed) {
       const keys = s.getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff'));
       keys.onsuccess = () => {
-        for (const key of keys.result) if (closed.has(key.slice(prefix.length))) s.delete(key);
+        for (const key of keys.result) if (drop.has(key.slice(prefix.length))) s.delete(key);
       };
       return keys;
     }
     if (closed.size) prune(packetPrefix);
+    if (cancelled?.size) prune(resendPrefix, cancelled);
     return prune(preparedPrefix);
   });
 }
@@ -173,6 +184,68 @@ async function protect(id, packet, secret) {
   const device = await crypto.subtle.generateKey(aes, false, ['encrypt', 'decrypt']);
   const sealed = await seal(device, id, utf8.encode(JSON.stringify(secret)));
   return { ...packet, device, sealed };
+}
+
+
+// 接收钥匙只在新建或从加密备份恢复时短暂导入，日常传输使用不可导出的 CryptoKey。
+const receiverCurve = { name: 'ECDH', namedCurve: 'P-256' };
+export const receiverId = context => 'rc2-receiver:' + context;
+export const receiptId = context => 'rc2-receipt:' + context;
+export async function protectedReceiver(context, source) {
+  if (!source) {
+    const keys = await crypto.subtle.generateKey(receiverCurve, true, ['deriveBits']);
+    source = { jwk: await crypto.subtle.exportKey('jwk', keys.privateKey),
+      publicKey: hex(await crypto.subtle.exportKey('raw', keys.publicKey)),
+      draw: crypto.getRandomValues(new Uint32Array(1))[0] };
+  }
+  const { jwk, publicKey, draw } = source;
+  if (!Number.isInteger(draw) || draw < 0 || draw >= 2 ** 32 || !/^04[a-f0-9]{128}$/.test(publicKey) ||
+      !jwk?.d || jwk.kty !== 'EC' || jwk.crv !== 'P-256') throw Error('本单接收钥匙无效');
+  const privateKey = await crypto.subtle.importKey('jwk', jwk, receiverCurve, false, ['deriveBits']);
+  const pub = await crypto.subtle.importKey('raw', binary(publicKey), receiverCurve, false, []);
+  const probe = await crypto.subtle.generateKey(receiverCurve, false, ['deriveBits']);
+  const check = async (key, peer) => hex(await crypto.subtle.deriveBits({ ...receiverCurve, public: peer }, key, 256));
+  if (await check(privateKey, probe.publicKey) !== await check(probe.privateKey, pub)) throw Error('本单收件密钥不匹配');
+  return protect(receiverId(context), { privateKey, publicKey, draw }, { jwk, publicKey, draw });
+}
+
+// 只读同一时刻的快照，避免拼接断点和刚完成的完整包。
+export function purchaseSnapshot(context) {
+  const id = buyerId(context);
+  return store(s => {
+    const receiver = s.get(receiverId(context)), packet = s.get(id), chunks = s.getAll(range(id));
+    return { get result() { return { receiver: receiver.result, packet: packet.result, chunks: chunks.result }; } };
+  });
+}
+
+// 所有校验和密钥重封均在事务前完成。事务中再次检查当前副本及断点，任何冲突均不覆盖。
+export async function restorePurchase(context, { receiver, packet, details, chunks, receipt, unsignedPeer }, signal) {
+  const id = buyerId(context), key = receiverId(context);
+  const saved = packet && await protect(id, packet, details);
+  const record = await protect(receiptId(context), {}, receipt);
+  signal?.throwIfAborted();
+  const conflict = await store(s => {
+    const old = s.get(key), complete = s.count(id), count = s.count(range(id));
+    let conflict;
+    count.onsuccess = () => {
+      if (signal?.aborted) return;
+      if (complete.result || count.result) { conflict = '本机已有副本或断点，未覆盖。请使用空白浏览器恢复。'; return; }
+      if (old.result && (!receiver || old.result.publicKey !== receiver.publicKey || old.result.draw !== receiver.draw)) {
+        // 换机时新页面可能已启动自动配对。仅有旧设备的实收断点，才能替换空的自动配对记录。
+        if (!unsignedPeer || !receiver || !chunks.length || !old.result.autoCreated) {
+          conflict = '本机已绑定另一把接收钥匙。请使用空白浏览器恢复。';
+          return;
+        }
+        s.put(receiver, key);
+      } else if (receiver && !old.result) s.add(receiver, key);
+      if (saved) s.add(saved, id);
+      for (const chunk of chunks) s.add(chunk, [id, chunk.offset / transferBlock]);
+      s.put(record, receiptId(context));
+    };
+    return { get result() { return conflict; } };
+  });
+  signal?.throwIfAborted();
+  if (conflict) throw Error(conflict);
 }
 
 export async function cacheFile(id, packet, secret, exclusive = false) {
@@ -201,9 +274,20 @@ export async function saveLocalFile(file, fingerprint, did, id = sellerId(did, f
   const packet = await sealFile(aesKey, fingerprint, file, signal, meter,
     outgoing ? '正在准备本单密文' : '正在核对原件并加密本机副本');
   signal?.throwIfAborted();
-  const ext = file.name.split('.').at(-1).toLowerCase();
+  const ext = sourceExtension(file.name);
+  const fileName = outgoing ? file.fileName : !isRemoteFile(file) && /^(sha256|stream-v1):/.test(fingerprint)
+    ? safeFileName(file.name) : undefined;
   meter?.update(outgoing ? '正在保存本单密文' : '正在保存本机加密副本');
-  await measure(meter, 'io', () => cacheFile(id, packet, { key: hex(key), ext: suffix.test(ext) ? ext : 'bin' }));
+  await measure(meter, 'io', () => cacheFile(id, packet, { key: hex(key), ext, fileName }));
+}
+
+// 不把原名写入 File.name、可枚举字段或公开挂单。名字可选，旧包不附加任何新字段。
+function named(file, {fileName, ext}) {
+  if (fileName !== undefined) {
+    if (fileName !== safeFileName(fileName) || sourceExtension(fileName) !== ext) throw Error('文件名或后缀无效');
+    Object.defineProperty(file, 'fileName', { value: fileName });
+  }
+  return file;
 }
 
 // 卖方逐单加密时直接读已认证的本机分块，不落地第二份完整明文。
@@ -214,16 +298,16 @@ export async function localSource(packet, secret, fingerprint, signal, meter) {
   if (!size || (fingerprint.startsWith('link-v1:') && size > 8192)) throw new Error('无效的文件长度');
   signal?.throwIfAborted();
   const key = await crypto.subtle.importKey('raw', binary(secret.key), aes, false, ['decrypt']);
-  const ext = fingerprint.startsWith('dataset-v1:') ? 'zip' : suffix.test(secret.ext) ? secret.ext : 'bin';
+  const ext = fingerprint.startsWith('dataset-v1:') ? 'zip' : safeExtension(secret.ext);
   const name = 'data.' + ext;
   if (size <= legacy) {
     meter?.update('正在解密并核对指纹');
     const raw = await measure(meter, 'crypto', () => unseal(key, fingerprint, packet));
     const file = new File([raw], name, { type: 'application/octet-stream' });
     await check(file, fingerprint, signal, meter);
-    return file;
+    return named(file, secret);
   }
-  return {
+  return named({
     size, name,
     async [readChunk](i) {
       signal?.throwIfAborted();
@@ -233,16 +317,44 @@ export async function localSource(packet, secret, fingerprint, signal, meter) {
       return measure(meter, 'crypto', () => crypto.subtle.decrypt(params, key, data)
         .catch(() => { throw new Error('分块解密认证失败'); }));
     },
-  };
+  }, secret);
 }
 
 export async function checkedFile(packet, secret, fingerprint, signal, meter) {
   const source = await localSource(packet, secret, fingerprint, signal, meter);
-  if (source.size <= legacy) return source;
+  const finish = async file => {
+    // 仅为未记录原名的历史 bin 恢复 Office。新单被标为宏或未知格式时保持受限。
+    const checked = fingerprint.startsWith('dataset-v1:') || (secret.fileName && secret.ext === 'bin')
+      ? file : await verifiedDownload(file, secret.ext, signal);
+    return checked === source ? checked : named(checked, secret);
+  };
+  if (source.size <= legacy) return finish(source);
   const parts = [];
   for await (const { raw } of checkedChunks(source, fingerprint, signal, meter, '正在解密并核对原件指纹')) {
     parts.push(new Blob([raw]));
   }
   signal?.throwIfAborted();
-  return new File(parts, source.name, { type: 'application/octet-stream' });
+  return finish(new File(parts, source.name, { type: 'application/octet-stream' }));
+}
+
+// 仅重放原单原件和认证数据。重建前完整核验不可变的本地快照，禁止用旧 IV 加密替换文件。
+export async function reproduceCipher(context, source, fp, expected, signal) {
+  const id = resendPrefix + context;
+  const receipt = await readLocal(id);
+  if (!receipt) throw Error('此浏览器没有原单补发凭据。请在原卖家设备操作，或使用已另存的密文。');
+  const { iv, digest, fingerprint } = await readSecret(id, receipt);
+  const key = receipt.key;
+  if (fingerprint !== fp || digest !== expected || !/^[a-f0-9]{24}$/.test(iv) || key?.algorithm?.name !== 'AES-GCM' ||
+      key.extractable || key.usages.length !== 1 || key.usages[0] !== 'encrypt') throw Error('补发凭据与本单不符');
+  const original = await readLocal(source);
+  if (!original) throw Error('此浏览器缺少本单原件，请在原卖家设备操作。');
+  const file = await localSource(original, await readSecret(source, original), fp, signal);
+  if (file.size > legacy) {
+    // 小文件已在 localSource 中校验。大文件分块核验，第二次读取同一份只读密文 Blob。
+    for await (const _ of checkedChunks(file, fp, signal)) { /* 仅复核 */ }
+  }
+  const packet = await encryptFile(key, fp, file, iv, signal);
+  signal?.throwIfAborted();
+  if (packet.digest !== expected) throw Error('重建密文与原签单不符，已停止导出');
+  return packet.cipher;
 }

@@ -1,5 +1,6 @@
 import { disclosed, fileFingerprint, isConfirmed, nonblank, peerOf } from './trade.js';
 import { fingerprintOf } from './fingerprint.js';
+import { datasetMembers } from './dataset-members.js';
 
 // 一笔明确转售许可即可放行，条款不明的记录不能覆盖已核实的限制。
 const uncertain = Object.freeze({ blocked: false, message: '同指纹购买记录的条款不完整或有冲突，无法确认转售许可，请核对授权。' });
@@ -56,6 +57,19 @@ export function purchasedFileLookup(state) {
   return async (file, fingerprint, signal) => {
     const direct = lookup(fingerprint);
     if (fingerprint.startsWith('link-v1:')) return direct ? fingerprint : null;
+    // 下载保护层不会改变原件授权。即使外层改名，也核对其中单件原始字节的购买记录。
+    if (kinds.size && file instanceof Blob && file.size > 100 &&
+        await file.slice(30,53).text() === 'XCHAIN-PROTECTED-v1.txt') {
+      const members = datasetMembers(file, signal);
+      const note = (await members.next()).value;
+      const raw = (await members.next()).value;
+      if (note?.name === 'XCHAIN-PROTECTED-v1.txt' && raw?.name === 'original.bin' && (await members.next()).done) {
+        for (const kind of kinds) {
+          const inner = await fingerprintOf(raw, kind, signal);
+          if (lookup(inner)?.blocked) return inner;
+        }
+      }
+    }
     if (direct === permitted || direct?.blocked) return fingerprint;
     let match = direct ? fingerprint : null;
     for (const kind of kinds) {

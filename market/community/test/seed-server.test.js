@@ -75,17 +75,24 @@ test('第三方获得的字段足以核验原有评分及转售条件，不含�
     const trade = {id:'t',seller:alice,buyer:bob,amount:'100',fingerprint:'sha256:'+alice,
       network:'xctest2',status:'confirmed',settlement:'claimed',txId:alice,lockTxId:bob,blockHash:carol,
       lockBlockHash:alice,lockHeight:2073,height:2073+delta,lockIndex:1,index:2,delivered,
-      license:'use',delivery:'key',permissions:{},cloudRevision:3,termsHash:carol,maxTotal:'200'};
+      license:'use',delivery:'key',permissions:{},cloudRevision:3,termsHash:carol,maxTotal:'200',
+      fundingHeight:2072,termsTxId:carol};
     s.trades.push(trade,trade,{id:'pending',seller:alice,buyer:bob,status:'ordered'});
     s.reviews.push({id:'r',author:bob,tradeId:'t',text:'review',score:4});
     const before = reputation(alice,s.trades,s.reviews);
     const rights = resale(s,trade.fingerprint,bob);
     seedSnapshot(s);
     assert.equal(s.trades.length,2);
-    for (const k of ['permissions','cloudRevision','termsHash','maxTotal']) assert.ok(!(k in s.trades[0]));
+    for (const k of ['permissions','cloudRevision','termsHash','maxTotal','fundingHeight','termsTxId']) assert.ok(!(k in s.trades[0]));
     const after = reputation(alice,s.trades,s.reviews);
     assert.deepEqual([after.score,after.tradeCount,after.counterparties],[before.score,before.tradeCount,before.counterparties]);
     assert.equal(after.score,delivered && [6,36].includes(delta) ? 4 : 0);
+    // 未签收的旧记录缺少标记时不能冒充新版评价，标记合法时才纳入。
+    for (const unaccepted of [false, 'true', true]) {
+      const marked = {...s.reviews[0],unaccepted};
+      const result = reputation(alice,s.trades,[marked]);
+      assert.equal(result.score, unaccepted === true && [6,36].includes(delta) ? 4 : 0);
+    }
     assert.deepEqual(resale(s,trade.fingerprint,bob),rights);
     const owner = state(bob);
     owner.trades.push(trade);
@@ -98,8 +105,10 @@ test('访客无法枚举已登记钱包或私有资产，拒绝错误链和身�
   const guest = state();
   guest.chain.protocolBalance = '900';
   guest.assets.push({owner:alice});
+  guest.reviews.push({author:bob,text:'仅登录后可见',tradeId:'t',score:4});
   seedSnapshot(guest);
   assert.deepEqual(guest.identities,[{did:alice}]);
+  assert.deepEqual(guest.reviews,[]);
   assert.equal(guest.assets.length,0);
   assert.equal(guest.chain.protocolBalance,undefined);
   for (const change of [{height:2072},{isolated:true},{guest:false},{team:false},{plugin:false}])

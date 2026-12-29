@@ -186,6 +186,16 @@ body:has(> .ds), body.workspace-market { margin: 0; background: #f6f8fc; }
   .seller .ico { width: 13px; color: #7e8ba2; }
   .rating, .stars { color: #f2a021; font-size: 14px; }
   .rating { margin-left: 4px; }
+  .rating-summary { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 6px; text-align: left; }
+  .rating-summary small { grid-column: 1; margin: 0; }
+  .rating-summary .ico { grid-area: 1 / 2 / 3; }
+  .product-score { font-size: 12px; color: #475676; margin-top: 6px; }
+  .product-score b { color: #895009; }
+  .product-score small { display: block; margin-top: 4px; }
+  .review-product { display: inline-block; margin-left: 6px; }
+  .role-score { background: #f6f8fc; padding: 12px; border-radius: 8px; }
+  .role-score .pair { margin-top: 6px; flex-wrap: wrap; }
+  .rating-label { display: inline-block; white-space: nowrap; margin-left: 4px; padding: 2px 5px; border-radius: 4px; background: #fff1d7; color: #895009; font-size: 11px; }
   .card footer { padding-top: 16px; }
   .grid footer { flex-wrap: wrap; gap: 10px; }
   .grid footer small { display: block; margin: 0; }

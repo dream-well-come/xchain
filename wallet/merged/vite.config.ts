@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { market, remote, communities } from './src/routes'
 
 const icons = Object.fromEntries([16, 32, 48, 128].map(n => [n, 'icon' + n + '.png']))
-const version = '2.2.4'
+const version = '2.2.7'
 const variant = communities.length === 1 && !market.startsWith('https:') ? '' : '-' + createHash('sha256').update(communities.join(',')).digest('hex').slice(0, 12)
 const worker = 'protocol-unified-' + version + variant + '.js'
 const manifest = {
@@ -14,7 +14,8 @@ const manifest = {
   version,
   description: '团队测试币收发、领币、社区余额、DID 授权和订单签名。仅供 xctest2 测试。',
   permissions: ['storage'],
-  host_permissions: [market + '/*', remote + '/*'],
+  optional_host_permissions: ['https://*/*'],
+  host_permissions: [market + '/*', remote + '/*', followerApi + '/*'],
   icons,
   action: { default_title: 'xChain 团队钱包', default_popup: 'index.html', default_icon: icons },
   background: { service_worker: worker, type: 'module' },
@@ -22,7 +23,7 @@ const manifest = {
   content_security_policy: {
     extension_pages:
       "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src " +
-      market + ' ' + remote + "; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+      market + ' ' + remote + ' ' + followerApi + " https:; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
   },
 }
 
@@ -33,7 +34,7 @@ export default defineConfig({
     outDir: 'dist-unified',
     modulePreload: false,
     rollupOptions: {
-      input: { index: 'index.html', protocol: 'protocol.html', 'protocol-worker': 'src/protocol/worker.ts' },
+      input: { index: 'index.html', refund: 'refund.html', recovery: 'recovery.html', protocol: 'protocol.html', 'protocol-worker': 'src/protocol/worker.ts' },
       output: {
         entryFileNames: chunk =>
           chunk.name === 'protocol-worker' ? worker : 'assets/[name]-[hash].js',

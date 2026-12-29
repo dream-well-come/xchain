@@ -12,8 +12,8 @@ export const walletBuilds = {
   },
   "team": {
     "id": "bpapooifejpapdoniekijamckafeijom",
-    "sha256": "94ee1decb38944a7c6dbaaaad265110e7639ffd1b2ea4a507d9c237249d6e4d8",
-    "file": "Web3AI-xChain-Chrome-2.2.4-unified.zip"
+    "sha256": "82eedbb0b4b554a2def4b17604a01a35faa46dfb7dece00d0c769c9be5d4ad55",
+    "file": "Web3AI-xChain-Chrome-2.2.7-unified.zip"
   }
 };
 // Compatibility for the archived V0.8 wallet. Do not route old requests to v2.1.

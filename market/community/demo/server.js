@@ -1,3 +1,4 @@
+import { serveProof } from './proof-assets.js';
 import { createServer } from 'node:http';
 import { seedGuard, seedSnapshot, writeBudget } from '../rc2/seed.mjs';
 import { createHash } from 'node:crypto';
@@ -14,7 +15,7 @@ import { createPairing } from './automatic.js';
 import { MAX_SAMPLE_BYTES } from '../src/sample.js';
 
 const port = Number(process.env.PORT || 4173);
-const types = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css',
+const types = { dat: 'application/octet-stream', html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css',
   svg: 'image/svg+xml', wasm: 'application/wasm', json: 'application/json', onnx: 'application/octet-stream' };
 const modelFile = /^\/models\/(?:dist\/[\w.-]+\.(?:js|mjs|wasm)|[\w-][\w.-]*\/(?:config\.json|tokenizer(?:_config)?\.json|onnx\/model_quantized\.onnx))$/;
 
@@ -46,6 +47,7 @@ export function serveDemo(demo = createDemo()) {
   const presence = new Map();
   const iceServers = JSON.parse(process.env.ICE_SERVERS || '[]');
   const chat = createChat({ice:() => site ? site.ice() : iceServers, relayOnly:site?.publicConfig.relayOnly});
+  plugin?.onRevoke?.(chat.revoke);
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -170,7 +172,7 @@ export function serveDemo(demo = createDemo()) {
           const bound = guard?.requireDid(req.headers);
           if (site && file === '/api/community') budget(bound, Number(req.headers['content-length']));
           let body = '';
-          const limit = team && file === '/api/transfer' ? 34000 : file === '/api/signals' ? 32768 : file === '/api/community' ? 16384 + 6 * MAX_SAMPLE_BYTES : 16384;
+          const limit = file === '/api/transfer' ? 80000 : file === '/api/signals' ? 32768 : file === '/api/community' ? 16384 + 6 * MAX_SAMPLE_BYTES : 16384;
           const canApprove = plugin && ['/api/transfer','/api/community'].includes(file);
           req.setEncoding('utf8');
           for await (const chunk of req) {
@@ -192,7 +194,9 @@ export function serveDemo(demo = createDemo()) {
             body = JSON.stringify({...data,_approval:undefined});
           }
           if (body.length > limit) throw Error('请求过大');
-          if (file === '/api/transfer' && body.length > 16384 && (!team || data?.action !== 'extensionFund'
+          if (file === '/api/transfer' && body.length > 16384 &&
+              !(data?.action === 'seal' && typeof data.cloud?.cipher === 'string' && data.cloud.cipher.length <= 76000 &&
+                JSON.stringify({...data,cloud:{...data.cloud,cipher:''},_approval:undefined}).length <= 2048) && (!team || data?.action !== 'extensionFund'
               || typeof data.raw !== 'string' || data.raw.length > 32000 || JSON.stringify({...data, raw:''}).length>2048))
             throw new Error('备款请求过大');
 
@@ -232,10 +236,11 @@ export function serveDemo(demo = createDemo()) {
         res.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self'; object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
         res.setHeader('Referrer-Policy', 'no-referrer');
       }
+      if (req.method === 'GET' && file.startsWith('/proof/')) return await serveProof(file.slice(7),req,res,types);
       if (req.method === 'GET' && ((team && file === '/login.html') || modelFile.test(file) || /^\/(?:(?:index|chain|wallet)\.html|(?:src|demo)\/[\w-]+\.(?:js|css|svg))$/.test(file))) {
         const content = await readFile(new URL('..' + file, import.meta.url));
         const ext = file.split('.').pop();
-        res.setHeader('Content-Type', types[ext] + (ext === 'wasm' || ext === 'onnx' ? '' : '; charset=utf-8'));
+        res.setHeader('Content-Type', types[ext] + (ext === 'dat' || ext === 'wasm' || ext === 'onnx' ? '' : '; charset=utf-8'));
         return res.end(content);
       }
       res.writeHead(404).end();

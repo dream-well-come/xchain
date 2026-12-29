@@ -1,3 +1,6 @@
+import { exportPurchase } from './wallet-recovery.js';
+import { downloadResend } from './resend.js';
+import { submitBackup } from './backup-dialog.js';
 import { render, browseRows, showNotices, statusOf, settlementHint, automaticButtons } from './views.js';
 import { automaticTransfers } from './automatic.js';
 import { chatUI } from './chat-ui.js';
@@ -404,6 +407,10 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (id) {
       const trade = state.trades.find(t => t.id === id);
       const label = form.querySelector('.transfer-status');
+      if (form.updateFunding) {
+        form.updateFunding(trade);
+        if (!trade || trade.status === 'ordered') return;
+      }
       if (!label || !trade) return;
       if (isConfirmed(trade)) {
         const payload = trade.delivery === 'link' ? '链接' : trade.delivery === 'result' ? '结果' : '原件';
@@ -421,7 +428,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     const top = modal.scrollTop;
     modal.innerHTML = next;
     // 新块到达时保留本机核验进度和结果，订单状态与其他操作仍按新快照显示。
-    for (const old of form.querySelectorAll('[data-action=inspectCopy],[data-action=refundTicket]')) {
+    for (const old of form.querySelectorAll('[data-action=inspectCopy],[data-action=refundTicket],[data-action=resendCipher],[data-action=savePurchase],[data-action=saveCipher]')) {
       const current = modal.querySelector('[data-action=' + old.dataset.action + ']');
       if (!current) continue;
       current.nextElementSibling.replaceWith(old.nextElementSibling);
@@ -478,7 +485,9 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       state?.trades.some(t => (t.seller === state.did || t.buyer === state.did) &&
         (['pending', 'locked', 'claimPending', 'refundPending'].includes(t.status) ||
         (state.automatic && t.status === 'ordered' && !t.prepared && !t.cloudStatus && !t.fundingPending)));
+    // 团队链直连协商时，信令请求也会逐次查链。让后台刷新让出队列，仍定期核对身份和订单。
     const delay = failures ? Math.min(60000, 3000 * 2 ** failures) :
+      state?.chain?.team && automatic?.connecting ? 10000 :
       waiting ? 2500 : ['trades', 'demands'].includes(filters.tab) ? 5000 : 10000;
     pollTimer = setTimeout(checkNotices, delay);
   }
@@ -494,7 +503,8 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (!page.querySelector('main')) return load();
     polling = true;
     try {
-      const next = await service.poll();
+      const settling = modal.querySelector('[data-wait-for]');
+      const next = await service.poll(state?.chain?.team && (automatic?.pending || settling) ? AbortSignal.timeout(20000) : undefined);
       if (!ready()) return;
       if (next.did !== state.did) {
         disconnect();
@@ -658,7 +668,11 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       delete input.tags;
     }
     if (input.type === 'promote') input.durationMs = Number(input.durationMs);
-    if (input.type === 'review') input.score = Number(input.score);
+    if (input.type === 'review') {
+      input.score = Number(input.score);
+      if (input.productScore) input.productScore = Number(input.productScore);
+      else delete input.productScore;
+    }
     busy = true;
     const error = form.querySelector('.error');
     error.textContent = '';
@@ -741,7 +755,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
       const notices = {
         ordered: state.automatic ? '订单已创建，双方在线后自动传输。请在「我的交易」核验后再付款。' : '订单已创建，请双方在「我的交易」连接并传输文件。',
         delivered: demo ? '已模拟交付，未传输真实数据' : '交付已确认',
-        saved: feedback ? feedback + '已在本机保存 · 链下记录 ' + receipt.recordId.slice(0, 10) + '…' :
+        saved: feedback ? feedback + '已由社区保存 · 链下记录 ' + receipt.recordId.slice(0, 10) + '…' :
           editing ? '修改已保存' : listing ? '挂单已发布' : input.type === 'offer' ? '已提交响应，等待买家确认' : '需求已发布',
         withdrawn: '挂单已撤销',
         pending: input.type === 'promote' ? '推广付款待确认，请稍后刷新核对' : '已提交，等待链上确认',
@@ -813,6 +827,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
   }
 
   function dismiss() {
+    modal.firstElementChild?.cancelBackup?.();
     const parent = parents.pop();
     if (!parent) return modal.close();
     modal.replaceChildren(parent.form);
@@ -860,6 +875,9 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         openDialog(action, id, demand, button);
         return showSample(modal.querySelector('.sample-preview'), service, state.listings.find(l => l.id === id));
       case 'tab': navigate(id); return load();
+      case 'savePurchase':
+      case 'saveCipher':
+      case 'resendCipher':
       case 'inspectCopy':
       case 'refundTicket': {
         button.disabled = true;
@@ -868,9 +886,13 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
         const controller = new AbortController();
         const cancel = () => controller.abort();
         modal.addEventListener('close', cancel, { once: true });
-        status.textContent = inspectCopy ? '正在本机解密并核对指纹…' : '正在核对原锁款…';
-        return transfer({ state, id, refundTicket: !inspectCopy, inspectCopy, signal: controller.signal })
-          .then(text => { status.textContent = text; }, error => { status.textContent = error.message; })
+        const resend = action === 'resendCipher';
+        const saving = action === 'savePurchase' || action === 'saveCipher';
+        status.textContent = saving ? '正在核对本单密文…' : resend ? '正在核对并重建原单密文…' : inspectCopy ? '正在本机解密并核对指纹…' : '正在核对原锁款…';
+        const operation = saving ? exportPurchase(service,state,button,controller.signal)
+          : resend ? downloadResend(service, state, button, controller.signal)
+          : transfer({ state, id, refundTicket: !inspectCopy, inspectCopy, signal: controller.signal });
+        return operation.then(text => { status.textContent = text; }, error => { status.textContent = error.message; })
           .finally(() => {
             button.disabled = false;
             modal.removeEventListener('close', cancel);
@@ -978,6 +1000,7 @@ export function mountCommunity(root, service, { switchDemoIdentity, matcher, rea
     if (busy) return;
     if (modal.contains(e.target)) {
       if (e.target.matches('.transfer, .model-config')) return;
+      if (['backupExport','backupImport'].includes(e.target.dataset.type)) return submitBackup(e.target, state, service, modal, checkNotices);
       if (e.target.dataset.type === 'asset-match') return modal.querySelector('[data-action=match-selected]').click();
       return execute(e.target);
     }

@@ -330,7 +330,7 @@ def main():
             ctx.route(re.compile(r'^https?://'), network.intercept)
             ctx.set_default_timeout(20000)
             worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker')
-            assert worker.url == EXT + 'protocol-unified-2.2.4.js'
+            assert worker.url == EXT + 'protocol-unified-2.2.7.js'
             exercise(ctx, network)
         finally:
             network.release_pending()

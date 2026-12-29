@@ -81,6 +81,32 @@ class HTTPSMarketTests(trades.TeamBalanceTradeTests):
             self.assertFalse(approved(key.pub, digest, signature, 'order'))
             self.assertEqual(self.portal.snapshot(GUEST)['listings'], [])
 
+    def test_checkout_requires_wallet_funding_and_hides_pending_order_from_guests(self):
+        self.protocol = False
+        fields = self.prepare_order()
+        data = dict(action='lock', tradeId=self.oid, actor=self.buyer, **fields)
+        signer = self.market.wallets[self.buyer].signer
+        sent = self.node.sent
+        with signer.operation(self.buyer, dict(op='transfer', data=data), None), self.assertRaisesRegex(MarketError, '本站钱包'):
+            self.market.transfer(self.buyer, data)
+        self.assertEqual(self.node.sent, sent)
+        funding = self.transfer(self.buyer, 'lock', 'fundOrder', **fields)
+        self.assertEqual(funding['status'], 'fundingPending')
+        guest = self.portal.snapshot(GUEST)
+        self.assertEqual((guest['trades'], guest['pendingRecords']), ([], []))
+        for private in (self.oid, funding['txId'], 'lockPlan'):
+            self.assertNotIn(private, str(guest))
+
+    def test_guests_only_see_aggregate_after_unaccepted_reviews_open(self):
+        buyer, seller = self.settle_without_acceptance()
+        for did, review, counted in ((self.buyer, buyer, 0), (self.seller, seller, 1)):
+            self.execute(did, review, 'review')
+            guest = self.portal.snapshot(GUEST)
+            self.assertEqual(guest['listings'][0]['productRating']['counted'], counted)
+            self.assertEqual((guest['reviews'], guest['trades']), ([], []))
+            for private in (buyer['text'], seller['text'], 'reviewUntil'):
+                self.assertNotIn(private, str(guest))
+
     def test_external_did_needs_proof_before_descriptor_replay(self):
         # The identity exists on the chain, but this installation never saw the wallet.
         chain = Chain(self.node, ':memory:', ())

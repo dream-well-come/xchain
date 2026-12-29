@@ -2,7 +2,7 @@
 
 目标是单机单站点、单个市场进程、一个独立领款进程和一个已同步的 xctest2 无钱包跟随节点。社区服务器提供网页、社区 API 和站点专用扩展。用户电脑上只需新版 Chrome 和这个扩展。MindPack 可独立安装，第三方工具可按[交接协议](../../market/community/MINDPACK.md)接入。
 
-**范围**　当前供受控的测试币与非敏感数据试用。锁款前仍显示“未完整验包”。浏览器信任站点下发的页面和信令。公网放量前请看[验证结果和未覆盖事项](../../SEED-REVIEW.md)。不要把旧的 4178 工作台、4197 服务、MindPack、节点 RPC 或服务器源码目录反代到公网。
+**范围**　当前供受控的测试币与非敏感数据试用。普通文件锁款前仍显示“未完整验包”。详见[本版核验和备份范围](../../TRADE.md)。浏览器信任站点下发的页面和信令。公网放量前请看[验证结果和未覆盖事项](../../SEED-REVIEW.md)。不要把旧的 4178 工作台、4197 服务、MindPack、节点 RPC 或服务器源码目录反代到公网。
 
 ## 1. 准备站点与依赖
 
@@ -13,6 +13,7 @@
 ```bash
 cd /opt/web3ai
 sha256sum -c --quiet SHA256SUMS
+node scripts/delivery-proof/verify.mjs market/community/proof
 # 系统库低于 3.5 时指定已核验的绝对路径，并在服务环境中同样设置
 # export XCHAIN_OPENSSL_LIB=/opt/openssl/lib/libcrypto.so.3
 bash deploy/seed/prepare-runtime.sh
@@ -21,8 +22,8 @@ npm --prefix wallet/upstream/extension ci --include=dev --ignore-scripts --no-au
 node scripts/build-wallet.mjs --seed "$WEB3AI_PUBLIC_ORIGIN"
 build=".stage/seed-wallet/${WEB3AI_PUBLIC_ORIGIN#https://}"
 install -d -m 755 site-wallet
-install -m 644 "$build/release.json" "$build/Web3AI-xChain-Chrome-2.2.4-unified.zip" site-wallet/
-sha256sum site-wallet/*.zip
+install -m 644 "$build/release.json" "$build/Web3AI-xChain-Chrome-2.2.7-unified.zip" site-wallet/
+sha256sum site-wallet/Web3AI-xChain-Chrome-2.2.7-unified.zip
 ```
 
 Python 依赖使用 [Linux 哈希清单](linux.lock)，可预设 `WEB3AI_WHEELHOUSE` 指向可信离线缓存。团队 SDK 随源码提供，摘要以 `9a914cea` 开头。扩展也可在受信任的构建机生成，只部署对应域名的 ZIP 和 release.json。请在独立可信渠道提供 ZIP 的 SHA-256。服务器不需要运行 MindPack 或专用前端打包器。

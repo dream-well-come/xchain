@@ -13,10 +13,33 @@ from xchain.transaction import MAX_MONEY
 from custody import verified_key
 from cloud import exchange as cloud_exchange
 import listings as signed_listings
+from reputation import summaries as reputation_summaries, valid_review_marker
 from terms import MarketError, Policy, approved, canonical, check_funding, check_terms, commitment, conditions, hashes, identity_state, require
 
 
 PRIVATE_RESULT = ('analysis','inputFingerprint','inputReceived','resultFingerprint')
+REVIEW_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+BLIND_REVIEW = 'community/blind-review/1'
+
+
+def _now_ms():
+    return int(time.time() * 1000)
+
+
+def _check_review(record, trade):
+    require({'type','author','tradeId','score','text'} <= record.keys() <=
+            {'type','author','tradeId','score','text','unaccepted','productScore'}
+            and isinstance(record['text'],str) and record['text'].strip()
+            and len(record['text'].encode('utf-16-le'))<=1000, '评价字段或正文无效')
+    require(type(record['score']) is int and 1<=record['score']<=5, '评分须为 1 至 5 星')
+    if 'productScore' in record:
+        require(record['author']==trade['buyer'], '仅买家可以评价商品')
+        require(type(record['productScore']) is int and 1<=record['productScore']<=5,
+                '商品评分须为 1 至 5 星的整数')
+
+
+def _settled(trade):
+    return trade['status']=='confirmed' and trade.get('settlement')=='claimed'
 
 
 def _signed(order):
@@ -133,6 +156,10 @@ class Market:
               ref TEXT PRIMARY KEY, author TEXT, body BLOB, sample TEXT, published INTEGER);
             CREATE TABLE IF NOT EXISTS web_notes(
               ref TEXT PRIMARY KEY, author TEXT, body BLOB, sig BLOB);
+            CREATE TABLE IF NOT EXISTS review_windows(
+              trade_id TEXT PRIMARY KEY, due INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS web_bindings(
+              did TEXT, identity BLOB, pub BLOB, refund BLOB, PRIMARY KEY(did,identity));
             CREATE TABLE IF NOT EXISTS signed_listings(
               id TEXT PRIMARY KEY, ref TEXT, body BLOB, pubkey BLOB, signature BLOB, replaces TEXT UNIQUE);
             CREATE INDEX IF NOT EXISTS listing_request ON signed_listings(ref);
@@ -151,6 +178,40 @@ class Market:
         if 'revision' not in {r[1] for r in self.db.execute('PRAGMA table_info(cloud_orders)')}:
             with self.db:
                 self.db.execute('ALTER TABLE cloud_orders ADD COLUMN revision INTEGER NOT NULL DEFAULT 0')
+
+        # Never rewrite the seller's signed body. Legacy orders get a full grace period once.
+        with self.db:
+            self.db.execute("CREATE TABLE IF NOT EXISTS order_deadlines(id TEXT PRIMARY KEY, due INTEGER NOT NULL, released INTEGER)")
+            self.db.execute("CREATE INDEX IF NOT EXISTS due_orders ON order_deadlines(due) WHERE released IS NULL")
+            self.db.execute("""INSERT OR IGNORE INTO order_deadlines(id,due)
+                               SELECT id,? FROM orders WHERE cancelled=0 AND opened=0""",(self._deadline(),))
+
+    def _deadline(self):
+        return int(time.time()) + 86400
+
+    def expire_unpaid(self):
+        """Host-only clock. A durable funding/lock attempt wins even when RPC or replay is inconclusive."""
+        now = int(time.time())
+        if not self.db.execute('SELECT 1 FROM order_deadlines WHERE due<=? AND released IS NULL LIMIT 1',(now,)).fetchone():
+            return 0
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            # Very old team hosts could lose the order mapping after signing a transfer.
+            # Its durable order commitment is sufficient to keep the reservation.
+            tables = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            refs = {r[0] for r in self.db.execute("SELECT ref FROM team_transfers WHERE purpose='lock'")} if 'team_transfers' in tables else set()
+            external = {r[0] for r in self.db.execute('SELECT oid FROM team_extension')} if 'team_extension' in tables else set()
+            due = self.db.execute("""
+                SELECT o.id,o.body FROM order_deadlines d JOIN orders o ON o.id=d.id
+                WHERE d.released IS NULL AND d.due<=? AND o.cancelled=0 AND o.opened=0 AND o.issue=0
+                AND NOT EXISTS (SELECT 1 FROM order_funding WHERE id=d.id)
+                AND NOT EXISTS (SELECT 1 FROM rc_sent WHERE ref IN (d.id,'anchor/'||d.id,'claim/'||d.id,'refund/'||d.id))
+                AND NOT EXISTS (SELECT 1 FROM rc_old_locks WHERE ref=d.id)""",(now,))
+            ids = [(oid,) for oid,body in due if oid not in external and
+                   (not refs or Record.data_hash(commitment('order',_signed(json.loads(body)))).body.hex() not in refs)]
+            self.db.executemany('UPDATE order_deadlines SET released=? WHERE id=?',((now, oid) for oid, in ids))
+            self.db.executemany('UPDATE orders SET cancelled=1 WHERE id=?',ids)
+        return len(ids)
 
     @property
     def team_funds(self):
@@ -192,6 +253,11 @@ class Market:
             saved=self.db.execute('SELECT txid FROM order_funding WHERE id=?',(oid,)).fetchone()
             if saved and not lock and not row['cancelled']:
                 trade['fundingPending']=True
+                if not order.get('separateFunding'):
+                    # 只反映当前有效链上的位置，撤块后回到 0，锁款仍独立核验原输入。
+                    block=self.db.execute('SELECT h FROM rc_txs JOIN rc_blocks USING(h) WHERE id=?',
+                                          (saved[0],)).fetchone()
+                    trade['fundingHeight']=block[0] if block else 0
             if lock and lock['status']=='confirmed':
                 trade['termsTxId']=self.chain.tx(lock['txId']).inputs[0].txid
             elif order.get('separateFunding'):
@@ -257,6 +323,7 @@ class Market:
 
     def snapshot(self, did, *, blocked=None):
         self.chain.sync()
+        self.expire_unpaid()
         # A read-only visitor has no signing account, identity, order or balance.
         wallet = self._wallet(did,reading=True) if did is not None else None
         states = {k:self._identity(k,signing=False) for k in self.wallets}
@@ -278,6 +345,11 @@ class Market:
                 else:
                     blocked.add(key)
             if did in (t['seller'],t['buyer']):
+                clock = self.db.execute('SELECT due,released FROM order_deadlines WHERE id=?',(t['id'],)).fetchone()
+                if clock and clock['released'] and t['status']=='failed':
+                    t['releasedAt']=clock['released']*1000
+                elif clock and clock['due']>time.time() and t['status']=='ordered' and not t.get('fundingPending'):
+                    t['unpaidUntil']=clock['due']*1000
                 if t['status']=='ordered' and row['requested']:
                     t['cloudStatus']='sent' if row['sent'] else 'requested'
                     if did==t['buyer'] and row['sent']:
@@ -296,7 +368,7 @@ class Market:
                 # 让报价方看到需求已被占用，不公开未成交订单的金额和交付字段。
                 trades.append(dict(buyer=t['buyer'],demandId=t['demandId'],status='pending'))
         blocked.difference_update(granted)
-        active = {t['id']:t for t in trades if t['status']=='confirmed' and t['delivered']}
+        active = {t['id']:t for t in trades if _settled(t)}
         listings, statements, reviews, pending = {}, [], {}, []
         ordered = {t.get('listingId') for t in trades}
         for row in self.db.execute('SELECT * FROM records ORDER BY rowid'):
@@ -329,13 +401,24 @@ class Market:
                 statements.append(dict(r,id=txid))
             elif valid and r['type']=='review' and r['tradeId'] in active:
                 trade = active[r['tradeId']]
-                if entry[1].parent == Reference(trade['txId'],len(self.chain.payment(trade['id']).payments)):
+                if (row['author']==r.get('author') and row['author'] in (trade['buyer'],trade['seller'])
+                        and valid_review_marker(trade,r) and ('unaccepted' not in r or row['author']==trade['buyer'])
+                        and entry[1].parent == Reference(trade['txId'],len(self.chain.payment(trade['id']).payments))):
                     reviews[txid]=dict(r,id=txid)
             elif valid and r['type']=='reply' and r['reviewId'] in reviews:
-                if entry[1].parent == Reference(r['reviewId'],1):
-                    reviews[r['reviewId']]['reply']=r['text']
+                review = reviews[r['reviewId']]
+                trade = active[review['tradeId']]
+                if (row['author']==r.get('author') and row['author']!=review['author']
+                        and row['author'] in (trade['buyer'],trade['seller'])
+                        and entry[1].parent == Reference(r['reviewId'],1)):
+                    review['reply']=r['text']
         accounts={k:w.account.keys[0] for k,w in self.wallets.items() if states[k][0]=='active'}
-        self._merge_notes(accounts,active,statements,reviews)
+        windows = {}
+        for oid,due,closed in self.db.execute('SELECT trade_id,due,closed FROM review_windows'):
+            if type(due) is int and 0 < due <= 8_640_000_000_000_000 and closed in (0,1):
+                windows[oid]=(due,closed)
+        self._merge_notes(accounts,active,statements,reviews,windows)
+        self._review_visibility(did,active,reviews,windows)
         signed_listings.merge(self.db,listings,accounts,blocked,self._owner)
         # 挂单库损坏不应阻断原锁退款或已结清订单的交付。原快照只用于查单。
         for t in trades:
@@ -343,39 +426,95 @@ class Market:
                     and did in (t['seller'],t['buyer'])):
                 signed_listings.restore(listings,t)
         fee=wallet.order_fee(self.policy,not wallet.supports_data) if wallet else None
-        return dict(did=did, identities=[dict(did=k,name=w.name,ownerDid=w.owner_did,status=states[k][0]) for k,w in self.wallets.items()],
+        products = {}
+        published = [r for r in reviews.values() if 'pendingUntil' not in r]
+        ratings = reputation_summaries(self.chain, states, trades, published, self._owner, products=products)
+        for key, listing in listings.items():
+            if key in products:
+                listing['productRating'] = products[key]
+        return dict(did=did, identities=[dict(did=k,name=w.name,ownerDid=w.owner_did,status=states[k][0],
+                                            reputation=ratings[k]) for k,w in self.wallets.items()],
                     listings=sorted(reversed(listings.values()),key=lambda l:l['publishedAt'],reverse=True),
-                    statements=statements[::-1], reviews=list(reviews.values())[::-1],
+                    statements=statements[::-1], reviews=list(reviews.values())[::-1] if did else [],
                     trades=trades,pendingRecords=pending,chain=dict(height=self.chain.height,offchainListings=True,**self.policy.quote(),
                         identityStatus=user_state[0],identityNotice=user_state[1],
                         fundingFee=None if fee is None else str(fee)))
 
-    def _merge_notes(self, accounts, active, statements, reviews):
-        # 只展示仍可验签的链下记录。原成交撤块或尚未签收时，同时隐藏评价和回复。
+    def _review_visibility(self, did, active, reviews, windows):
+        # 先验签、核对当前分支，再判断互评。已公开的旧版签名沿用原公开状态。
+        now = _now_ms()
+        authors = {}
+        for r in reviews.values():
+            authors.setdefault(r['tradeId'], set()).add(r['author'])
+        pending, released = {}, []
+        for oid, (due,closed) in windows.items():
+            trade = active.get(oid)
+            if not trade:
+                continue
+            if not closed and (now >= due or len(authors.get(oid, ())) == 2):
+                released.append((oid,))
+                closed = True
+            if did in (trade['buyer'], trade['seller']):
+                trade['reviewClosed'] = bool(closed)
+                # 未签收时只有有效的买家首评能开启卖家互评，孤立的计时记录不能授权。
+                if due is not None and (trade['delivered'] or trade['buyer'] in authors.get(oid, ())):
+                    trade['reviewUntil'] = due
+            if not closed:
+                pending[oid] = due
+        if released:
+            # 已揭晓的评价不会因时钟回拨重新开放补评。
+            with self.db:
+                self.db.executemany('UPDATE review_windows SET closed=1 WHERE trade_id=?', released)
+        for key, r in list(reviews.items()):
+            if r['tradeId'] in pending:
+                if r['author'] != did:
+                    del reviews[key]
+                else:
+                    r['pendingUntil'] = pending[r['tradeId']]
+
+    def _merge_notes(self, accounts, active, statements, reviews, windows):
+        # 旧公钥只用于验签。原成交撤块或该次换钥不在当前链时，不采信相应记录。
+        keys = {}
+        if self.db.execute('SELECT 1 FROM web_notes LIMIT 1').fetchone():
+            descriptors = {a.identity_lock:a.keys[0] for a in self.chain.accounts}
+            for did, lock, pub in self.db.execute('SELECT did,identity,pub FROM web_bindings'):
+                if (did in self.wallets and isinstance(pub,bytes) and sha256(pub)==descriptors.get(lock)
+                        and any(e['accepted'] and e['phase'] in ('register','rotate','finish')
+                                and e['output_script']==lock.hex()
+                                for e in self.chain.index.identity_history.get(did,()))):
+                    keys.setdefault(did, set()).add(pub)
         for row in self.db.execute('SELECT * FROM web_notes ORDER BY rowid'):
             author=row['author']
-            if author not in accounts:
+            if author not in accounts and author not in keys:
                 continue
             try:
                 body=json.loads(row['body'])
                 record=body['record']
                 kind=record['type']
-                pub=self.wallets[author].signer.pubkey
                 sig=row['sig']
                 if (kind not in ('review','reply','statement') or author!=record['author']
-                        or sha256(pub)!=accounts[author] or not isinstance(sig,bytes)
-                        or not sig.startswith(b'WEB1')):
+                        or not (body['schema']=='community/note/1' or
+                                (kind=='review' and body['schema']==BLIND_REVIEW))
+                        or not isinstance(sig,bytes) or not sig.startswith(b'WEB1')):
                     continue
                 digest=commitment(kind,body)
-                if not approved(pub,digest,sig,kind):
+                candidates = keys.setdefault(author, set())
+                signer = self.wallets[author].signer
+                if signer and sha256(signer.pubkey)==accounts.get(author):
+                    candidates.add(signer.pubkey)
+                if not any(approved(pub,digest,sig,kind) for pub in candidates):
                     continue
                 note=dict(record,id=digest.hex(),offchain=True)
                 if kind=='statement':
                     statements.append(note)
                 elif kind=='review':
                     trade=active.get(record['tradeId'])
-                    if (trade and author in (trade['buyer'],trade['seller'])
+                    if (trade and author in (trade['buyer'],trade['seller']) and valid_review_marker(trade,record)
                             and body['parent']==trade['txId']):
+                        _check_review(record, trade)
+                        # 计时丢失时不能降级为旧版公开记录，也不能重新起算。
+                        if body['schema']==BLIND_REVIEW and windows.setdefault(trade['id'], (None,True))[0] is None:
+                            continue
                         reviews[note['id']]=note
                 else:
                     review=reviews.get(record['reviewId'])
@@ -387,15 +526,15 @@ class Market:
             except (KeyError,TypeError,ValueError,AttributeError):
                 continue
 
-    def _save_note(self, signer, record, ref, parent):
+    def _save_note(self, signer, record, ref, parent, *, blind_trade=None):
         kind=record['type']
-        fields={'review':{'tradeId','score'},'reply':{'reviewId'},'statement':{'fingerprint'}}
-        require(set(record)=={'type','author','text'}|fields[kind]
-                and isinstance(record['text'],str) and record['text'].strip()
-                and len(record['text'].encode('utf-16-le'))<=1000,'社区记录字段或正文无效')
-        if kind=='review':
-            require(type(record['score']) is int and 1<=record['score']<=5,'评分须为 1 至 5 星')
-        body=dict(schema='community/note/1',record=record,parent=parent.txid if parent else None)
+        if kind!='review':
+            field={'reply':'reviewId','statement':'fingerprint'}[kind]
+            require(set(record)=={'type','author','text',field}
+                    and isinstance(record['text'],str) and record['text'].strip()
+                    and len(record['text'].encode('utf-16-le'))<=1000,'社区记录字段或正文无效')
+        body=dict(schema=BLIND_REVIEW if blind_trade else 'community/note/1',
+                  record=record,parent=parent.txid if parent else None)
         digest=commitment(kind,body)
         data=canonical(body)
         old=self.db.execute('SELECT * FROM web_notes WHERE ref=?',(ref,)).fetchone()
@@ -406,7 +545,18 @@ class Market:
                 '社区记录签名无效')
         if not old:
             with self.db:
-                self.db.execute('INSERT INTO web_notes VALUES (?,?,?,?)',(ref,record['author'],data,sig))
+                self.db.execute('BEGIN IMMEDIATE')
+                if blind_trade:
+                    # 弹窗期间仍可能跨过截止时间。只在首次验签成功落库时起算。
+                    now = _now_ms()
+                    oid = record['tradeId']
+                    if 'reviewUntil' not in blind_trade:
+                        self.db.execute('INSERT OR IGNORE INTO review_windows(trade_id,due) VALUES (?,?)',
+                                        (oid, now + REVIEW_WINDOW_MS))
+                    require(self.db.execute('SELECT 1 FROM review_windows WHERE trade_id=? AND due>? AND closed=0',
+                                            (oid, now)).fetchone(), '评价已揭晓，不能补评')
+                require(self.db.execute('INSERT OR IGNORE INTO web_notes VALUES (?,?,?,?)',
+                                        (ref,record['author'],data,sig)).rowcount, '已存在记录，请刷新核对')
         return dict(status='saved',recordId=digest.hex())
 
     def import_record(self, did, txid, record, context):
@@ -444,6 +594,7 @@ class Market:
                     ('seller','license','mode','fingerprint','delivery')), '订单与挂单不匹配')
             return self._buy(record, context, state['trades'])
         parent=None
+        blind_trade=None
         if kind=='list':
             require((self._owner(did),record['fingerprint']) not in blocked, '同指纹数据尚无有效转售许可')
             require(record['seller']==did and record['mode']=='bundle'
@@ -455,9 +606,24 @@ class Market:
                 require(not record['fingerprint'].startswith('link-v1:'),'链接不可作为原件发布')
             self.policy.check(record['price'])
         elif kind=='review':
-            trade=next((t for t in state['trades'] if t.get('id')==record['tradeId']
-                        and t['status']=='confirmed' and t['delivered']),None)
-            require(trade and did==record['author'] and did in (trade['buyer'],trade['seller']), '仅结清并签收后可评价')
+            trade=next((t for t in state['trades'] if t.get('id')==record['tradeId'] and _settled(t)),None)
+            require(trade and did==record['author'] and did in (trade['buyer'],trade['seller']), '仅已结清货款的交易双方可评价')
+            prior_reviews=[r for r in state['reviews'] if r['tradeId']==trade['id']]
+            mine=next((r for r in prior_reviews if r['author']==did),None)
+            require(valid_review_marker(trade,record) and
+                    (not trade['delivered'] or 'unaccepted' not in record or retry
+                     or (mine and mine.get('unaccepted') is True)), '签收状态不符，请刷新后重新评价')
+            _check_review(record, trade)
+            if trade.get('reviewClosed'):
+                require(mine, '评价已揭晓，不能补评')
+            if not trade['delivered'] and did==trade['seller']:
+                require(hasattr(w.signer,'message') and 'reviewUntil' in trade
+                        and (not trade.get('reviewClosed') or mine), '未签收时请由买家先发起互评')
+            if hasattr(w.signer,'message'):
+                if 'reviewUntil' in trade or not prior_reviews:
+                    blind_trade=trade
+            else:
+                require('reviewUntil' not in trade and 'productScore' not in record, '请使用钱包插件评价')
             parent=Reference(trade['txId'],len(self.chain.payment(trade['id']).payments))
         elif kind=='reply':
             review=next((r for r in state['reviews'] if r['id']==record['reviewId']),None)
@@ -473,10 +639,10 @@ class Market:
         sample=canonical(context['sample']).decode() if kind=='list' and context.get('sample') else None
         prior=self.chain.status(ref)
         if kind in ('review','reply','statement') and hasattr(w.signer,'message'):
-            require(not retry and not import_id and not prior,'请核对原链上记录，插件只保存本机社区签名')
+            require(not retry and not import_id and not prior,'请核对原链上记录，插件签名记录由社区链下保存')
             if kind=='statement':
                 require(any(l['fingerprint']==record['fingerprint'] for l in state['listings']),'未找到对应挂单')
-            return self._save_note(w.signer,record,ref,parent)
+            return self._save_note(w.signer,record,ref,parent,blind_trade=blind_trade)
         if kind=='list' and not import_id and not prior:
             require(not retry,'缺少原签名交易，请核对原发布记录')
             fields=record.copy()
@@ -557,6 +723,8 @@ class Market:
                    fundingFee=str(fee),maxTotal=context.get('maxTotal'),
                    sellerNet=str(price-p.commission),commission=str(p.commission),commissionLock=p.recipient.hex(),
                    lockFee=str(p.fee),settleFee=str(p.fee),wait=6,margin=36)
+        if getattr(self,'delivery_proof',False):
+            order['proofPolicy']='hkdf-zk-v1'
         if local:
             order['listingSignature']=local['signature'].hex()
         # 用占位承诺预查支付结构，不把占位值写入签单。
@@ -575,11 +743,17 @@ class Market:
             buyer.signer.message('buy',commitment('buy',dict(record=record,context=context)))
         with self.db:
             self.db.execute('INSERT INTO orders(id,body) VALUES(?,?)',(oid,canonical(order)))
+            self.db.execute('INSERT INTO order_deadlines(id,due) VALUES(?,?)',(oid,self._deadline()))
         return dict(status='ordered',orderId=oid)
 
     def transfer(self, did, data):
         self.chain.sync()
+        # A stale web session must not read the opening secret or cancel a
+        # pending sale after its signing account changes.
+        if did in self.wallets and hasattr(self.wallets[did].signer, 'portal'):
+            self._wallet(did)
         require('secret' not in data, '禁止提交领取秘密原文，请更新客户端')
+        self.expire_unpaid()
         oid, action=data['tradeId'], data['action']
         row=self.db.execute('SELECT * FROM orders WHERE id=?',(oid,)).fetchone()
         require(row and data['actor']==did,'订单或身份不匹配')
@@ -588,6 +762,12 @@ class Market:
         require(did == order['seller' if seller_action else 'buyer'],'订单角色不符')
         state=self._state(order,row)
         status=state['status']
+        if status=='failed' and self.db.execute('SELECT 1 FROM order_deadlines WHERE id=? AND released IS NOT NULL',(oid,)).fetchone():
+            raise MarketError('未付款订单已超时释放，请重新下单')
+        if action in ('custodyKey','seal','cloudRequest','cloudReceiver','inputReceived','prepareResult'):
+            require(all(self.wallets[order[role]].account.lock.hex() == lock and self._identity(order[role],signing=False)[0]=='active'
+                        for role,lock in (('buyer',order.get('payerLock',order['refundLock'])),('seller',order['sellerLock']))),
+                    '身份已变更，原订单暂停传输，请核对原授权')
         cloud = None
         if action in ('cloudRequest','cloudReceiver') or 'cloud' in data:
             require(status=='ordered' and action in ('cloudRequest','cloudReceiver','seal'), '当前订单不能使用云盘交付')
@@ -605,7 +785,7 @@ class Market:
             payment=self.chain.payment(oid)
             require(payment and state.get('lockHeight')==payment.block and conditions(order,payment.block)==payment,
                     '未找到可核对的锁款凭据')
-            return ticket(state['lockTxId'],payment)
+            return ticket(state['lockTxId'],payment,self.chain.accounts)
         if action=='reportIssue':
             require(status=='confirmed' and not row['opened'],'仅结清未签收时可反馈交付问题')
             with self.db:
@@ -672,8 +852,11 @@ class Market:
             proof=self.hold(order=signed,signature=signature,envelope=data['envelope'])['proof']
             require(verify(self.operator,commitment('custody',signed),bytes.fromhex(proof)), '保管回执无效')
             with self.db:
-                self.db.execute('UPDATE orders SET body=?,signature=?,proof=? WHERE id=?',
-                                (canonical(order),signature,proof,oid))
+                require(self.db.execute('UPDATE orders SET body=?,signature=?,proof=? WHERE id=? AND cancelled=0',
+                                (canonical(order),signature,proof,oid)).rowcount==1, '订单已关闭')
+                if not row['signature']:
+                    self.db.execute('UPDATE order_deadlines SET due=? WHERE id=? AND released IS NULL',
+                                    (self._deadline(),oid))
                 if cloud:
                     # 首次发送和旧库的已发包均为第 0 版。相同内容重试时忽略 JSON 键顺序。
                     prior=self.db.execute('SELECT package FROM cloud_orders WHERE id=?',(oid,)).fetchone()[0]
@@ -699,6 +882,8 @@ class Market:
         state = self.snapshot(order['buyer'])
         require(any(l['id']==order['listingId'] and l['active'] for l in state['listings']),
                 '挂单或转售授权已失效，请重新核对')
+        require(self.db.execute('SELECT 1 FROM orders WHERE id=? AND cancelled=0',(order['id'],)).fetchone(),
+                '订单已关闭，请核对后重新下单')
         seller = self._wallet(order['seller'],reading=True)
         buyer = self._wallet(order['buyer'],reading=True)
         require(seller.account.keys[0]==sha256(bytes.fromhex(order['sellerKey'])) and seller.account.lock.hex()==order['sellerLock'],
@@ -787,9 +972,12 @@ class Market:
             require(not quote['issues'], '付款输入、手续费、最小输出或含费预算不符，已停止锁款')
             return pay
 
-        # 备款可能收费。先按同样的输入脚本核算三种交易，再按实际输入和最新费率复核。
+        # 首次备款前预估费用。复用已绑定的同单备款时，只需在锁款前按实际输入和最新费率核算。
         required=price+2*p.fee
-        check_quote(Coin('00'*32,0,TxOutput(required,buyer.account.lock)))
+        reuse=(extension is None and order.get('anchor') and not order.get('separateFunding')
+               and self.db.execute('SELECT 1 FROM order_funding WHERE id=?',(oid,)).fetchone())
+        if not reuse:
+            check_quote(Coin('00'*32,0,TxOutput(required,buyer.account.lock)))
         if extension is not None:
             from extension_funds import accept
             return accept(self, order, extension)

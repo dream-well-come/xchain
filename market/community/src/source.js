@@ -15,6 +15,9 @@ const textTypes = new Map([
 ]);
 
 const extensionOf = name => name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase() ?? '';
+// 直链下载得到的候选名称可能含 URL 令牌，不随本地单件原名一起交付。
+const remoteFiles = new WeakSet();
+export const isRemoteFile = file => remoteFiles.has(file);
 
 export async function readFile(file, kind = 'auto', { signal, stream, part, meter } = {}) {
   if (!file?.size) throw new Error(empty);
@@ -183,6 +186,7 @@ async function remote(kind, input, mode, signal, limit = MAX_TEXT_BYTES) {
     return { stream, extension, partial: false, total };
   }
   const file = new File(chunks, name, { type });
+  remoteFiles.add(file);
   if (mode === 'file') return file;
   return { stream: file.stream(), extension, size: file.size, total: partial ? total : file.size, partial,
     ...(partial ? { prefix: file } : { file }) };

@@ -1,0 +1,132 @@
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -1052,4 +1052,5 @@
+             </button>
+             <button type="button" className="text" onClick={() => chrome.tabs.create({ url: 'refund.html' })}>独立退款</button>
++            <button type="button" className="text" onClick={() => chrome.tabs.create({ url: 'recovery.html' })}>恢复购买数据</button>
+             <small>关闭钱包页面或闲置 5 分钟后自动锁定</small>
+           </form>
+@@ -1136,4 +1137,5 @@
+             </div>
+             <button type="button" className="text" onClick={() => chrome.tabs.create({ url: 'refund.html' })}>独立退款</button>
++            <button type="button" className="text" onClick={() => chrome.tabs.create({ url: 'recovery.html' })}>恢复购买数据</button>
+             <div className="service-pick">
+               <label htmlFor="wallet-route">余额与转账</label>
+--- a/src/protocol/state.ts
++++ b/src/protocol/state.ts
+@@ -30,4 +30,5 @@
+ }
+ export type Context = {
++  recovery?: import('../order-ticket').Recovery
+   request: RequestV1
+   origin: string
+--- a/src/protocol/worker.ts
++++ b/src/protocol/worker.ts
+@@ -1,2 +1,3 @@
++import { checkRecovery, type Recovery } from '../order-ticket'
+ import { combinedEnabled, walletBalance } from '../portfolio'
+ // 来源白名单、请求寿命及逐站授权需独立专家审查。
+@@ -50,5 +51,5 @@
+   error: { code, message: errors[code] },
+ })
+-function finish(p: Pending, code?: Code, result?: unknown) {
++function finish(p: Pending, code?: Code, result?: unknown, sealedPurchase?: unknown) {
+   if (active !== p) return
+   p.closed = true
+@@ -56,5 +57,5 @@
+   const follows = p.request.action === 'connect' && !('registration' in p.request.params)
+   p.reply(code ? fail(p.request.id, code) : {
+-    v: 1, id: p.request.id, ok: true, result, ...(follows ? { registrationFollow: true, walletOrderFunding: true } : {}),
++    v: 1, id: p.request.id, ok: true, result, ...(sealedPurchase ? {sealedPurchase} : {}), ...(follows ? { registrationFollow: true, walletOrderFunding: true } : {}),
+   })
+   if (p.windowId !== undefined) void chrome.windows.remove(p.windowId).catch(() => {})
+@@ -134,9 +135,16 @@
+ }
+ let opening = false
+-type ShowRegistration = Omit<RequestV1,'action'> & ({ action:'openRegistration' } | { action:'registrationStatus' } | { action:'walletBalance' })
++type ShowRegistration = Omit<RequestV1,'action'> & ({ action:'openRegistration' } | { action:'registrationStatus' } | { action:'walletBalance' } | { action:'purchaseSupport' })
+ chrome.runtime.onMessageExternal.addListener((request: RequestV1 | ShowRegistration, sender, reply) => {
+   const id = isHex(request?.id, 16) ? request.id : ''
+   try {
+     const origin = fromSender(sender)
++    if (request?.action === 'purchaseSupport') {
++      shape(request, 'v id network action params')
++      shape(request.params, '')
++      requireOk(id && request.v === 1 && request.network === 'xctest2', 'INVALID')
++      reply({v:1,id,ok:true,result:{purchase:1}})
++      return false
++    }
+     if (request?.action === 'walletBalance') {
+       shape(request, 'v id network action params')
+@@ -183,10 +191,19 @@
+       return true
+     }
+-    validateRequest(request)
++    let recovery: Recovery | undefined
++    if (request && typeof request === 'object' && 'recovery' in request) {
++      shape(request,'v id network action params recovery')
++      requireOk(request.action === 'signLock', 'INVALID')
++      const { recovery: extra, ...standard } = request
++      request = standard
++      validateRequest(request)
++      recovery = extra as Recovery
++      checkRecovery(request, recovery)
++    } else validateRequest(request)
+     if (active && Date.now() >= active.ends) finish(active, 'EXPIRED')
+     if (active && active.origin === origin && active.request.id === id) throw new Failure('REPLAY')
+     requireOk(!active && !opening, 'BUSY')
+     const p: Pending = {
+-      request,
++      request, recovery,
+       origin,
+       ends: Date.now() + 180000,
+@@ -230,5 +247,5 @@
+     if (message.kind === 'read') {
+       const { origin, request, ends, grant } = p
+-      respond({ origin, request, ends, grant })
++      respond({ origin, request, ends, grant, recovery:p.recovery })
+     } else if (message.kind === 'ping') respond(true)
+     else if (message.kind === 'fail') {
+@@ -255,5 +272,5 @@
+           }
+           ensure(p)
+-          finish(p, undefined, message.result)
++          finish(p, undefined, message.result, p.recovery && message.sealedPurchase)
+           respond(true)
+         })
+--- a/src/protocol/popup.ts
++++ b/src/protocol/popup.ts
+@@ -24,4 +24,5 @@
+   type Wallet,
+ } from './state'
++import { checkRecovery } from '../order-ticket'
+ import { rememberLock } from '../refund-ticket'
+ import { reviewFunding, authorizeFunding } from './funding'
+@@ -286,4 +287,8 @@
+   const { request: r, origin } = c
+   validateRequest(r)
++  if (c.recovery) {
++    requireOk(c.grant?.did, 'IDENTITY')
++    checkRecovery(r, c.recovery, c.grant.did)
++  }
+   requireOk(origins.includes(origin), 'ORIGIN')
+   const register = r.action === 'connect' && 'registration' in r.params
+@@ -430,4 +435,7 @@
+     el('creation').hidden = false
+   }
++  if (lock) warning += c.recovery
++    ? ' 同时在钱包加密保存本单恢复凭据，并将密封副本交给当前页面。请另存原密文或恢复包。'
++    : ' 本次没有购买恢复凭据，请保留本机文件和加密交易备份。'
+   text('notice', warning)
+   el('consent').hidden = !lock
+@@ -641,7 +649,8 @@
+             ? await authorizeFunding(reviewed.funding, ordinary!, seed, verifyConsent)
+             : signRequest(seed!, r, use.keys, reviewed.s.height, origin, reviewed.digest)
+-        if (lock && 'signature' in result) await rememberLock(r, result, seed!)
++        const sealedPurchase = lock && 'signature' in result
++          ? await rememberLock(r, result, seed!, c.recovery) : undefined
+         verifyConsent()
+-        await post('approve', { result, proof: bundle.proof })
++        await post('approve', { result, proof: bundle.proof, sealedPurchase })
+       }
+       if (initial?.funding || lock) await navigator.locks.request('xchain-payment', approveRequest)

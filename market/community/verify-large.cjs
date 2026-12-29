@@ -1,6 +1,7 @@
 // 默认验证 2 GiB，LARGE_MIB=64 快速回归。大一字节的拒绝测试始终使用完整上限。
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { createReadStream } = require('node:fs');
 const { mkdtemp, open, rm, stat } = require('node:fs/promises');
@@ -176,8 +177,22 @@ async function verify() {
     log('签收完成，开始下载核对');
     const [download] = await Promise.all([buyer.waitForEvent('download'), save.click()]);
     const path = await download.path();
-    assert.equal((await stat(path)).size, bytes);
-    assert.equal(await sha256(path), expected);
+    assert.match(download.suggestedFilename(), /\.zip$/);
+    assert.ok((await stat(path)).size > bytes);
+    // 用独立实现流式解包，大文件不读入 JS 堆。zipfile 在读至末尾时还会复核 CRC。
+    const unpacked = execFileSync(process.env.XCHAIN_PYTHON || 'python3', ['-IB', '-c', `
+import hashlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.namelist() == ['XCHAIN-PROTECTED-v1.txt', 'original.bin']
+    assert 'large.bin' in z.read('XCHAIN-PROTECTED-v1.txt').decode()
+    assert z.getinfo('original.bin').file_size == int(sys.argv[2])
+    h = hashlib.sha256()
+    with z.open('original.bin') as member:
+        for chunk in iter(lambda: member.read(2**20), b''):
+            h.update(chunk)
+    print(h.hexdigest())
+`, path, String(bytes)], {encoding:'utf8'}).trim();
+    assert.equal(unpacked, expected);
     assert.deepEqual(errors, []);
     log('下载大小和 SHA-256 核对通过', bytes, '字节');
     log('JS 堆采样最大值（卖家、买家，非进程内存）', samples);

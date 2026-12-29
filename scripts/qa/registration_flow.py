@@ -158,9 +158,9 @@ class Trial:
         u = self.user
         page=registration_window(u)
         print('PASS unregistered wallet opens its local registration flow without signing in',flush=True)
-        worker=next(w for w in u.ctx.service_workers if w.url==qa.PREFIX+'protocol-unified-2.2.4.js')
+        worker=next(w for w in u.ctx.service_workers if w.url==qa.PREFIX+'protocol-unified-2.2.7.js')
         # Check the disposable wallet without changing its saved service.
-        assert worker.evaluate('chrome.runtime.getManifest().version')=='2.2.4'
+        assert worker.evaluate('chrome.runtime.getManifest().version')=='2.2.7'
         assert worker.evaluate("""async addr => {
             const {unifiedWallet,sending}=await chrome.storage.local.get(['unifiedWallet','sending'])
             return !sending && unifiedWallet.ordinary.address===addr

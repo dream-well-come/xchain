@@ -256,6 +256,43 @@ class MarketTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'当前订单'):
             self.send(self.b,'cloudRequest',**receiver)
 
+    def test_unaccepted_chain_review_requires_claim_keeps_original_marker_and_reply(self):
+        self.prepare()
+        self.send(self.b,'lock',**self.fields)
+        review=dict(type='review',author=self.b,tradeId=self.id,score=2,text='待核对',unaccepted=True)
+        seller=dict(review,author=self.s)
+        self.node.mine(6)
+        self.worker.tick()
+        with self.assertRaisesRegex(ValueError,'结清'):
+            self.market.submit(self.b,review,{})
+        self.node.mine()
+        for invalid in (dict(unaccepted=False),dict(unaccepted=1),dict(productScore=2),dict(score=True)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.market.submit(self.b,dict(review,**invalid),{})
+        with self.assertRaisesRegex(ValueError,'买家先'):
+            self.market.submit(self.s,seller,{})
+        saved=self.market.submit(self.b,review,{})
+        self.assertFalse(self.market.snapshot(self.s)['reviews'])
+        self.node.mine()
+        note=self.market.snapshot(self.s)['reviews'][0]
+        self.assertEqual(note,dict(review,id=saved['txId']))
+        self.assertNotIn('reviewUntil',self.state())
+        with self.assertRaisesRegex(ValueError,'买家先'):
+            self.market.submit(self.s,seller,{})
+        reply=dict(type='reply',author=self.s,reviewId=note['id'],text='卖家答复')
+        self.market.submit(self.s,reply,{})
+        self.node.mine()
+        visible=self.market.snapshot(self.b)
+        self.assertFalse(visible['trades'][0]['delivered'])
+        self.assertEqual(visible['reviews'],[dict(note,reply=reply['text'])])
+        self.assertEqual(next(i for i in visible['identities'] if i['did']==self.s)['reputation']['counted'],1)
+        with self.assertRaisesRegex(ValueError,'转售许可'):
+            self.market.submit(self.b,self.listing(seller=self.b,fingerprint=self.buy['fingerprint']),{})
+        self.send(self.b,'accept',digest=self.fields['digest'])
+        self.assertEqual(self.market.snapshot(self.s)['reviews'],visible['reviews'])
+        with self.assertRaisesRegex(ValueError,'签收'):
+            self.market.submit(self.s,seller,{})
+
     def test_receive_and_rollback(self):
         self.prepare()
         self.send(self.b,'lock',**self.fields)

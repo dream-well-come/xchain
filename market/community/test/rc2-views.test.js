@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { render } from '../src/views.js';
+import { render, fundingProgress } from '../src/views.js';
 import { dialog } from '../src/dialogs.js';
 import { setup } from '../src/assessment-view.js';
 import { orderOf, pendingSales } from '../src/transfer.js';
@@ -128,6 +128,25 @@ test('交易详情和对账仅在存在成交存证时展示摘要和交易号�
   assert.deepEqual(pendingSales(s), []);
 });
 
+test('原备款上链才开放继续锁款，撤块、换单、取消或账户变化暂停', () => {
+  const s = fixture(), t = s.trades[0], txId = 'a'.repeat(64);
+  Object.assign(t,{fundingPending:true, termsTxId:txId, fundingHeight:0});
+  const card = () => render(s,{tab:'trades'});
+  assert.match(card(), /等待链上确认/);
+  assert.match(card(), /查看备款进度/);
+  assert.doesNotMatch(card(), /已确认 #|>继续锁款</);
+  assert.equal(fundingProgress(t, txId).disabled,true);
+  t.fundingHeight = 120;
+  assert.match(card(), /备款已确认 #120/);
+  assert.match(card(), />继续锁款</);
+  assert.equal(fundingProgress(t, txId).disabled,false);
+  assert.match(fundingProgress(t, txId).text,/#120/);
+  for (const invalid of [null, ...[{status:'failed'}, {status:'locked'}, {accountNotice:'换钥'},
+    {fundingPending:false}, {termsTxId:'b'.repeat(64)}, {fundingHeight:0}, {fundingHeight:undefined},
+    {fundingHeight:'120'}].map(x=>({...t,...x}))])
+    assert.equal(fundingProgress(invalid, txId).disabled,true);
+});
+
 test('备款待确认仅提示在原单继续，不能冒充退款、锁款或成交', () => {
   const txId = 'a'.repeat(64);
   const receipt = {status:'fundingPending',txId};
@@ -187,7 +206,7 @@ test('RC2 下单前展示两次费用、领取及退款窗口，拒绝过小报�
   assert.doesNotMatch(confirm(), /创建订单/);
 });
 
-test('RC2 资金与文件分别展示，有效领取后可核验，签收后可评价，撤块只保留下载', () => {
+test('RC2 资金与文件分别展示，有效领取后买家可先评，签收后双方可评，撤块只保留下载', () => {
   const s = fixture(), t = s.trades[0];
   const card = (did = 'b') => render({ ...s, did }, { tab: 'trades' });
   assert.match(card(), /接收数据/);
@@ -210,7 +229,9 @@ test('RC2 资金与文件分别展示，有效领取后可核验，签收后可�
     settlement: 'claimed', firstClaim: 112, lastClaim: 142, firstRefund: 143 });
   assert.match(card(), /货款已结清 · 原件未核验/);
   assert.match(card(), /核验原件/);
-  assert.doesNotMatch(card() + card('s'), /评价对方/);
+  t.delivered = false;
+  assert.match(card(), /未签收评价/);
+  assert.doesNotMatch(card('s'), /data-action="review"/);
   t.delivered = true;
   assert.match(card(), /评价对方/);
   assert.match(card('s'), /评价对方/);
