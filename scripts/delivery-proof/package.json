@@ -1,0 +1,16 @@
+{
+  "name": "web3ai-delivery-proof",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs && node verify.mjs dist",
+    "verify": "node verify.mjs ../../market/community/proof",
+    "test": "npm run build && node vectors.mjs && node test.mjs key && node test.mjs full"
+  },
+  "dependencies": {
+    "@aztec/bb.js": "0.87.9",
+    "@noir-lang/noir_js": "1.0.0-beta.9",
+    "@noir-lang/noir_wasm": "1.0.0-beta.9",
+    "buffer": "6.0.3",
+    "esbuild": "0.25.12"
+  }
+}

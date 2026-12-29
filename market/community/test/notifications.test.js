@@ -106,6 +106,18 @@ test('同一挂单按订单去重，按身份记录已读，交易进度改变�
   assert.equal(notices(s).plaza, 0);
 });
 
+test('原备款确认只提醒买家一次，其他区块推进不重复提醒', () => {
+  const notices = createNotifications();
+  const t = {id:'T', seller:'s', buyer:'b', status:'ordered', fundingPending:true, termsTxId:'a'.repeat(64), fundingHeight:0};
+  const snapshot = did => ({did, trades:[t], listings:[], offers:[], demands:[]});
+  for (const did of ['s','b']) notices(snapshot(did), {trades:true});
+  t.fundingHeight = 120;
+  assert.equal(notices(snapshot('b')).trades,1);
+  assert.equal(notices(snapshot('s')).trades,0);
+  assert.equal(notices(snapshot('b'), {tradeId:t.id}).trades,0);
+  assert.equal(notices({...snapshot('b'),chain:{height:121}}).trades,0);
+});
+
 test('首次不提示已完成的历史订单，后续新完成、撤块和退款状态提示双方', () => {
   const notices = createNotifications(), s = fixtures();
   const [t] = s.trades;
@@ -119,4 +131,19 @@ test('首次不提示已完成的历史订单，后续新完成、撤块和退�
   notices(s, { trades: true });
   t.status = 'refunded';
   assert.equal(notices(s).trades, 1);
+});
+
+test('首评和揭晓各提醒一次，未读角标不依赖星级和评价正文', () => {
+  const notices = createNotifications();
+  const t = { id:'order', status:'confirmed', delivered:true, seller:'s', buyer:'b' };
+  const s = { did:'s', trades:[t], offers:[], listings:[], demands:[] };
+  assert.equal(notices(s).trades,0);
+  t.reviewUntil = Date.now()+600000;
+  assert.equal(notices(s).trades,1);
+  assert.equal(notices(s,{trades:true}).trades,0);
+  assert.equal(notices(s).trades,0);
+  t.reviewClosed = true;
+  assert.equal(notices(s).trades,1);
+  assert.equal(notices(s,{tradeId:t.id}).trades,0);
+  assert.equal(notices(s).trades,0);
 });

@@ -95,6 +95,7 @@ function interruptFirstBlock() {
       if (msg.type === 'offset') window.offsets.push(msg.offset);
       if (cut && msg.type === 'stored' && msg.offset === 524288) {
         cut = false;
+        window.interruptedAt = msg.offset;
         return this.close();
       }
     }

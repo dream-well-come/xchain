@@ -94,12 +94,20 @@ async function verify({ page, service }) {
       await click(dialog(b), '确认锁款');
       await dialog(b).getByText(/领取交易已确认/).waitFor();
       await click(dialog(b), '返回交易');
-      await trade(b, type).getByText(/签收后双方可评价/).waitFor();
+      await trade(b, type).getByText('未签收评价').waitFor();
       const t = await snapshot(type);
       assert.ok(!t.delivered && t.status === 'confirmed' && t.settlement === 'claimed');
       checkTerms(t);
-      assert.equal(await trade(b, type).locator('[data-action=review]').count(), 0);
+      assert.equal(await trade(b, type).locator('[data-action=review]').count(), 1);
       await assert.rejects(service.execute({ type:'review', actor:t.seller, tradeId:t.id, score:5, text:'过早评价' }), /签收/);
+      if (type === 'link') {
+        await click(trade(b,type),'未签收评价');
+        await input(dialog(b),'score').selectOption('2');
+        await input(dialog(b),'text').fill('链接暂不可用');
+        await click(dialog(b),'提交评价');
+        await trade(b,type).getByText('评价时未签收').waitFor();
+        assert.equal((await snapshot(type)).delivered,false);
+      }
       await click(trade(b, type), '核验' + what);
     }
   }
@@ -128,7 +136,11 @@ async function verify({ page, service }) {
   await close(b);
   const l = await snapshot('link');
   assert.ok(l.delivered && l.status === 'confirmed');
-  console.log('仅传链接、保留参数及片段、未签收禁评、重新打开后签收通过');
+  if (!demo) {
+    await trade(b,'link').getByText('评价时未签收').waitFor();
+    assert.equal(await trade(b,'link').locator('[data-action=review]').count(),0);
+  }
+  console.log('仅传链接、保留参数及片段、未签收评价与后续签收通过');
 
   await click(s, '数据广场');
   await publish(s, 'result');

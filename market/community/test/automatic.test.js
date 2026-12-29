@@ -137,3 +137,58 @@ test('超过一批的订单轮换检查，单次最多上报 64 个订单号，�
   assert.equal(queue.get('1'),undefined);
   assert.equal(batches.length,2);
 });
+
+test('慢网复核期间续报握手订单，钱包忙时不再上报其他订单，暂停立即取消复核',async t => {
+  let now = 1000;
+  t.mock.method(Date,'now',() => now);
+  const pair = createPairing(), buyer = data(), seller = data('S');
+  buyer.chain.plugin = true;
+  const pending = Promise.withResolvers(), batches = [];
+  let reads = 0, checking;
+  const service = {poll(signal) { reads++; checking=signal; return pending.promise; }};
+  const auto = automaticTransfers({pair:({ready}) => {
+    batches.push(ready);
+    return pair(buyer,ready);
+  }},()=>{},()=>false);
+  assert.deepEqual(pair(seller,['1']),[]);
+  await auto.sync(buyer,service);
+  await new Promise(done => setImmediate(done));
+  assert.ok(auto.connecting && auto.pending && checking instanceof AbortSignal);
+  buyer.trades.push({...buyer.trades[0],id:'2'});
+  now += 15000;
+  await auto.sync(buyer,service);
+  now += 16000;
+  assert.deepEqual(pair(seller,['1']),['1']);
+  assert.deepEqual(batches,[['1'],['1']]);
+  assert.equal(reads,1);
+  auto.pause('1');
+  assert.equal(checking.aborted,true);
+  assert.equal(auto.connecting,false);
+  pending.resolve(buyer);
+  await new Promise(done => setImmediate(done));
+  await auto.sync(buyer,service);
+  assert.deepEqual(batches.at(-1),['2']);
+  assert.equal(auto.get('1').stage,'paused');
+  auto.stop();
+});
+
+test('超时显示重试次数，撤销的订单不再重试，同批次优先匹配同一单',async t => {
+  let now = 1000;
+  t.mock.method(Date,'now',() => now);
+  const buyer = data(), phases = [];
+  buyer.chain.plugin = true;
+  buyer.trades.unshift({...buyer.trades[0],id:'2'});
+  const auto = automaticTransfers({pair:({ready}) => [...ready]},job => phases.push(job.text),()=>false);
+  const service = {poll:async () => {throw new DOMException('timeout','TimeoutError');}};
+  await auto.sync(buyer,service);
+  await new Promise(done => setImmediate(done));
+  assert.match(auto.get('1').text,/社区响应超时.*1\/4/);
+  assert.equal(auto.get('2').failures,0);
+  now += 3000;
+  await auto.sync(buyer,service);
+  await new Promise(done => setImmediate(done));
+  assert.ok(phases.some(text => text.includes('第 1/4 次重连')));
+  assert.equal(auto.get('1').failures,2);
+  await auto.sync({...buyer,trades:[]},service);
+  assert.equal(auto.pending,false);
+});

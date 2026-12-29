@@ -2,6 +2,7 @@ import { deliveries, deliveryOptions, identityIssue } from './community.js';
 import { linkFile } from './delivery.js';
 import { fileProgress } from './file-progress.js';
 import { datasetFile } from './fingerprint.js';
+import { sourceExtension } from './file-format.js';
 import { purchasedFileLookup } from './rights.js';
 import { rightsView } from './rights-view.js';
 import { updateSample } from './sample-view.js';
@@ -21,7 +22,7 @@ export function sourcePicker() {
         <label>选择文件<input type="file" data-source-file multiple aria-label="选择文件"></label>
         <label>选择文件夹<input type="file" data-source-folder webkitdirectory multiple aria-label="选择文件夹"></label>
       </div>
-      <small>文件夹和多个文件将在本机打包为 ZIP，整包上限 2 GiB。请先移除私密文件。</small>
+      <small>单个文件的原名会加密发给接收方。文件夹和多个文件将在本机打包为 ZIP，整包上限 2 GiB。请先移除敏感文件和名称。</small>
     </div>
     <div data-link-source hidden>
       <input type="url" data-source-url aria-label="开放链接地址" placeholder="https://…" autocomplete="off" spellcheck="false" maxlength="2048" disabled>
@@ -128,6 +129,8 @@ export function mountSourcePicker(form, getState, resetDraft) {
       if (!current()) return;
       status.dataset.caption = link ? '已核对地址格式' : input.folder || input.files.length > 1
         ? '已打包 ' + input.files.length + ' 个文件' : draft.file.name;
+      if (!link && sourceExtension(draft.file.name) === 'bin')
+        status.dataset.caption += ' · 未识别或受限的格式将以 ZIP 交付，内含原始字节和安全说明。';
       level.value = 'raw';
       applyReview(form, draft);
       fingerprint.value = draft.asset.fingerprint;

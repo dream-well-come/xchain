@@ -36,11 +36,11 @@ STATUS = dict(
 
 def check_manifest():
     manifest = json.loads((DIST / 'manifest.json').read_text())
-    assert manifest['version'] == '2.2.4' and manifest['manifest_version'] == 3
+    assert manifest['version'] == '2.2.7' and manifest['manifest_version'] == 3
     assert manifest['action']['default_popup'] == 'index.html'
     assert manifest['externally_connectable']['matches'] == [SITE + '/*']
     assert set(manifest['host_permissions']) == {
-        SITE + '/*', 'https://wallet.xchain-team.workers.dev/*'}
+        SITE + '/*', 'https://wallet.xchain-team.workers.dev/*', 'http://127.0.0.1:24972/*'}
     assert manifest['key'] == json.loads((DIST.parent / 'dist-team/manifest.json').read_text())['key']
 
 
@@ -425,7 +425,7 @@ def run(ctx):
     ctx.route(re.compile(r'^https?://'), network.intercept)
     ctx.set_default_timeout(24000)
     worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event('serviceworker')
-    assert worker.url == EXT + 'protocol-unified-2.2.4.js'
+    assert worker.url == EXT + 'protocol-unified-2.2.7.js'
     page = ctx.new_page()
     page.on('download', lambda _: network.violations.append(('download', 0)))
     page.on('pageerror', lambda _: network.violations.append(('pageerror', 0)))
@@ -433,7 +433,7 @@ def run(ctx):
         create(page, network)
         verify_home(page, network, 'remote')
         assert set(network.events) == {'remote'}
-        print('PASS 2.2.4 loaded, fresh wallet and ordinary-only remote balance', flush=True)
+        print('PASS 2.2.7 loaded, fresh wallet and ordinary-only remote balance', flush=True)
         faucet(ctx, page, network)
         assert network.events.count('faucet') == 1
         print('PASS faucet uses only the ordinary address via clipboard; denied copy stays local', flush=True)

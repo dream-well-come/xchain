@@ -48,12 +48,16 @@ def team_health(chain, database):
 
 
 def gateway(market, database, session, sandbox=None, portal=None):
+    market.delivery_proof = bool(portal and portal.team_home) or os.getenv('WEB3AI_DELIVERY_PROOF')=='1'
     if portal:
         from plugin import Approval
     else:
         Approval = ()
     team=getattr(market, 'team_funds', None) if not sandbox else None
     def dispatch(op, did=None, **args):
+        if op=='expireUnpaid' and did is None and not args:
+            with exclusive(database):
+                return market.expire_unpaid()
         if portal and portal.lab and op=='confirmTransfers':
             # Extension transfers go straight to its own backend. Never mine on an
             # external network, or while an order is being processed by this gateway.

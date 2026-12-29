@@ -11,11 +11,11 @@ export async function cloudSale(order, advance, signal, meter) {
   if (!receiver) return null;
   const sale = await sellerPacket(order, receiver, draw, signal, meter);
   const { cipher, digest, iv } = sale.packet;
-  const { factor, secretHash, ext } = sale.details;
+  const { factor, secretHash, ext, fileName, keyHash, zk } = sale.details;
   return {
     file: new Blob([cipher], { type: 'application/octet-stream' }),
     async publish(input) {
-      const info = { url: deliveryURL(input), size: byteSize(cipher), digest, iv, factor, secretHash, ext };
+      const info = { url: deliveryURL(input), size: byteSize(cipher), digest, iv, factor, secretHash, ext, fileName, keyHash, zk };
       const sender = await ephemeral();
       const context = scope(order, draw);
       const key = await wrapKey(sender.privateKey, receiver, context);
@@ -32,10 +32,11 @@ export async function cloudPurchase(order, advance, signal, meter) {
   const context = scope(order, draw);
   const key = await wrapKey(privateKey, cloud.sender, context);
   const raw = await unseal(key, context, { iv: cloud.iv, cipher: binary(cloud.cipher) });
-  const { url, size, digest: hash, iv, factor, secretHash, ext } = JSON.parse(new TextDecoder().decode(raw));
+  const { url, size, digest: hash, iv, factor, secretHash, ext, fileName, keyHash, zk } = JSON.parse(new TextDecoder().decode(raw));
+  if (order.trade.proofPolicy && (!keyHash || !zk)) throw Error('云盘交付证明缺失，已停止接收');
   const length = plainSize(size);
   if (!length || !/^[0-9a-f]{64}$/.test(hash) || !/^[0-9a-f]{24}$/.test(iv)) throw new Error('云盘密文参数无效');
-  const details = { receiver, draw, factor, secretHash, ext, sample: '' };
+  const details = { receiver, draw, factor, secretHash, ext, fileName, keyHash, zk, sample: '' };
   // 展示外部地址前先核对本单承诺。下载后还要独立核对密文字节，再复核最新签单。
   await advance('verify', await commitments(order.context, { iv, digest: hash }, details));
   return {

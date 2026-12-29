@@ -31,7 +31,7 @@ export async function request(input, endpoint = '/api/community', signal) {
     signal?.throwIfAborted();
     if (endpoint === '/api/transfer' && input.action === 'seal' && result.prompt?.params?.purpose !== 'order')
       throw Error('签单用途不匹配，已停止传输');
-    const approval = await approve(result.prompt,input.actor,endpoint === '/api/transfer' ? input.action : undefined);
+    const approval = await approve(result.prompt,input.actor,endpoint === '/api/transfer' ? input.action : undefined,input.tradeId);
     signal?.throwIfAborted();
     return request({...input,_approval:approval}, endpoint, signal);
   }
@@ -41,8 +41,7 @@ export async function request(input, endpoint = '/api/community', signal) {
 
 // 仅报告有本机副本的公开挂单编号。断开或切换身份后自动过期。
 let heartbeat, previous;
-async function read(poll = false) {
-  const signal = poll ? AbortSignal.timeout(8000) : undefined;
+async function read(poll = false, signal = poll ? AbortSignal.timeout(8000) : undefined) {
   let state = await request(null,'/api/community',signal);
   if (probe) {
     if (!state.chain?.plugin && !state.chain?.team) {
@@ -95,7 +94,7 @@ const host = {
 };
 mountCommunity(document.querySelector('#community'), {
   read,
-  poll: () => read(true),
+  poll: signal => read(true,signal),
   execute: request,
   connect: pluginEntry || teamPluginOrigin ? showWallet : undefined,
   readSample: listingId => request({ listingId }, '/api/sample'),

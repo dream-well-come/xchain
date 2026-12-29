@@ -1,0 +1,524 @@
+--- a/src/protocol/check.ts
++++ b/src/protocol/check.ts
+@@ -116,14 +116,21 @@
+     'INVALID',
+   )
+ }
++export type PaymentTerms = Omit<Payment, 'block'>
++const paymentFields = 'claimant refundKey refundAccount sellerAccount amount fee secretHash wait margin'
+ function payment(p: Payment) {
+-  shape(p, 'block claimant refundKey refundAccount sellerAccount amount fee secretHash wait margin')
++  shape(p, 'block ' + paymentFields)
++  requireOk(natural(p.block, 499999963), 'INVALID')
++  const { block, ...terms } = p
++  checkPaymentTerms(terms)
++}
++export function checkPaymentTerms(p: PaymentTerms) {
++  shape(p, paymentFields)
+   account(p.refundAccount)
+   account(p.sellerAccount)
+   requireOk(
+     p.wait === 6 &&
+       p.margin === 36 &&
+-      natural(p.block, 499999963) &&
+       natural(p.amount) &&
+       natural(p.fee) &&
+       natural(p.amount + p.fee) &&
+@@ -460,22 +467,29 @@
+       ['秘密承诺', p.secretHash],
+       ['可领取区块', '第 ' + (p.block + 6) + ' 至 ' + deadline + ' 块'],
+       ['最早退款区块', '第 ' + (deadline + 1) + ' 块'],
+-      ['① 领取方 · 公钥哈希', p.claimant],
+-      [p.refundKey === refund ? '② 退款方 · 本机独立钥匙' : '② 退款方 · 外部独立钥匙', p.refundKey],
+-      ['③ 本金退回原账户', address(buyer)],
+-      ['④ 到账后可直接支出 · 日常钥匙', buyer.keys[0]],
+-      ['备用钥匙', buyer.keys[1]],
+-      ['恢复钥匙', buyer.keys[2]],
+-      [
+-        '原账户权限',
+-        '日常钥匙可单独支出，无金额、收款人限制。日常钥匙加备用钥匙或恢复钥匙可换钥。备用钥匙和恢复钥匙联合申请，等待 ' +
+-          buyer.delay +
+-          ' 块后可完成恢复，期间可用日常钥匙取消。换钥不自动迁移旧退款。',
+-      ],
++      ...authorityRows(p, refund),
+     )
+   }
+   if (t.termsHash) rows.push(['成交条款摘要', t.termsHash])
+   const digest = tx.digest(code, prev.amount)
+   rows.push(['交易签字摘要', digest])
+-  return { rows, digest }
+-}
++  return { rows, digest, source: tx.source }
++}
++
++export function authorityRows(p: PaymentTerms, refund: string): Row[] {
++  const buyer = p.refundAccount
++  return [
++    ['① 领取方 · 公钥哈希', p.claimant],
++    [p.refundKey === refund ? '② 退款方 · 本机独立钥匙' : '② 退款方 · 外部独立钥匙', p.refundKey],
++    ['③ 本金退回原账户', address(buyer)],
++    ['④ 到账后可直接支出 · 日常钥匙', buyer.keys[0]],
++    ['备用钥匙', buyer.keys[1]],
++    ['恢复钥匙', buyer.keys[2]],
++    [
++      '原账户权限',
++      '日常钥匙可单独支出，无金额、收款人限制。日常钥匙加备用钥匙或恢复钥匙可换钥。备用钥匙和恢复钥匙联合申请，等待 ' +
++        buyer.delay +
++        ' 块后可完成恢复，期间可用日常钥匙取消。换钥不自动迁移旧退款。',
++    ],
++  ]
++}
+--- a/src/protocol/state.ts
++++ b/src/protocol/state.ts
+@@ -29,6 +29,8 @@
+   balanceUntil?: number
+ }
+ export type Context = {
++  lockPlan?: import('../checkout').LockPlan
++  fundingTxId?: string
+   recovery?: import('../order-ticket').Recovery
+   request: RequestV1
+   origin: string
+--- a/src/protocol/worker.ts
++++ b/src/protocol/worker.ts
+@@ -1,4 +1,5 @@
+ import { checkRecovery, type Recovery } from '../order-ticket'
++import { checkPlan, type LockPlan } from '../checkout'
+ import { combinedEnabled, walletBalance } from '../portfolio'
+ // 来源白名单、请求寿命及逐站授权需独立专家审查。
+ import {
+@@ -27,6 +28,9 @@
+ })
+ const page = chrome.runtime.getURL('protocol.html')
+ type Pending = Context & {
++  checkoutId?: string
++  documentId?: string
++  stage?: 'funding' | 'waiting' | 'checking' | 'ready' | 'locking'
+   token: string
+   tab: number
+   windowId?: number
+@@ -39,6 +43,7 @@
+   // Initial wallet creation has no old value and belongs to the pending connection.
+   if (
+     changes.lockedAt ||
++    (active.lockPlan && changes[authKey(active.origin)]) ||
+     changes.unifiedEpoch?.oldValue !== undefined ||
+     changes.unifiedWallet?.oldValue !== undefined
+   )
+@@ -84,18 +89,26 @@
+   if (p.closed) await chrome.storage.local.remove(key)
+   ensure(p)
+ }
+-async function begin(p: Pending) {
++async function consume(p: Pending) {
+   const { request: r, origin } = p
+   // Persist each consumed id even when the user refuses. No parameters or signatures are persisted.
+   const used = 'xchain.used.' + origin + '.' + r.id
+   requireOk(!(await chrome.storage.local.get(used))[used], 'REPLAY')
+   await chrome.storage.local.set({ [used]: true })
+   ensure(p)
++}
++async function begin(p: Pending) {
++  const { request: r, origin } = p
++  await consume(p)
+   const w = await wallet()
+   const grant = await grantFor(origin)
+   if (grant && w && grant.address === address(w.keys.account)) p.grant = grant
+   const connect = r.action === 'connect' && !('registration' in r.params)
+   if (!connect) requireOk(p.grant, 'DENIED')
++  if (p.lockPlan) {
++    requireOk(p.grant?.status === 'active' && p.grant.did && p.recovery, 'DENIED')
++    checkPlan(r, p.lockPlan, p.recovery, p.grant.did)
++  }
+   if (connect && p.grant && w) {
+     const s = await readConsistent(() => identity(w.keys))
+     requireOk(s.address === p.grant.address, 'IDENTITY')
+@@ -134,16 +147,42 @@
+     available:funds.available, height:funds.height, tip:funds.tip }
+ }
+ let opening = false
+-type ShowRegistration = Omit<RequestV1,'action'> & ({ action:'openRegistration' } | { action:'registrationStatus' } | { action:'walletBalance' } | { action:'purchaseSupport' })
++type ShowRegistration = Omit<RequestV1,'action'> & ({ action:'openRegistration' } | { action:'registrationStatus' } | { action:'walletBalance' } | { action:'purchaseSupport' } | {action:'checkoutSupport'} | {action:'checkoutStatus'; params:{checkoutId:string}} | {action:'cancelCheckout'; params:{checkoutId:string}})
++function checkout(origin: string, sender: chrome.runtime.MessageSender, id: unknown) {
++  const p = active
++  requireOk(p?.lockPlan && p.origin === origin && p.tab === sender.tab?.id &&
++    p.documentId && p.documentId === sender.documentId && p.checkoutId === id, 'DENIED')
++  ensure(p)
++  return p
++}
++async function continueCheckout(p: Pending) {
++  await consume(p)
++  requireOk(p.grant?.did && p.recovery && p.lockPlan && p.fundingTxId &&
++    JSON.stringify(await grantFor(p.origin)) === JSON.stringify(p.grant), 'DENIED')
++  ensure(p)
++  checkPlan(p.request, p.lockPlan, p.recovery, p.grant.did)
++  p.stage = 'ready'
++}
+ chrome.runtime.onMessageExternal.addListener((request: RequestV1 | ShowRegistration, sender, reply) => {
+   const id = isHex(request?.id, 16) ? request.id : ''
+   try {
+     const origin = fromSender(sender)
+-    if (request?.action === 'purchaseSupport') {
++    if (active && Date.now() >= active.ends) finish(active, 'EXPIRED')
++    if (request?.action === 'checkoutStatus' || request?.action === 'cancelCheckout') {
++      shape(request, 'v id network action params')
++      shape(request.params, 'checkoutId')
++      requireOk(id && request.v === 1 && request.network === 'xctest2', 'INVALID')
++      const p = checkout(origin, sender, request.params.checkoutId)
++      if (request.action === 'cancelCheckout') finish(p, 'DENIED')
++      reply({v:1,id,ok:true,result:{waiting:p.stage === 'waiting' && !p.closed,ends:p.ends}})
++      return false
++    }
++    if (request?.action === 'purchaseSupport' || request?.action === 'checkoutSupport') {
+       shape(request, 'v id network action params')
+       shape(request.params, '')
+       requireOk(id && request.v === 1 && request.network === 'xctest2', 'INVALID')
+-      reply({v:1,id,ok:true,result:{purchase:1}})
++      reply({v:1,id,ok:true,result:request.action === 'purchaseSupport' ? {purchase:1} :
++        {checkout:sender.documentId && combinedEnabled() ? 1 : 0}})
+       return false
+     }
+     if (request?.action === 'walletBalance') {
+@@ -190,8 +229,30 @@
+       })().catch(e => reply(fail(id,problem(e)))).finally(() => { opening = false })
+       return true
+     }
+-    let recovery: Recovery | undefined
+-    if (request && typeof request === 'object' && 'recovery' in request) {
++    let recovery: Recovery | undefined, lockPlan: LockPlan | undefined
++    if (request && typeof request === 'object' && 'checkoutId' in request) {
++      shape(request,'v id network action params checkoutId')
++      const {checkoutId, ...standard} = request
++      validateRequest(standard)
++      const p = checkout(origin, sender, checkoutId)
++      requireOk(standard.action === 'signLock' && p.stage === 'waiting', 'DENIED')
++      // Reserve the only continuation synchronously, before checking the new request id.
++      p.stage = 'checking'
++      p.reply = reply
++      p.request = standard
++      void continueCheckout(p).catch(e => finish(p, problem(e)))
++      return true
++    }
++    if (request && typeof request === 'object' && 'lockPlan' in request && 'recovery' in request) {
++      shape(request,'v id network action params recovery lockPlan')
++      requireOk(request.action === 'fundOrder' && sender.documentId && combinedEnabled(), 'INVALID')
++      const { recovery: extra, lockPlan: plan, ...standard } = request
++      request = standard
++      validateRequest(request)
++      requireOk(extra && plan, 'INVALID')
++      recovery = extra as Recovery
++      lockPlan = plan as LockPlan
++    } else if (request && typeof request === 'object' && 'recovery' in request) {
+       shape(request,'v id network action params recovery')
+       requireOk(request.action === 'signLock', 'INVALID')
+       const { recovery: extra, ...standard } = request
+@@ -200,11 +261,11 @@
+       recovery = extra as Recovery
+       checkRecovery(request, recovery)
+     } else validateRequest(request)
+-    if (active && Date.now() >= active.ends) finish(active, 'EXPIRED')
+     if (active && active.origin === origin && active.request.id === id) throw new Failure('REPLAY')
+     requireOk(!active && !opening, 'BUSY')
+     const p: Pending = {
+       request, recovery,
++      ...(lockPlan ? {lockPlan, checkoutId:id, documentId:sender.documentId, stage:'funding' as const} : {}),
+       origin,
+       ends: Date.now() + 180000,
+       token: crypto.randomUUID(),
+@@ -244,15 +305,21 @@
+   }
+   try {
+     ensure(p)
+-    if (message.kind === 'read') {
+-      const { origin, request, ends, grant } = p
+-      respond({ origin, request, ends, grant, recovery:p.recovery })
++    if (message.kind === 'read' || message.kind === 'next') {
++      if (message.kind === 'next') {
++        if (p.stage === 'waiting' || p.stage === 'checking') { respond(null); return false }
++        requireOk(p.stage === 'ready', 'DENIED')
++        p.stage = 'locking'
++      } else requireOk(!p.lockPlan || p.stage === 'funding', 'DENIED')
++      const { origin, request, ends, grant, recovery, lockPlan, fundingTxId } = p
++      respond({ origin, request, ends, grant, recovery, lockPlan, fundingTxId })
+     } else if (message.kind === 'ping') respond(true)
+     else if (message.kind === 'fail') {
+       const code = message.code
+       finish(p, Object.hasOwn(errors, code) ? code : 'DENIED')
+       respond(true)
+     } else if (message.kind === 'approve') {
++      const stage = p.stage
+       const connect = p.request.action === 'connect' && !('registration' in p.request.params)
+       void navigator.locks
+         .request('xchain-vault', async () => {
+@@ -271,6 +338,18 @@
+               await allow(p, { ...p.grant, balanceUntil:Date.now() + 3600000 })
+           }
+           ensure(p)
++          requireOk(stage === p.stage, 'DENIED')
++          if (stage === 'funding') {
++            requireOk(p.request.action === 'fundOrder' && isHex(message.result?.txid,32))
++            p.fundingTxId = message.result.txid
++            p.stage = 'waiting'
++            const first = p.reply
++            p.reply = () => {}
++            first({v:1,id:p.request.id,ok:true,result:message.result,checkout:{id:p.checkoutId,ends:p.ends}})
++            respond(true)
++            return
++          }
++          requireOk(!p.lockPlan || (stage === 'locking' && p.request.action === 'signLock' && message.sealedPurchase), 'DENIED')
+           finish(p, undefined, message.result, p.recovery && message.sealedPurchase)
+           respond(true)
+         })
+--- a/src/protocol/popup.ts
++++ b/src/protocol/popup.ts
+@@ -4,6 +4,7 @@
+   errors,
+   Failure,
+   inspect,
++  isHex,
+   origins,
+   problem,
+   requireOk,
+@@ -24,6 +25,7 @@
+   type Wallet,
+ } from './state'
+ import { checkRecovery } from '../order-ticket'
++import { checkPlan, planRows, sealDaily } from '../checkout'
+ import { rememberLock } from '../refund-ticket'
+ import { reviewFunding, authorizeFunding } from './funding'
+ import { signRequest } from './keys'
+@@ -220,11 +222,13 @@
+   if (c.request.action === 'connect' && !('registration' in c.request.params)) return info
+   checkGrant(c, s)
+   if (c.request.action === 'fundOrder') {
++    const planned = c.lockPlan ? planRows(c.lockPlan, s) : []
+     beforeQuery?.()
+     const funding = await reviewFunding(c, bundle, s)
+-    return { s, rows: funding.rows, digest: funding.digest, funding }
++    return { s, rows: [...funding.rows, ...planned], digest: funding.digest, funding }
+   }
+   const review = inspect(c.request, w.keys, s.height, c.origin)
++  if (c.fundingTxId) requireOk('source' in review && review.source === c.fundingTxId + ':0')
+   if (c.request.action !== 'signMessage') {
+     beforeQuery?.()
+     const remote = await query(
+@@ -261,13 +265,29 @@
+ }
+ async function popup() {
+   let cancelled = false
++  let seed: Uint8Array | undefined, ordinary: Uint8Array | undefined
++  let sealed: Awaited<ReturnType<typeof sealDaily>> | undefined
++  function clearSecrets() {
++    seed?.fill(0)
++    ordinary?.fill(0)
++    sealed?.clear()
++    seed = ordinary = sealed = undefined
++    field('password').value = field('repeat').value = ''
++  }
++  function close() {
++    cancelled = true
++    clearSecrets()
++    clearInterval(timer)
++    window.close()
++  }
+   const timer = setInterval(() => {
+-    void bounded(alive(), 5000).catch(() => window.close())
++    void bounded(alive(), 5000).catch(close)
+   }, 10000)
+   window.addEventListener(
+     'pagehide',
+     () => {
+       cancelled = true
++      clearSecrets()
+       clearInterval(timer)
+     },
+     { once: true },
+@@ -275,7 +295,8 @@
+   const cancel = () => {
+     if (cancelled) return
+     cancelled = true
+-    void bounded(stop(new Failure('DENIED')), 5000).finally(() => window.close()).catch(() => {})
++    clearSecrets()
++    void bounded(stop(new Failure('DENIED')), 5000).finally(close).catch(() => {})
+   }
+   el('notice').setAttribute('role', 'status')
+   text('dismiss', '取消')
+@@ -284,26 +305,30 @@
+   const c = (await bounded(post('read'), 5000)) as Context
+   if (cancelled) return
+   requireOk(c, 'EXPIRED')
+-  const { request: r, origin } = c
++  const { request: r, origin, lockPlan } = c
+   validateRequest(r)
+-  if (c.recovery) {
++  if (lockPlan) {
++    requireOk(r.action === 'fundOrder' && c.grant?.did && c.recovery && !c.fundingTxId, 'INVALID')
++    checkPlan(r, lockPlan, c.recovery, c.grant.did)
++    window.setTimeout(close, Math.max(0, c.ends - Date.now()))
++  } else if (c.recovery) {
+     requireOk(c.grant?.did, 'IDENTITY')
+     checkRecovery(r, c.recovery, c.grant.did)
+   }
+   requireOk(origins.includes(origin), 'ORIGIN')
+   const register = r.action === 'connect' && 'registration' in r.params
+   const connect = r.action === 'connect' && !register
+-  const lock = r.action === 'signLock'
++  const lock = r.action === 'signLock' || !!lockPlan
+   const login =
+     r.action === 'signMessage' && 'purpose' in r.params && r.params.purpose === 'session'
+   const identityRequest = connect || register || login
+   const funding = r.action === 'fundOrder'
+   const refreshPreview = identityRequest || funding
+   document.body.classList.toggle('login-request', login)
+-  document.body.classList.toggle('register-request', register)
++  document.body.classList.toggle('register-request', register || !!lockPlan)
+   text('origin', origin)
+   el('source').hidden = false
+-  const title = login ? '登录身份验证' : register ? '登记协议身份' : labels[r.action]
++  const title = lockPlan ? '备款并自动锁款' : login ? '登录身份验证' : register ? '登记协议身份' : labels[r.action]
+   text('title', title)
+   function ensureActive() {
+     requireOk(!cancelled && Date.now() < c.ends, 'EXPIRED')
+@@ -396,6 +421,7 @@
+   let warning = register
+     ? '本次登记 DID 将创建身份凭证并支付手续费。签字后由社区提交，等待链上确认。'
+     : note[r.action]
++  if (lockPlan) warning = '一次确认两笔签名。网页先提交备款，可见来源、金额和找零。备款确认后，本窗口仅为下列订单自动签署一次锁款。打开后 3 分钟内有效，等待时可取消，已签备款无法撤回。' + note.signLock
+   const detail: Row[] = []
+   let presented: Row[] = []
+   if (initial) {
+@@ -448,6 +474,8 @@
+         ? '确认登记并签字'
+         : login
+           ? '确认登录'
++          : lockPlan
++            ? '确认备款并自动锁款'
+           : initial?.funding
+             ? '确认备款'
+             : '确认签字'
+@@ -560,6 +588,66 @@
+     el('form').hidden = false
+     presentAgain(fresh.initial, changed)
+   }
++  async function lockAfterFunding(fundingTxId: string, bundle: Bundle) {
++    requireOk(lockPlan && c.recovery && c.grant?.did && sealed, 'DENIED')
++    const progress = document.createElement('p')
++    progress.setAttribute('role', 'status')
++    el('notice').before(progress)
++    field('rights').disabled = field('password').disabled = true
++    field('password').hidden = el('password-label').hidden = true
++    text('dismiss', '取消自动锁款')
++    el('dismiss').hidden = false
++    text('reject', '取消自动锁款')
++    window.scrollTo(0, 0)
++
++    // Waiting holds neither the payment lock nor a plaintext key. Only a fresh
++    // signLock on this same worker session can continue the original approval.
++    let next: Context | null | false
++    do {
++      verifyConsent()
++      const seconds = Math.ceil((c.ends - Date.now()) / 1000)
++      progress.textContent = '已签署备款，正在等候链上确认。请保留本窗口，勿重复备款。授权剩余 ' + seconds + ' 秒。'
++      next = await bounded(post('next'), 5000)
++      if (next === null) await new Promise(resolve => setTimeout(resolve, 1000))
++    } while (next === null)
++    verifyConsent()
++    requireOk(next && next.origin === origin && next.ends === c.ends && next.fundingTxId === fundingTxId &&
++      next.request.action === 'signLock' && next.request.id !== r.id &&
++      JSON.stringify(next.grant) === JSON.stringify(c.grant) &&
++      JSON.stringify(next.lockPlan) === JSON.stringify(lockPlan) &&
++      JSON.stringify(next.recovery) === JSON.stringify(c.recovery), 'DENIED')
++    const lockContext = next
++    checkPlan(lockContext.request, lockPlan, c.recovery, c.grant.did)
++    progress.textContent = '正在核对原备款、收款地址和最新锁款区块…'
++    const preview = await review(lockContext, bundle)
++    verifyConsent()
++    await navigator.locks.request('xchain-payment', async () => {
++      verifyConsent()
++      const checked = await review(lockContext, bundle)
++      sameBranch(preview.s, checked.s)
++      requireOk(checked.digest === preview.digest && checked.s.did === lockPlan.buyer)
++      const current = await snapshot()
++      requireOk(current.local.bundle?.proof === bundle.proof && JSON.stringify(current.w) === JSON.stringify(w) &&
++        JSON.stringify(await grantFor(origin)) === JSON.stringify(c.grant), 'IDENTITY')
++      await bounded(alive(), 5000)
++      verifyConsent()
++      requireOk(sealed, 'EXPIRED')
++      const daily = await sealed.open()
++      sealed = undefined
++      seed = daily
++      try {
++        verifyConsent()
++        const result = signRequest(daily, lockContext.request, bundle.protocol.keys, checked.s.height, origin, checked.digest)
++        const sealedPurchase = await rememberLock(lockContext.request, result, daily, c.recovery)
++        requireOk(sealedPurchase)
++        verifyConsent()
++        clearSecrets()
++        await post('approve', { result, proof: bundle.proof, sealedPurchase })
++      } finally {
++        daily.fill(0)
++      }
++    })
++  }
+   let pending = false
+   el('form').onsubmit = async (e) => {
+     e.preventDefault()
+@@ -569,7 +657,7 @@
+     const delay = field('delay').valueAsNumber
+     field('delay').disabled = true
+     text('error', '')
+-    let seed: Uint8Array | undefined, ordinary: Uint8Array | undefined
++    let fundingTxId: string | undefined
+     let pass = field('password').value,
+       repeat = field('repeat').value
+     field('password').value = field('repeat').value = ''
+@@ -584,7 +672,8 @@
+           bundle = local.bundle
+           if (initial?.funding) {
+             ordinary = await unlockOrdinary(bundle, pass)
+-            if (initial.funding.daily) seed = await unlockProtocol(bundle, pass, false)
++            ensureActive()
++            if (initial.funding.daily || lockPlan) seed = await unlockProtocol(bundle, pass, false)
+           } else seed = await unlockProtocol(bundle, pass, r.action === 'signRefund')
+         }
+       } catch (err) {
+@@ -598,6 +687,7 @@
+       } finally {
+         pass = repeat = ''
+       }
++      ensureActive()
+       const approveRequest = async () => {
+         const use = bundle.protocol
+         let reviewed: Review
+@@ -648,6 +738,16 @@
+           : reviewed.funding
+             ? await authorizeFunding(reviewed.funding, ordinary!, seed, verifyConsent)
+             : signRequest(seed!, r, use.keys, reviewed.s.height, origin, reviewed.digest)
++        if (lockPlan) {
++          ordinary?.fill(0)
++          requireOk(seed && 'txid' in result && isHex(result.txid, 32) && result.txid !== '0'.repeat(64))
++          sealed = await sealDaily(seed)
++          seed = ordinary = undefined
++          verifyConsent()
++          requireOk(await bounded(post('approve', { result, proof: bundle.proof }), 5000), 'DENIED')
++          fundingTxId = result.txid
++          return
++        }
+         const sealedPurchase = lock && 'signature' in result
+           ? await rememberLock(r, result, seed!, c.recovery) : undefined
+         verifyConsent()
+@@ -655,11 +755,12 @@
+       }
+       if (initial?.funding || lock) await navigator.locks.request('xchain-payment', approveRequest)
+       else await approveRequest()
++      if (fundingTxId) await lockAfterFunding(fundingTxId, bundle)
+     } catch (err) {
++      clearSecrets()
+       await stop(err)
+     } finally {
+-      seed?.fill(0)
+-      ordinary?.fill(0)
++      clearSecrets()
+       pending = false
+       field('approve').disabled = false
+       field('delay').disabled = !!w

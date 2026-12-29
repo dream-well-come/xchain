@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>xChain · 独立退款</title>
+  <style>
+    .shell.refund { width:min(100%, 540px); margin:24px auto; border-radius:20px; padding:28px }
+    [hidden] {display:none!important}
+    .refund select {width:100%;padding:12px;border-radius:8px;color:inherit;background:var(--card);border:1px solid var(--line);margin-top:8px}
+    .refund details > summary {cursor:pointer;color:var(--green);font-weight:600}
+    .refund details .stack {margin-top:12px;gap:12px}
+    #nodes div {display:flex;align-items:center;gap:8px;justify-content:space-between;font-size:12px;overflow-wrap:anywhere;padding:6px 0}
+    #nodes button {color:var(--green);flex-shrink:0;padding:5px}
+    #status {white-space:pre-wrap;overflow-wrap:anywhere;color:var(--green)}
+  </style>
+</head>
+<body>
+  <main class="shell stack refund">
+    <h2>独立退款</h2>
+    <p>团队测试链的锁款到期仍未被领取时，可由原签退方申请退款。无需登录社区。</p>
+    <details class="panel" id="node-settings">
+      <summary>独立节点 · 退款与交易恢复</summary>
+      <div class="stack">
+        <p>默认只用本机。可添加信任的 xctest2 独立恢复服务。普通钱包和领币服务不支持退款。优先使用同步最新的节点，同高度按下列顺序查询。签名后不会切换节点或自动重发。</p>
+        <div id="nodes"></div>
+        <label>可信节点域名<input type="url" id="node-url" placeholder="https://recovery.example.org" autocomplete="off" maxlength="270"></label>
+        <small>点击添加即同意核对网络。Chrome 会按域名授权。查询时节点可见交易编号，核对退款时还可见公开账户和订单条件。请勿填写 RPC 地址、密码或凭据。</small>
+        <button id="add-node" class="btn second">验证并添加节点</button>
+      </div>
+    </details>
+    <label>本机签过的锁款<select id="saved"><option value="">从文件导入退款凭据</option></select></label>
+    <div class="stack" id="external">
+      <label>退款凭据 .json、购买凭据 .xck 或恢复包 .xcp<input id="file" type="file" accept=".json,.xck,.xcp,application/json"></label>
+      <label>原锁款交易编号<input id="expected" placeholder="从原付款记录独立核对的 64 位编号" autocomplete="off" maxlength="64"></label>
+    </div>
+    <label id="unlock" hidden>解密凭据<input id="readpass" type="password" placeholder="钱包密码" autocomplete="off"></label>
+    <button id="check" class="btn second">核对原锁款</button>
+    <p role="status" id="status" aria-live="polite"></p>
+    <section id="review" class="stack" hidden>
+      <div class="panel stack" id="details"></div>
+      <label class="consent"><input type="checkbox" id="confirm">已核对原锁款和原收款账户。只退本金，已付手续费不退。</label>
+      <label>钱包密码<input id="password" type="password" autocomplete="off" placeholder="仅在本机签署本笔退款"></label>
+      <button id="submit" class="btn">签名并提交退款</button>
+      <button id="cancel" class="text">取消</button>
+    </section>
+    <small>本机记录仅表示签过锁款。交易是否有效及能否退款以当前链为准。仅支持 RC2 单收款方订单。</small>
+  </main>
+  <script type="module" src="./src/refund.ts"></script>
+</body>
+</html>

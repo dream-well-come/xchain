@@ -2,11 +2,11 @@ import { measure } from './file-progress.js';
 import { inputContext, resultId } from './delivery.js';
 import { disclosed, fileFingerprint, isTransferable, peerOf } from './trade.js';
 import { SHA256 } from './sha256.js';
-import { localSource, byteSize, plainSize, legacy, random, hex, binary, seal, unseal, digest, readLocal, addLocal, cacheFile, removeLocal, saveLocalFile, sellerId, buyerId, readSecret, checkedFile, partials, markPrepared } from './vault.js';
+import { transferBlock, receiverId, protectedReceiver, localSource, byteSize, plainSize, legacy, random, hex, binary, seal, unseal, digest, readLocal, addLocal, cacheFile, removeLocal, saveLocalFile, sellerId, buyerId, readSecret, checkedFile, partials, markPrepared } from './vault.js';
 import { orderContext, commitments, sellerPacket } from './rc2-package.js';
 
 const utf8 = new TextEncoder();
-const frame = 16 * 1024, block = frame * 32;
+const frame = 16 * 1024, block = transferBlock;
 const curve = { name: 'ECDH', namedCurve: 'P-256' };
 const invalid = () => { throw new Error('传输数据或顺序异常，请重新连接'); };
 
@@ -44,7 +44,7 @@ export function orderOf(state, id) {
 export function automaticOrder(state, t) {
   if (state.chain?.guest || (state.chain?.identityStatus && state.chain.identityStatus !== 'active') ||
       t?.network !== 'xctest2' || t.status !== 'ordered' || t.fundingPending || t.prepared ||
-      t.cloudStatus || disclosed(t)) return;
+      t.accountNotice || t.cloudStatus || disclosed(t)) return;
   try {
     const order = fileOrder(state, t);
     if (!order.waiting && order.listing.active !== false) return order;
@@ -68,12 +68,13 @@ export async function ephemeral() {
   return { privateKey: pair.privateKey, publicKey: hex(await crypto.subtle.exportKey('raw', pair.publicKey)) };
 }
 
-export async function transferKeys(order) {
+export async function transferKeys(order, automatic = false) {
   if (!order.rc2 || order.input || order.role !== 'buyer') return ephemeral();
-  const id = 'rc2-receiver:' + order.context;
+  const id = receiverId(order.context);
   const saved = await readLocal(id);
   if (saved) return saved;
-  const keys = { ...await ephemeral(), draw: crypto.getRandomValues(new Uint32Array(1))[0] };
+  const keys = await protectedReceiver(order.context);
+  if (automatic) keys.autoCreated = true;
   await addLocal(id, keys);
   return keys;
 }
@@ -231,10 +232,11 @@ async function sell({ order, peerKey, keys, advance, progress, signal, meter }, 
   meter?.update('');
   if ((await receive('verified')).hash !== hash) invalid();
   if (sale) {
-    const { factor, secretHash, ext } = sale.details;
+    const { factor, secretHash, ext, fileName, keyHash, zk } = sale.details;
     const proof = await sealSale(order, sale, advance);
-    const wrapped = await seal(wrapping, context + hash, utf8.encode(JSON.stringify({ factor, secretHash, ext })));
+    const wrapped = await seal(wrapping, context + hash, utf8.encode(JSON.stringify({ factor, secretHash, ext, fileName, keyHash })));
     send({ type: 'package', iv: wrapped.iv, cipher: hex(wrapped.cipher) });
+    if (zk) send(binary(zk).buffer);
     if ((await receive('prepared')).hash !== proof.packageHash) invalid();
     // 回执已确认买家落盘。最后的通知或本地回收失败不撤销交付。
     await markPrepared(context).catch(() => {});
@@ -313,20 +315,26 @@ async function buy({ order, peerKey, keys, advance, progress, signal, meter }, {
   send({ type: 'verified', hash });
   const wrapped = await receive(order.rc2 && !order.input ? 'package' : 'key');
   const plain = await unseal(wrapping, context + hash, { iv: wrapped.iv, cipher: binary(wrapped.cipher) });
-  const { key, ext, proof, factor, secretHash } = JSON.parse(new TextDecoder().decode(plain));
+  const { key, ext, fileName, proof, factor, secretHash, keyHash } = JSON.parse(new TextDecoder().decode(plain));
   const blob = new Blob(parts);
   const packet = { cipher: large ? blob : await blob.arrayBuffer(), iv, digest: hash };
   if (order.rc2 && !order.input) {
-    const details = { factor, secretHash, sample: '', ext, receiver: keys.publicKey, draw: keys.draw };
+    const details = { factor, secretHash, sample: '', ext, fileName, receiver: keys.publicKey, draw: keys.draw };
+    if (order.trade.proofPolicy) {
+      if (!/^[0-9a-f]{64}$/.test(keyHash)) invalid();
+      const bytes = await receive();
+      if (bytes.byteLength !== 16224) invalid();
+      Object.assign(details,{keyHash,zk:hex(bytes)});
+    }
     const fields = await savePurchase(context, packet, details, advance, signal, meter);
     // 包已落盘，即使最后一次确认丢失，买家仍可独立决定是否锁款。
     try { send({ type: 'prepared', hash: fields.packageHash }); await receive('done'); } catch {}
     return { fields };
   }
-  const file = await checkedFile(packet, { key, ext }, l.fingerprint, signal, meter);
+  const file = await checkedFile(packet, { key, ext, fileName }, l.fingerprint, signal, meter);
   signal.throwIfAborted();
   meter?.update('正在保存本机加密副本');
-  await measure(meter, 'io', () => cacheFile(id, packet, { key, ext, proof }));
+  await measure(meter, 'io', () => cacheFile(id, packet, { key, ext, fileName, proof }));
   if (order.input) await advance('inputReceived', { inputFingerprint: l.fingerprint });
   else if (l.delivery !== 'link') await advance('accept', hash, proof);
   await partials.clear(id).catch(() => {});

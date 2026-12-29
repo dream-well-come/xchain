@@ -3,7 +3,7 @@ import { coinText, walletBalanceText } from './coins.js';
 import { esc, icon, action, dataTitle, nameOf, money, stars, when, modelSelect } from './ui.js';
 import { licenses, modes, deliveries, responsesFor, fitsAsset, canSample, canEditListing, canEditDemand, identityIssue, offchainListings, settlementRangeIssue } from './community.js';
 import { available, paginate, tagStats } from './tags.js';
-import { peerOf, isConfirmed, reputation, canReview } from './reputation.js';
+import { peerOf, isConfirmed, reputation, canReview, canStartReview, validReviewMarker, ratingInfo, productRating, validStars } from './reputation.js';
 import { match } from './match.js';
 import { orderRows, promoted, validTime } from './order.js';
 import { disclosed, fileFingerprint, isTransferable } from './trade.js';
@@ -81,7 +81,23 @@ export function chatButton(s, peer) {
     ? `<button type="button" class="link" data-chat-peer="${esc(peer)}" title="发起点对点私聊">${icon('text')}私聊</button>` : '';
 }
 
-function profileLink(s, did) {
+export function productSummary(item, detail = false) {
+  const r = productRating(item.productRating);
+  if (!r || r.score100 == null) return detail ? '<small>商品质量 · 暂无有效评分</small>' : '';
+  const label = r.provisional ? '初步评分' : '评分';
+  return '<div class="product-score">商品' + label + ' <b>★ ' + (r.score100 / 100).toFixed(2) +
+    '</b> · ' + r.counted + ' 位买家' + (detail ? '<small>仅统计本挂单货款结清后，买家单独给出的商品星级。</small>' : '') + '</div>';
+}
+
+function profileLink(s, did, deadline = '', role = 'seller') {
+  if (s.chain) {
+    const { r, label, score, legacy } = ratingInfo(s, did, role);
+    const title = legacy ? '历史综合' : role === 'buyer' ? '买家信誉' : '卖家信誉';
+    return action('reputation', did, `<span><b>${nameOf(s, did)}</b>
+      ${title}${score ? (r.provisional ? ' · 初步评分 ' : ' ') + '<span class="rating">★</span> ' + score : ''}
+      ${label ? '<span class="rating-label">' + label + '</span>' : ''}</span>
+      <small>${r?.firstHeight ? '首次活跃 #' + r.firstHeight : '首次活跃待核'} · ${r ? r.peers : '—'} 位交易对手${deadline ? ' · ' + esc(deadline) : ''}</small>${icon('arrow')}`, 'seller rating-summary');
+  }
   const { score, counterparties } = reputation(did, s.trades, s.reviews);
   return action('reputation', did, `<b>${nameOf(s, did)}</b><span class="rating">★</span>${score ? score.toFixed(2) : '暂无评分'}
     <small>${counterparties} 位交易对手</small>${icon('arrow')}`, 'seller');
@@ -143,9 +159,11 @@ function card(s, item, demand, score, responses, analysis, now, canPromote) {
     ${analysis ? `<div class="model-reason"><b>大模型 · ${esc(analysis.fit)}</b><p>${esc(analysis.reason)}</p>${analysis.gap ? `<small>需核对 · ${esc(analysis.gap)}</small>` : ''}</div>` : ''}
     <div class="terms">${terms}${demand ? '' : sampleButton(item)}${score != null ? `<small class="similarity" title="模型向量的余弦相似度，不代表概率">相似度 ${score.toFixed(3)}</small>` : ''}</div>
     ${warning}
+    ${demand ? '' : productSummary(item)}
     <small class="posted">${published}${edit}${own && ad ? `<span>推广至 ${when(item.promotedUntil)}</span>` : ''}
       ${own && !demand ? `<button type="button" hidden class="link" data-action="tab" data-id="trades" data-sale="${esc(id)}">查看交易</button>` : ''}</small>
-    ${demand ? `<div class="buyer">${action('reputation', buyer, nameOf(s, buyer))}<small>${when(item.expiresAt)} 截止</small></div>` : profileLink(s, seller)}
+    ${demand && !s.chain ? `<div class="buyer">${action('reputation', buyer, nameOf(s, buyer))}<small>${when(item.expiresAt)} 截止</small></div>` :
+      demand ? profileLink(s, buyer, when(item.expiresAt) + ' 截止', 'buyer') : profileLink(s, seller)}
     <footer><div><strong>${money(demand ? budget : price)}</strong>
     <small>${demand ? '预算' : modes[item.mode]}</small></div>
     <div class="card-actions">${chatButton(s,demand ? buyer : seller)}${actions}</div></footer></article>`;
@@ -245,6 +263,9 @@ function statusOf(t) {
     if (!t.resultFingerprint) return '待卖家准备结果 · 尚未锁款';
   }
   if (t.network === 'xctest2') {
+    if (t.fundingPending && t.fundingHeight === 0) return '备款已提交，等待链上确认 · 尚未锁款';
+    if (t.fundingPending && Number.isSafeInteger(t.fundingHeight) && t.fundingHeight > 0)
+      return '备款已确认 #' + t.fundingHeight + ' · 尚未锁款';
     if (t.fundingPending) return t.termsTxId ? '已提交成交存证备款 · 尚未锁款' : '已提交普通备款 · 尚未存证或锁款';
     if (t.status === 'ordered' && t.cloudStatus === 'sent') return '云盘密文地址已发送 · 尚未锁款';
     if (t.status === 'ordered' && t.prepared) return '已发送，等待买家确认锁款';
@@ -283,7 +304,12 @@ export function tradeNotices(t, chain) {
   const hint = settlementHint(t, chain);
   let progress = '';
   const messages = [t.accountNotice, t.refundNotice];
-  if (t.fundingPending) messages.push('备款确认后请买家在原订单继续锁款，不要重复备款。取消订单不退已付备款费。');
+  if (t.status === 'failed' && t.releasedAt) messages.push('订单超时未付款，已自动释放。需要时可重新下单。');
+  if (t.status === 'ordered' && !t.fundingPending && Number.isSafeInteger(t.unpaidUntil))
+    messages.push('未备款将于 ' + new Date(t.unpaidUntil).toLocaleString('zh-CN', {hour12:false}) + ' 自动释放。');
+  if (t.fundingPending) messages.push((t.fundingHeight === 0 ? '正在核对原备款，确认后会自动更新。' :
+    t.fundingHeight > 0 ? '请买家在原订单继续锁款。' : '备款确认后请买家在原订单继续锁款。') +
+    '不要重复备款。取消订单不退已付备款费。');
   if (t.issueReported) messages.push('买家曾反馈无法打开交付内容。请双方核实处理，反馈不影响评分或资金状态。');
   if (disclosed(t) && !isConfirmed(t)) messages.push('开包材料可能已公开，撤块和退款无法收回已取得的明文。');
   if (['locked', 'claimPending', 'detached', 'unknown'].includes(t.status) &&
@@ -302,6 +328,15 @@ export function tradeNotices(t, chain) {
   return progress + messages.filter(Boolean).map(msg => `<div class="notice">${esc(msg)}</div>`).join('');
 }
 
+// 交易号只表示已提交。只有同一笔备款仍在有效链上，才能显示已确认。
+export function fundingProgress(t, txId) {
+  if (!t || t.status !== 'ordered' || !t.fundingPending || !txId || t.termsTxId !== txId || t.accountNotice)
+    return {disabled:true, text:'原订单或备款状态发生变化，请返回交易核对，勿重复备款。'};
+  if (!Number.isSafeInteger(t.fundingHeight) || t.fundingHeight <= 0)
+    return {disabled:true, text:'等待团队链确认原备款。通常约 2 分钟出一个块，确认后会自动开放锁款。勿重复备款。'};
+  return {disabled:false, text:'备款已在区块 #' + t.fundingHeight + ' 确认。本次锁款仅对下一个区块有效，请在钱包中核对后及时确认。'};
+}
+
 export function permissionsView(t) {
   const roles = { claimant: '领取方', refundSigner: '退款签字方', refundDestination: '退款原址', refundController: '原址控制人' };
   return Object.entries(roles).map(([key, label]) =>
@@ -309,7 +344,7 @@ export function permissionsView(t) {
 }
 
 function transferLabel(t, seller) {
-  if (t.fundingPending) return seller ? '拒绝订单' : '继续锁款';
+  if (t.fundingPending) return seller ? '拒绝订单' : t.fundingHeight === 0 ? '查看备款进度' : '继续锁款';
   if (!seller && t.status === 'refundable' && !t.refundNotice) return '申请退款';
   const result = t.delivery === 'result', link = t.delivery === 'link';
   if (t.delivered) return seller ? '' : link ? '查看链接' : result ? '下载结果' : '下载数据';
@@ -325,12 +360,18 @@ function transferLabel(t, seller) {
   return isConfirmed(t) ? link ? '核验链接' : result ? '核验结果' : '核验原件' : '';
 }
 
-// 评价和回复独立标记，链上评价也可能收到本机回复。
+// 评价和回复独立标记，链上评价也可能收到社区链下回复。
 export function recordBadge(offchain, id) {
   if (offchain !== true) return '';
   const valid = typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
   return ' <span class="level"' + (valid ? ' title="记录编号 ' + id + '"' : '') +
-    '>本机链下记录' + (valid ? ' · ' + id.slice(0, 10) + '…' : '') + '</span>';
+    '>社区链下记录' + (valid ? ' · ' + id.slice(0, 10) + '…' : '') + '</span>';
+}
+
+export function reviewStars(r, trade) {
+  const product = r.author === trade.buyer && validStars(r.productScore);
+  return stars(r.score) + (product ? ' <span class="review-product">商品质量 ' + stars(r.productScore) + '</span>' : '') +
+    (r.unaccepted === true ? ' <small class="level">评价时未签收</small>' : '');
 }
 
 export function reviewReply(r) {
@@ -358,20 +399,29 @@ function tradeCard(s, t) {
   const transfer = local && !auto && transferLabel(t, seller);
   const eligible = canReview(t);
   const writable = !identityIssue(s);
-  const reviews = eligible ? s.reviews.filter(r => r.tradeId === t.id && [peer, s.did].includes(r.author)) : [];
+  const reviews = eligible ? s.reviews.filter(r => r.tradeId === t.id && validReviewMarker(t, r) &&
+    (r.author === s.did || r.author === peer && !Object.hasOwn(r, 'pendingUntil'))) : [];
+  const mine = reviews.find(r => r.author === s.did);
+  const waiting = canStartReview(t, s.did) && !mine && !t.reviewClosed;
   return `<article class="card trade">
     <div class="row"><span class="level">${s.did === t.buyer ? '买入' : '卖出'}</span><h3>${l ? dataTitle(l) : esc(t.listingId)}</h3><strong>${money(t.amount,s.chain)}</strong></div>
     <div class="terms">${action('reputation', peer, nameOf(s, peer))}${chatButton(s,peer)}<i></i>${modes[t.mode ?? l?.mode] || ''} · ${deliveries[t.delivery ?? l?.delivery] || ''}<i></i>${statusOf(t)}</div>
     ${auto ? `<p data-auto-transfer="${esc(t.id)}" data-stage="${auto.stage || 'checking'}">${esc(auto.text || '正在检查本机文件…')}</p>` : ''}
     ${tradeNotices(t, s.chain)}
     ${isConfirmed(t) && !eligible ? '<small>买家签收后双方可评价。</small>' : ''}
-    ${reviews.map(r => `<div class="note"><b>${r.author === s.did ? '我的评价' : '对方评价'}</b> ${stars(r.score)}${recordBadge(r.offchain, r.id)}
-      <p>${esc(r.text)}</p>${r.reply != null ? reviewReply(r) : writable && r.author === peer ? action('reply', r.id, '回复评价') : ''}</div>`).join('')}
+    ${eligible && !t.delivered && !mine && !t.reviewClosed ? '<small>' +
+      (seller ? (waiting ? '买家尚未签收，可在互评期内评价。' : '尚未签收，买家可先评价。') :
+        '尚未签收。无法解密、数据不可用或链接失效时，可直接评价，无需签收。') + '</small>' : ''}
+    ${waiting && validTime(t.reviewUntil) ? '<small>对方已评价，请在 ' + when(t.reviewUntil) + ' 前完成互评。提交后双方可见。</small>' : ''}
+    ${eligible && t.reviewClosed && !mine ? '<small>互评期已结束，仍可回复对方的评价。</small>' : ''}
+    ${reviews.map(r => `<div class="note"><b>${r.author === s.did ? '我的评价' : '对方评价'}</b> ${reviewStars(r, t)}${recordBadge(r.offchain, r.id)}
+      <p>${esc(r.text)}</p>${validTime(r.pendingUntil) ? '<small>待揭晓 · 仅自己可见。对方提交后或 ' + when(r.pendingUntil) + ' 自动公开。</small>' :
+        r.reply != null ? reviewReply(r) : writable && r.author === peer ? action('reply', r.id, '回复评价') : ''}</div>`).join('')}
     <footer><small>${t.network === 'xctest2' ? '订单 ' + esc(t.id) : esc(t.txId || t.id)}</small>${action('trade', t.id, '交易详情', 'outline')}
     ${transfer ? action('transfer', t.id, transfer, 'primary') : ''}
     ${auto ? '<span data-auto-buttons>' + automaticButtons(auto) + '</span>' : ''}
     ${t.network !== 'xctest2' && !local && s.canDeliver && seller && isConfirmed(t) && !t.delivered ? action('deliver', t.id, '执行交付', 'primary') : ''}
-    ${writable && eligible && !reviews.some(r => r.author === s.did) ? action('review', t.id, '评价对方', 'soft') : ''}</footer>
+    ${writable && waiting ? action('review', t.id, !seller && !t.delivered ? '未签收评价' : '评价对方', 'soft') : ''}</footer>
   </article>`;
 }
 

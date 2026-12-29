@@ -278,3 +278,53 @@ test('4178 钱包同步完成才允许授权，连接中断后只复查进度，
   assert.deepEqual(mock.actions(),['connect']);
   assert.deepEqual(checks,Array(5).fill(['/api/wallet-sync','GET','omit','error','no-store']));
 });
+
+test('已有备款或锁款的订单不再唤起钱包备款', async t => {
+  const {mock,useWallet,approve} = await fixture(t);
+  useWallet(mock.state);
+  for (const fields of [{fundingPending:true},{termsTxId:'a'.repeat(64)},{lockTxId:'b'.repeat(64)}]) {
+    mock.state.trades = [{id:'T', ...fields}];
+    await assert.rejects(approve({action:'fundOrder',params:{},id:'fund'},did,'lock','T'),/已停止重复备款/);
+  }
+  assert.equal(mock.actions().includes('fundOrder'),false);
+});
+
+test('锁款时换块提示回到原单，既不重放签字，也不重做备款', async t => {
+  const {mock,useWallet,approve} = await fixture(t);
+  useWallet(mock.state);
+  mock.reply = () => ({ok:false,error:{code:'NETWORK',message:'网络已变更'}});
+  await assert.rejects(approve({action:'signLock',params:{},id:'lock'},did,'lock'), /继续锁款.*勿重复备款/);
+  assert.deepEqual(mock.actions().filter(a=>a!=='walletBalance'),['signLock']);
+  assert.deepEqual(mock.posts,[]);
+});
+
+test('锁款网络校验失败后只读核对目标块，拒签和服务不可用不误报为换块', async t => {
+  const {mock,useWallet,approve} = await fixture(t);
+  useWallet(mock.state);
+  const prompt = {action:'signLock',params:{payment:{block:3401}},id:'lock'};
+  const reads = [];
+  let tip;
+  t.mock.method(globalThis,'fetch',async (path,opts) => {
+    reads.push([path,opts.method || 'GET',opts.cache,opts.redirect,opts.body]);
+    if (!tip) throw Error('offline');
+    return Response.json(tip);
+  });
+  mock.reply = () => ({ok:false,error:{code:'NETWORK'}});
+  for (const [snapshot,message] of [
+    [{mode:'xctest2',height:3401}, /只在区块 #3401 有效，当前已到 #3401/],
+    [{mode:'xctest2',height:3402}, /当前已到 #3402/],
+    [{mode:'xctest2',height:3400}, /当前区块 #3400，目标区块 #3401/],
+    [{mode:'isolated',height:3402}, /交易池状态。 请刷新/],
+    [{mode:'xctest2',height:'3402'}, /交易池状态。 请刷新/],
+    [null, /交易池状态。 请刷新/]
+  ]) {
+    tip = snapshot;
+    await assert.rejects(approve(prompt,did,'lock'), {code:'NETWORK',message});
+  }
+  for (const code of ['DENIED','UNAVAILABLE']) {
+    mock.reply = () => ({ok:false,error:{code,message:'原始提示'}});
+    await assert.rejects(approve(prompt,did,'lock'), {code,message:'原始提示'});
+  }
+  assert.deepEqual(reads,Array(6).fill(['/api/chain-status','GET','no-store','error',undefined]));
+  assert.deepEqual(mock.actions().filter(a=>a!=='walletBalance'),Array(8).fill('signLock'));
+});

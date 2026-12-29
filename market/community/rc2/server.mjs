@@ -109,6 +109,14 @@ export async function createHost({ isolated, provider, store }) {
   let closed = false, healthRead;
   // Only the offline mode has a block producer. The command uses the same
   // serial gateway as funding and locking, with at most one queued poll.
+  let sweeping = false;
+  const expiry = setInterval(async () => {
+    if (closed || sweeping) return;
+    sweeping = true;
+    try { await call({op:'expireUnpaid'}); }
+    catch { if (!closed) console.error('未付款订单将在下次同步时重新核对'); }
+    finally { sweeping = false; }
+  }, 60000).unref();
   let ticking = false;
   const producer = isolated && plugin?.mode === 'isolated' && setInterval(async () => {
     if (closed || ticking) return;
@@ -156,6 +164,10 @@ export async function createHost({ isolated, provider, store }) {
           if (plugin && (snapshot.did !== did || snapshot.chain?.plugin !== true ||
               snapshot.chain.isolated !== (plugin.mode === 'isolated') ||
               snapshot.chain.team !== (plugin.mode === 'team'))) throw new TeamError('插件网络与当前社区身份不符',503);
+          if (plugin && did !== 'visitor' && snapshot.sessionRevoked) {
+            plugin.revoke(did);
+            throw new TeamError('DID 权限变化，请在钱包完成核对后重新连接',401);
+          }
           if (team && (snapshot.did !== did || snapshot.chain?.team !== true)) throw new TeamError('社区身份待核实',503);
           return { ...snapshot,assets:assets(did) };
         },
@@ -204,6 +216,7 @@ export async function createHost({ isolated, provider, store }) {
       // Ctrl+C can also be forwarded as SIGTERM by the unified launcher.
       if (closed) return;
       closed = true;
+      clearInterval(expiry);
       clearInterval(producer);
       extension?.close();
       guard?.close();

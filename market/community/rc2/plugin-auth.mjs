@@ -41,6 +41,11 @@ export function pluginAuth(call, port, mode = 'isolated') {
     if (expected !== undefined && did !== expected) deny('钱包身份已变更，请刷新',401);
     return did;
   }
+  let onRevoke;
+  function revoke(did) {
+    for (const [key,v] of sessions) if (v.did === did) sessions.delete(key);
+    onRevoke?.(did);
+  }
   function rotate(req, res, item, seconds) {
     sessions.delete(token(req.headers));
     for (const [key,v] of sessions) if (v.until <= Date.now()) sessions.delete(key);
@@ -52,6 +57,7 @@ export function pluginAuth(call, port, mode = 'isolated') {
   return {
     mode, requireDid, checkQueued:requireDid, close:() => sessions.clear(),
     chatSession: headers => chatBinding(sessions,token(headers)),
+    revoke, onRevoke(handler) { onRevoke = handler; },
     // Attach a wallet capability to a single signed session. Another login
     // with the same DID cannot change how this session funds an order.
     walletAccount(headers) {
@@ -73,11 +79,13 @@ export function pluginAuth(call, port, mode = 'isolated') {
           reply(res,200,{ok:true});
           return true;
         }
-        let funding;
+        // Address is checked against the full public account and signed into the
+        // Python session challenge. Never use fields supplied with an approval.
+        let funding, binding = data.snapshot?.address, challengeDid = data.snapshot?.did;
         if (action === 'authorize') {
           const pending = session(h);
           if (!data.id || pending?.pending !== data.id) deny('授权请求已失效，请重新连接');
-          funding = pending.funding;
+          ({funding, binding, challengeDid} = pending);
           sessions.delete(token(h));
         } else if (action !== 'connect' || requireDid(h) !== visitor) deny('请先断开当前连接');
         else if (data.snapshot && Object.hasOwn(data.snapshot,'walletOrderFunding')) {
@@ -103,10 +111,12 @@ export function pluginAuth(call, port, mode = 'isolated') {
               typeof result.txId !== 'string' || !/^[a-f0-9]{64}$/.test(result.txId) ||
               Object.keys(result).length !== 2) deny('登记回执不符，请核对原交易');
           rotate(req,res,null,0);
-        } else if (result.prompt?.id) rotate(req,res,{pending:result.prompt.id,funding},180);
-        else if (action === 'authorize' && typeof result.did === 'string' && /^[a-f0-9]{64}$/.test(result.did))
-          rotate(req,res,{did:result.did,funding},3600);
-        else deny('未能确认插件身份');
+        } else if (result.prompt?.id) rotate(req,res,{pending:result.prompt.id,funding,binding,challengeDid},180);
+        else if (action === 'authorize' && typeof result.did === 'string' && /^[a-f0-9]{64}$/.test(result.did)) {
+          if (challengeDid && result.did !== challengeDid) deny('请重新核对登录身份');
+          if ([...sessions.values()].some(v => v.did === result.did && v.binding !== binding)) revoke(result.did);
+          rotate(req,res,{did:result.did,funding,binding},3600);
+        } else deny('未能确认插件身份');
         reply(res,200,result);
         return true;
       }

@@ -1,5 +1,7 @@
+import { withPurchase } from './wallet-recovery.js';
 import { walletIdentity, action, esc, icon, money, nameOf } from './ui.js';
 import { measure, transferProgress } from './file-progress.js';
+import { prepareDownload } from './file-format.js';
 import { connectPeer } from './rtc.js';
 import { orderOf, automaticOrder, transferKeys, transferFile } from './transfer.js';
 import { cloudSale, cloudPurchase } from './cloud.js';
@@ -7,16 +9,17 @@ import { buyerId, readLocal, readSecret, checkedFile, saveLocalFile, partials, d
 import { commitments, openOrder, orderContext } from './rc2-package.js';
 import { hasInput, inputContext, linkFile, localFile, resultId, stageInput } from './delivery.js';
 import { datasetFile, fingerprintOf } from './fingerprint.js';
-import { chatButton, permissionsView, sampleButton, tradeNotices } from './views.js';
+import { chatButton, fundingProgress, permissionsView, sampleButton, tradeNotices } from './views.js';
 import { buyerTotal, settlementRangeIssue } from './community.js';
 import { disclosed, isConfirmed, nonblank } from './trade.js';
 import { batchDialog } from './batch-dialog.js';
+import { verifyDelivery } from './delivery-proof.js';
 import { deliveryEvidence } from './delivery-evidence.js';
 
 export function paymentNotice({ status, txId }, refund, payload) {
   const messages = refund ? { refundPending:'退款已提交，等待入块。', refunded:'本金已退回。' } : {
     fundingPending:'正在等待备款确认，尚未锁款。确认后请在原订单继续锁款，无需重新备款。取消订单不退已付备款费。',
-    pending:'已提交锁款，等待入块。', locked:'已锁款，等待运营方领取。',
+    pending:'已提交锁款，等待入块。无需再次确认。', locked:'已锁款，等待领取。领取交易确认后卖家到账。',
     confirmed:`领取交易已确认，货款已结清。请返回交易核验${payload}。`,
   };
   if (!nonblank(txId) || typeof status !== 'string' || !Object.hasOwn(messages, status)) throw new Error('提交状态未知，请刷新核对');
@@ -27,11 +30,11 @@ export function paymentNotice({ status, txId }, refund, payload) {
 export function session(service, host, order, signal, automatic = false) {
   const { role, trade, context, rc2 } = order;
   const actor = trade[role], tradeId = trade.id;
-  const http = (timeout = 15000) => AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  const http = (timeout = automatic ? 25000 : 15000) => AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   async function submit(fields) {
     signal.throwIfAborted();
     const settlement = rc2 && ['seal','lock','refund','extensionQuote','extensionFund'].includes(fields.action);
-    const result = await host.advance({ actor, tradeId, ...fields }, http(settlement ? 210000 : 15000));
+    const result = await host.advance({ actor, tradeId, ...fields }, http(settlement ? 210000 : undefined));
     signal.throwIfAborted();
     return result;
   }
@@ -44,7 +47,8 @@ export function session(service, host, order, signal, automatic = false) {
   }
   async function recheck() {
     signal.throwIfAborted();
-    const snapshot = await (automatic && service.poll ? service.poll() : service.read());
+    // 团队网关串行核对双方的订单。复核有独立时限，不能沿用广场轮询的 8 秒。
+    const snapshot = await (automatic && service.poll ? service.poll(http()) : service.read());
     if (automatic && !snapshot.automaticTransfer) throw Error('自动传输暂不可用，请刷新核对');
     const current = automatic ? automaticOrder(snapshot, snapshot.trades.find(t => t.id === tradeId)) : orderOf(snapshot, tradeId);
     if (!current || current.context !== context || current.role !== role || current.trade.delivered || current.trade.fundingPending ||
@@ -59,9 +63,11 @@ export function session(service, host, order, signal, automatic = false) {
   }
   async function run({ progress, advance = order.input ? inputStep : chain, connected, meter }) {
     await recheck();
-    const keys = await transferKeys(order);
+    if (automatic) meter?.update('正在准备本单连接');
+    const keys = await transferKeys(order, automatic);
     signal.throwIfAborted();
     const peer = await connectPeer({ role, signal, context, publicKey: keys.publicKey, iceServers: await host.iceServers(http()),
+      onStage: automatic ? label => meter?.update(label) : undefined,
       exchange: message => host.exchange({ actor, tradeId, message }, http()) });
     try {
       connected?.();
@@ -104,7 +110,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
   const payload = link ? '链接' : result ? '结果' : '原件';
   const automatic = rc2 && trade.status === 'ordered' && !trade.fundingPending && !waiting && state.automatic;
   const job = automatic && automatic.get(id);
-  const title = refund ? '申请退款' : trade.fundingPending ? (buyer ? '继续锁款' : '拒绝订单')
+  const title = refund ? '申请退款' : trade.fundingPending ? (buyer ? trade.fundingHeight === 0 ? '备款进度' : '继续锁款' : '拒绝订单')
     : automatic ? job?.stage === 'ready' ? '核验并付款' : '传输选项'
     : input ? (buyer ? '发送' : '接收') + '输入文件'
     : waiting ? (buyer ? '等待结果' : '准备结果') : saved ? link ? '查看链接' : result ? '下载结果' : '下载数据'
@@ -138,13 +144,15 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
   }, { once: true });
   modal.showModal();
 
-  function download(file) {
+  async function download(file) {
+    const { blob, name, warning } = await prepareDownload(file, listing.title, signal, meter);
+    signal.throwIfAborted();
     meter.update('');
     bar.hidden = true;
-    objectURL = URL.createObjectURL(file);
-    const name = listing.title.replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 64) + file.name.slice(4);
+    objectURL = URL.createObjectURL(blob);
     footer.innerHTML = `<a class="primary" download="${esc(name)}" href="${objectURL}">保存到本机</a>`;
-    status.textContent = '已解密，数据指纹校验通过。请及时另存文件，清除网站数据会删除本机副本。';
+    status.textContent = '已解密，数据指纹校验通过。保存为 ' + name + '。' +
+      (warning || '请及时另存。指纹一致不能保证文件安全，请勿启用不明宏或运行程序。');
   }
 
   function offerReport() {
@@ -156,7 +164,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       try {
         if (!(await chain('reportIssue')).issueReported) throw new Error('反馈未确认，请刷新核对');
         button.remove();
-        status.textContent = '已将无法打开的情况反馈给卖家。请双方协商处理，不会自动退款或计入评分。';
+        status.textContent = '已将无法打开的情况私下反馈给卖家。反馈不退款、不计分。如需公开评价，可返回「我的交易」选择「未签收评价」。';
       } catch (e) {
         button.disabled = false;
         find('.error').textContent = e.message;
@@ -167,8 +175,12 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
   function failed(error) {
     if (signal.aborted) return;
     meter.reset();
+    delete form.updateFunding;
+    delete form.dataset.waitFor;
     steps.replaceChildren();
-    const note = rc2 && buyer && isConfirmed(trade) ? '货款已结清。请与卖家协商，系统不会自动退款。' : '';
+    const note = rc2 && buyer && isConfirmed(trade) ? '货款已结清，系统不会自动退款。请与卖家协商处理。' +
+      (!trade.delivered && !trade.reviewClosed && !state.reviews?.some(r=>r.tradeId===id && r.author===actor)
+        ? ' 也可返回「我的交易」选择「未签收评价」。' : '') : '';
     find('.error').textContent = (error.message || '连接失败，请重新连接') + note;
     footer.innerHTML = (changed ? '' : cancelOrder) + back;
     cancelButton();
@@ -193,6 +205,8 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     if (!cancel) return;
     cancel.onclick = async () => {
       if (job) automatic.pause(id);
+      delete form.updateFunding;
+      delete form.dataset.waitFor;
       footer.replaceChildren();
       try {
         if (!rc2) await advance('cancel');
@@ -205,7 +219,24 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     };
   }
 
-  function checkout({ fields } = {}) {
+  async function currentPacket(fields) {
+    const id = buyerId(context), packet = await readLocal(id);
+    if (!packet || packet.digest !== fields.digest || await digest(packet.cipher, signal, meter) !== fields.digest)
+      throw Error('本机密文与签单不符，请核对原订单');
+    const details = await readSecret(id, packet);
+    if ((await commitments(context, packet, details)).packageHash !== fields.packageHash)
+      throw Error('本机钥匙包与签单不符，请核对原订单');
+    return { packet, details };
+  }
+
+  async function checkout({ fields } = {}) {
+    let checked = '';
+    if (!refund && trade.proofPolicy) {
+      if (trade.proofPolicy !== 'hkdf-zk-v1') throw Error('无法识别本单交付证明');
+      const {packet, details} = await currentPacket(fields);
+      checked = await verifyDelivery(context,packet,fingerprint,details,signal,meter);
+      signal.throwIfAborted();
+    }
     const expired = trade.status === 'expired';
     const roles = ['claimant', 'refundSigner', 'refundDestination', 'refundController'];
     if (!roles.every(role => nonblank(trade.permissions?.[role]))) throw new Error('原单领取或退款权限不完整，已停止签字。');
@@ -221,7 +252,8 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       if (trade.maxTotal && total > BigInt(trade.maxTotal)) throw new Error('超出需求含费上限，已停止锁款。');
       steps.innerHTML = `${deliveryEvidence(listing, { verifiedDigest: fields.digest })}
         ${sampleButton(listing, true)}
-        <div class="notice">未完整验包。领取交易确认即结清，开包失败或质量问题不会自动退款。请勿清除本机数据。</div>
+        <div class="notice" data-proof="${checked}">${checked === 'full' ? '本机已验证 16 字节文件可按本单钥匙解密，且内容指纹匹配。' :
+          checked === 'key' ? '本机已验证钥匙关联，未完整验包。尚不能证明整份文件能解密或与登记指纹一致。' : '未完整验包。本单仅核验交付凭证。'}领取交易确认即结清，开包失败或质量问题不会自动退款。请勿清除本机数据。</div>
         <p>卖家实收 ${money(trade.sellerNet,state.chain)} · 佣金 ${money(trade.commission,state.chain)}<br>
           备款费 ${money(trade.fundingFee ?? 0,state.chain)} · 锁款费 ${money(trade.lockFee,state.chain)} · 结算费 ${money(trade.settleFee,state.chain)}<br>
           ${trade.maxTotal ? '含费上限 ' + money(trade.maxTotal,state.chain) + '<br>' : ''}
@@ -233,7 +265,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       const next = refund ? '请在钱包插件中核对并批准退款。' :
         trade.fundingPending || expired ? '本次仅签署锁款交易，复用原备款。' :
           state.chain.team ? (state.chain.walletAccount
-            ? '直接使用钱包可用余额。请核对金额和找零，备款到账后在原订单确认锁款。取消订单不退备款费。'
+            ? '钱包 2.2.7 支持一次确认。请核对备款、锁款和找零，保留本页和钱包窗口。授权从弹窗打开起有效 3 分钟。旧插件或不支持的订单需分步确认。已付备款费不退。'
             : '要使用领取的测试币，请升级团队钱包并重新登录。原订单可继续使用已备资金。') :
             '请先在钱包插件中备款，再单独确认锁款。备款后取消订单仍需支付备款费。';
       steps.append(Object.assign(document.createElement('p'), {textContent:next}));
@@ -243,10 +275,38 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
           '确认后由当前本机账户签名并提交备款和锁款。备款待确认时，需回到原单继续。';
       steps.append(Object.assign(document.createElement('p'), {textContent:next}));
     }
-    steps.insertAdjacentHTML('beforeend', permissionsView(trade) + tradeNotices(trade, state.chain));
-    footer.innerHTML = cancelOrder + `<button type="button" class="primary" data-pay>${refund ? '确认申请退款' : expired ? '确认重新锁款' : state.chain?.plugin && !trade.fundingPending ? '用插件备款' : '确认锁款'}</button>`;
+    const backup = !refund && trade.proofPolicy === 'hkdf-zk-v1' && state.chain?.team && state.chain.plugin;
+    if (backup) steps.insertAdjacentHTML('beforeend',
+      '<p>钱包 2.2.6 及以上版本在锁款时加密保存本单凭据。换机还需原密文和原钱包。</p>' +
+      '<label><input type="checkbox" data-auto-copy> 锁款提交后下载完整恢复包（可放入自选同步盘）</label>' +
+      '<small>恢复包包含密封凭据和密文，锁款编号、签名时间及文件大小可见。旧插件请使用「备份本单」。</small>');
+    const teamWallet = state.chain?.team && state.chain.plugin;
+    steps.insertAdjacentHTML('beforeend', permissionsView(trade) + '<div data-payment-notices>' + tradeNotices(trade, state.chain) + '</div>');
+    const combined = backup && state.chain.walletAccount && !expired && !trade.fundingPending;
+    footer.innerHTML = cancelOrder + `<button type="button" class="primary" data-pay>${refund ? '确认申请退款' : expired ? '确认重新锁款' : combined ? '核对备款与锁款' : state.chain?.plugin && !trade.fundingPending ? '用插件备款' : '确认锁款'}</button>`;
     cancelButton();
     const pay = find('[data-pay]');
+    function watchFunding(txId, initial) {
+      form.dataset.waitFor = trade.id;
+      find('[data-payment-notices]').textContent = '取消订单不退已付备款费。';
+      form.updateFunding = next => {
+        if (next && next.status !== 'ordered') {
+          delete form.updateFunding;
+          steps.replaceChildren();
+          footer.innerHTML = back;
+          find('#dialog-title').textContent = '交易进度';
+          status.textContent = '订单状态已更新，请返回交易查看。';
+          return;
+        }
+        const progress = fundingProgress(next,txId);
+        pay.disabled = progress.disabled;
+        pay.textContent = progress.disabled ? '等待备款确认' : trade.fundingPending ? '确认锁款' : '继续锁款';
+        find('#dialog-title').textContent = progress.disabled ? '备款进度' : '继续锁款';
+        status.textContent = progress.text + (txId ? ' 备款交易号 ' + txId : '');
+      };
+      form.updateFunding(initial);
+    }
+    if (teamWallet && trade.fundingPending) watchFunding(trade.termsTxId,trade);
     if (!state.chain?.plugin && state.chain?.team && !refund && !expired && !trade.fundingPending && fields) {
       import('./extension-funding.js').then(async ({ canFund, fundingProposal, fundWithExtension }) => {
         const ready = await canFund(signal);
@@ -279,6 +339,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
               footer.replaceChildren();
               status.textContent = '请在 Chrome 扩展内确认。请保留本页，勿重复备款。';
               try {
+                if (trade.proofPolicy) await currentPacket(fields);
                 const receipt = await fundWithExtension(proposal,chain,fields,signal);
                 steps.replaceChildren();
                 status.textContent = paymentNotice(receipt,false,payload) + ' 备款交易号 ' + receipt.txId;
@@ -290,25 +351,53 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
         };
       }).catch(() => {}); // Archived team integration is optional.
     }
+    const progress = {
+      signal,
+      poll: deadline => service.poll(AbortSignal.any([deadline,AbortSignal.timeout(20000)])),
+      show(step, message, txId) {
+        if (signal.aborted) return;
+        find('#dialog-title').textContent = ['','核对付款','等待备款入块','自动锁款'][step];
+        find('[data-payment-notices]').textContent = txId ? '备款交易号 ' + txId : '';
+        bar.max = 4;
+        bar.value = step;
+        bar.hidden = false;
+        status.textContent = step + '/4 · ' + message;
+      }
+    };
     pay.onclick = async () => {
+      if (pay.disabled || !footer.contains(pay)) return;
+      delete form.dataset.waitFor;
+      delete form.updateFunding;
       footer.replaceChildren();
       status.textContent = state.chain?.plugin ? '请在钱包插件中核对金额和交易详情。' : '正在提交，请勿重复操作…';
       try {
-        const result = await chain(refund ? 'refund' : 'lock', fields);
-        status.textContent = paymentNotice(result, refund, payload);
+        const local = !refund && trade.proofPolicy && await currentPacket(fields);
+        const submit = () => chain(refund ? 'refund' : 'lock', fields);
+        const copy = find('[data-auto-copy]');
+        if (copy) copy.disabled = true;
+        const {result,notice} = backup
+          ? await withPurchase(await service.read(),trade,local,copy.checked,submit,combined && service.poll ? progress : undefined)
+          : {result:await submit(),notice:''};
+        bar.hidden = true;
+        status.textContent = paymentNotice(result, refund, payload) + notice;
         if (result.status === 'fundingPending') {
+          if (copy) copy.disabled = false;
           footer.innerHTML = cancelOrder + back;
-          if (state.chain?.plugin) {
+          if (teamWallet) {
+            watchFunding(result.txId,{status:'ordered',fundingPending:true,termsTxId:result.txId,fundingHeight:0});
+          } else if (state.chain?.plugin) {
             pay.textContent = '继续锁款';
-            status.textContent = state.chain.team
-              ? '备款已提交，等待团队链出块。确认后点击「继续锁款」，无需重复备款。备款交易号 ' + result.txId
-              : '已备款，尚未锁款。请核对交易号后继续。' + result.txId;
+            status.textContent = '已备款，尚未锁款。请核对交易号后继续。' + result.txId;
           }
           footer.append(pay);
           cancelButton();
           return;
         }
         if (!['confirmed','refunded'].includes(result.status)) {
+          if (!refund && teamWallet) {
+            find('#dialog-title').textContent = result.status === 'pending' ? '锁款待确认' : '等待领取';
+            status.textContent = '4/4 · ' + status.textContent;
+          }
           form.dataset.waitFor = trade.id;
           if (state.chain?.plugin && state.chain.team) status.textContent += ' 交易号 ' + result.txId;
         }
@@ -325,7 +414,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     status.textContent = ['ordered','expired'].includes(trade.status) ? '正在复核本机密文和专属钥匙包…' : '正在解密并核对指纹…';
     const details = await readSecret(localId, packet);
     if (['ordered','expired'].includes(trade.status)) {
-      if (await digest(packet.cipher, signal, meter) !== packet.digest) throw new Error('本机密文已变化，已停止锁款');
+      if (!trade.proofPolicy && await digest(packet.cipher, signal, meter) !== packet.digest) throw new Error('本机密文已变化，已停止锁款');
       meter.update('正在核对本单签名和凭证');
       const fields = await commitments(context, packet, details);
       await chain('verify', fields);
@@ -339,7 +428,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       const opened = await openOrder(order, packet, details, result.secret, signal, meter);
       file = opened.file;
       meter.update('正在保存本机加密副本');
-      await measure(meter, 'io', () => cacheFile(localId, packet, opened.saved));
+      await measure(meter, 'io', () => cacheFile(localId, packet, { ...details, ...opened.saved }));
     }
     signal.throwIfAborted();
     if (link) return showLink(file, packet);
@@ -351,7 +440,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
         find('.error').textContent = payload + '已核验，签收记录尚未同步。请稍后重新打开。';
       }
     }
-    if (!signal.aborted) download(file);
+    if (!signal.aborted) await download(file);
   }
 
   async function showLink(file, packet) {
@@ -377,10 +466,12 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     };
   }
 
-  function inputDownload(file) {
-    objectURL = URL.createObjectURL(file);
-    return `<a download="输入文件${esc(file.name.slice(4))}" href="${objectURL}">下载输入文件</a>
-      <small>请先检查文件安全性，不要直接运行买家提供的程序、脚本或宏。</small>`;
+  async function inputDownload(file) {
+    const { blob, name, warning } = await prepareDownload(file, '输入文件', signal);
+    signal.throwIfAborted();
+    objectURL = URL.createObjectURL(blob);
+    return `<a download="${esc(name)}" href="${objectURL}">下载输入文件</a>
+      <small>${esc(warning || '请勿运行不明程序、脚本或宏。')}</small>`;
   }
 
   async function prepareResult() {
@@ -393,7 +484,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       if (trade.inputFingerprint) {
         const file = await localFile(buyerId(inputContext(trade)), trade.inputFingerprint, signal).catch(() => null);
         signal.throwIfAborted();
-        steps.insertAdjacentHTML('beforeend', file ? inputDownload(file) : '<small>请在原接收设备查看买家输入文件。</small>');
+        steps.insertAdjacentHTML('beforeend', file ? await inputDownload(file) : '<small>请在原接收设备查看买家输入文件。</small>');
       }
       steps.insertAdjacentHTML('beforeend', `<label>选择最终结果文件（最多 2 GiB）<input required type="file"></label>
         <small>请自行处理并核对内容。仅发送所选结果，勿包含原始数据或隐私。确认后本单不能替换文件。</small>`);
@@ -435,7 +526,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     footer.innerHTML = action('close', '', '完成', 'primary');
     if (input) {
       status.textContent = buyer ? '卖家已收到输入文件。请等待处理，当前尚未锁款。' : '输入文件已核验。请下载并自行处理，返回交易后可准备结果。';
-      if (!buyer) steps.innerHTML = inputDownload(file);
+      if (!buyer) steps.innerHTML = await inputDownload(file);
       else await removeLocal(context).catch(() => {});
     } else if (rc2) {
       if (buyer) return checkout(file);
@@ -443,7 +534,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     } else if (link) {
       if (buyer) await showLink(file, await readLocal(buyerId(context)));
       else status.textContent = '链接已交付，请等待买家核对后签收。';
-    } else if (buyer) download(file);
+    } else if (buyer) await download(file);
     else {
       const current = orderOf(await service.read(), id);
       if (current.context !== context || !current.trade.delivered) throw new Error('未确认签收，请刷新交易状态');
@@ -495,7 +586,11 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       try {
         status.textContent = buyer ? '正在核对本单密文和钥匙包…' : '正在签单并加密发送下载资料…';
         await connection.recheck();
-        if (buyer) return checkout(await cloud.receive(find('[type=file]').files[0]));
+        if (buyer) {
+          const received = await cloud.receive(find('[type=file]').files[0]);
+          try { return await checkout(received); }
+          catch (error) { return failed(error); }
+        }
         await cloud.publish(find('[type=url]').value);
         steps.replaceChildren();
         status.textContent = '已发送加密地址和钥匙包，可下线。请保持云盘密文可下载，等待买家核验并锁款。';
@@ -534,7 +629,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
   };
 
   try {
-    if (refund) return checkout();
+    if (refund) return await checkout();
     if (!buyer && trade.fundingPending) {
       steps.innerHTML = '<p>买家已提交备款，尚未锁款。拒绝订单后买家无法继续锁款，已付备款费不退。</p>';
       footer.innerHTML = cancelOrder + back;
@@ -555,7 +650,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
     local = await readLocal(buyer ? buyerId(context) : sourceId);
     if (signal.aborted) return;
     if (rc2 && buyer && (local || trade.fundingPending || trade.status !== 'ordered')) {
-      if (!local) throw new Error('本机缺少本单资料，请使用原接收设备。');
+      if (!local) throw new Error('本机缺少本单资料。请从交易详情恢复交易备份，或使用原接收设备。');
       return await resume(local);
     }
     if (buyer && link && local) return await showLink(await localFile(buyerId(context), fingerprint), local);
@@ -563,7 +658,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       if (!local) throw new Error('此浏览器没有已签收的副本，请在原接收设备上查看。');
       status.textContent = '正在解密并核对指纹…';
       const file = await checkedFile(local, await readSecret(buyerId(context), local), fingerprint, signal, meter);
-      if (!signal.aborted) download(file);
+      if (!signal.aborted) await download(file);
       return;
     }
     const pack = fingerprint.startsWith('dataset-v1:');
@@ -576,7 +671,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
       ${!buyer && link ? '<p>仅加密传输链接，不下载远端文件。解密后由买家自行核实并签收。</p>' : ''}
       ${!buyer && result ? '<p>仅交付本单结果文件，不传输卖家原件。</p>' : ''}
       ${buyer ? deliveryEvidence(listing, { chain: rc2 }) +
-        (rc2 ? '<p>接收后请核对验包结果及费用。备款和锁款需分别确认。</p>' : link ? '' : '<p>解密并核对指纹后自动签收。</p>') :
+        (rc2 ? '<p>接收后请核对验包结果及费用，再到钱包确认付款。</p>' : link ? '' : '<p>解密并核对指纹后自动签收。</p>') :
         (local ? '' : associate) +
         (rc2 ? permissionsView(trade) + '<small>发送时将为本单签名，并向领款服务加密提交一次性秘密。请核对订单和买家。</small>' : '<small>请核对买家。交付后，明文无法收回。</small>')}`;
     footer.innerHTML = cancelOrder + (automatic ? (!buyer && !local && !trade.cloudStatus ? primary('关联原文件') : back)
@@ -592,7 +687,7 @@ export async function transferDialog({ modal, service, state, id, batch, reload,
           const file = await checkedFile(local, secret, fingerprint, signal, meter);
           await advance('accept', local.digest, secret.proof);
           await partials.clear(buyerId(context)).catch(() => {});
-          if (!signal.aborted) download(file);
+          if (!signal.aborted) await download(file);
         } catch (e) { failed(e); }
       };
     }

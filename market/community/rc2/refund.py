@@ -7,9 +7,18 @@ from chain import GENESIS, _encode, _decode
 from terms import require
 
 
-def ticket(txid, payment):
-    return dict(schema='xctest2/refund/1', genesis=GENESIS, lockTxId=txid,
+def ticket(txid, payment, accounts=()):
+    # Recover original public descriptors by script, even after identity rotation.
+    # The SDK only needs the original payment. The wallet also rebuilds both locks.
+    item = dict(schema='xctest2/refund/1', genesis=GENESIS, lockTxId=txid,
                 payment=json.loads(_encode(payment)))
+    if len(payment.payments) == 1:
+        wanted = (payment.refund_lock, payment.payments[0].script)
+        known = {a.lock:dict(keys=[k.hex() for k in a.keys],delay=a.delay)
+                 for a in accounts if a.lock in wanted}
+        if all(script in known for script in wanted):
+            item['accounts'] = [known[script] for script in wanted]
+    return item
 
 
 def prepare_refund(chain, receipt, signer, expected_lock):

@@ -1,7 +1,9 @@
-import { walletIdentity, amountField, esc, icon, action, dataTitle, nameOf, money, stars, when, options, modelSelect } from './ui.js';
+import { canResend } from './resend.js';
+import { backupForm } from './backup-dialog.js';
+import { walletIdentity, amountField, esc, icon, action, dataTitle, nameOf, money, when, options, modelSelect } from './ui.js';
 import { licenses, modes, deliveries, deliveryOptions, demandOpen, fits, responsesFor, checkQuote, buyerTotal, settlementRangeIssue, canSample, canEditListing, canEditDemand, identityIssue, offchainListings, localFeedback } from './community.js';
-import { peerOf, reputation, isConfirmed, canReview } from './reputation.js';
-import { chatButton, demandBudgetNotice, permissionsView, profileLink, recordBadge, reviewReply, sampleButton, statusOf, tradeNotices } from './views.js';
+import { peerOf, reputation, isConfirmed, canReview, canStartReview, validReviewMarker, ratingInfo } from './reputation.js';
+import { chatButton, demandBudgetNotice, permissionsView, profileLink, productSummary, recordBadge, reviewStars, reviewReply, sampleButton, statusOf, tradeNotices } from './views.js';
 import { models } from './match.js';
 import { disclosed, fileFingerprint } from './trade.js';
 import { resaleLookup } from './rights.js';
@@ -145,7 +147,13 @@ function fees(amount, terms, settled = false, chain = terms) {
     ${row('买家锁款总支出', money(total,chain))}</div>`;
 }
 
-function chainDetail(t, { chain, did, canTransfer }) {
+function canBackup(t, state) {
+  return state.canTransfer && !state.chain?.guest && t?.network === 'xctest2' && t.buyer === state.did &&
+    fileFingerprint(t.delivery === 'result' ? t.resultFingerprint : t.fingerprint);
+}
+
+function chainDetail(t, state) {
+  const { chain, did, canTransfer } = state;
   // 仅导出核对资金和签收需要的字段，避免带出分析请求、文件指纹和身份材料。
   const keys = ['network','id','listingId','termsHash','termsTxId','delivery','amount','fundingFee','lockFee','settleFee','commission','sellerNet',
     'status','delivered','lockTxId','lockHeight','lockBlockHash','pendingTxId','txId','height','blockHash','settlement','disclosureRisk'];
@@ -160,6 +168,15 @@ function chainDetail(t, { chain, did, canTransfer }) {
     (t.termsHash ? row('成交条款摘要', t.termsHash) : '') +
     (t.termsTxId ? row('成交存证备款交易', t.termsTxId) : '') +
     row('买家签收', t.delivered ? '已确认' : '未确认') +
+    (canTransfer && canResend(t,state) ? action('resendCipher', t.id, '导出原单密文', 'outline') +
+      '<small role="status">仅供补发给原买家。导出的密文不含钥匙，买家还需保留原单解密材料。</small>' : '') +
+    (did === t.buyer && t.digest && t.termsHash && t.proofPolicy === 'hkdf-zk-v1' && chain?.team && chain.plugin ?
+      (t.lockTxId ? action('savePurchase', t.id, '另存完整恢复包', 'outline') +
+        '<small role="status">可保存到自选同步盘，用原钱包恢复。含锁款编号、签名时间、加密凭据和密文。</small>' : '') +
+      action('saveCipher', t.id, '另存原单密文', 'outline') +
+      '<small role="status">密文需配合钱包「恢复购买数据」中的本单凭据使用。</small>' : '') +
+    (canBackup(t, state) ? '<div class="row">' + action('backupExport', t.id, '备份本单', 'outline') +
+      action('backupImport', t.id, '恢复交易备份', 'outline') + '</div><small>更换设备前请保存加密交易备份。仅恢复钱包无法找回本机文件。</small>' : '') +
     (inspect ? action('inspectCopy', t.id, '核验本机副本', 'outline') + '<small role="status">只读本机缓存，不会发起签收。</small>' : '') +
     fees(t.amount, t, isConfirmed(t),chain) + (t.maxTotal ? row('含费上限', money(t.maxTotal,chain)) : '') + permissionsView(t) +
     (t.lockTxId ? row('锁款交易', t.lockTxId) + row('锁款输出', 0) : '') +
@@ -185,7 +202,9 @@ function listing(s, l, buying, demandId) {
   const local = s.canTransfer && fileFingerprint(l.fingerprint);
   const rights = rightsView(s, l.fingerprint, l.seller);
   const demand = demandId && s.demands.find(d => d.id === demandId);
-  const body = `<h3>${esc(l.title)}</h3><p>${esc(l.summary)}</p>${profileLink(s, l.seller)}${chatButton(s,l.seller)}
+  const hint = buying && s.chain && ratingInfo(s, l.seller, 'seller').hint;
+  const body = `<h3>${esc(l.title)}</h3><p>${esc(l.summary)}</p>${s.chain?.plugin || l.productRating ? productSummary(l, true) : ''}${profileLink(s, l.seller)}${chatButton(s,l.seller)}
+    ${hint ? '<small>' + hint + '</small>' : ''}
     ${rights.html}
     ${l.active === false ? '<small>该挂单已下架</small>' : ''}
     ${l.level ? row('数据类型', l.level === 'raw' ? '原始数据' : '已整理') : ''}
@@ -220,7 +239,7 @@ function listing(s, l, buying, demandId) {
     return ['确认交易', order + fees(l.price, s.chain) + (demand?.maxTotal ? row('含费上限', money(demand.maxTotal,s.chain)) : '') +
       (s.automatic ? '<p>创建订单时不扣款。双方在线时自动收发密文，直连可能让对方看到网络地址。请在「我的交易」核对交付材料和费用后再确认锁款。</p>' :
         '<p>创建订单时不扣款。请在「我的交易」接收密文，核对交付材料和费用后再确认锁款。</p>') +
-      (offchainListings(s) ? '<p>成交条款摘要随备款交易上链。备款与锁款分两步，备款确认后请在原订单继续锁款。</p>' : '') +
+      (offchainListings(s) ? '<p>成交条款摘要随备款交易上链。新版钱包可一次确认，备款入块后自动锁款。中断后请在原单继续，勿重复备款。</p>' : '') +
       '<div class="notice">从锁款块起，第 6 至 36 块可领取。未领取时，原退款方可从第 37 块起签字退回本金，手续费不退。有效领取后即结清，开包失败或质量问题由双方协商。</div>',
       '创建订单', rights.blocked];
   }
@@ -230,16 +249,44 @@ function listing(s, l, buying, demandId) {
     `确认交易 · ${money(l.price,s.chain)}`, rights.blocked];
 }
 
+function roleSummary(title, r) {
+  const score = r.score100 == null ? '暂不出分' : (r.score100 / 100).toFixed(2) + ' / 5';
+  const signals = [r.returned && r.returned + ' 笔收款转回', r.reciprocal && r.reciprocal + ' 笔双向成交',
+    r.unknown && r.unknown + ' 笔待核'].filter(Boolean);
+  return `<section class="role-score"><b>${title}</b>
+    ${row(r.provisional ? '初步评分' : '参考评分', score)}
+    ${row('独立交易对手', r.peers + ' 位 · ' + r.trades + ' 笔结清')}
+    ${row('收到评价', r.reviewers + ' 位 · ' + r.reviews + ' 笔')}
+    ${row('计分来源', r.counted + ' 位 · 合计权重 ' + (r.weight100 / 100).toFixed(2))}
+    ${r.counted && r.matureCount != null ? row('其中成熟评价人', r.matureCount + ' 位 · 权重 ' + (r.matureWeight100 / 100).toFixed(2)) : ''}
+    ${row('短期回流信号', signals.join(' · ') || (r.trades ? '已核记录中未发现' : '暂无成交'))}</section>`;
+}
+
+function chainReputation(s, did) {
+  const { r, age, hint } = ratingInfo(s, did);
+  if (!r) return '<p>暂无可核实的链上信誉记录，建议先小额试单。</p>';
+  return `${row('首次活跃', age == null ? '登记高度待核' : '#' + r.firstHeight + ' · 距今 ' + age + ' 块')}
+    ${r.seller ? roleSummary('卖家信誉', r.seller) + roleSummary('买家信誉', r.buyer) : roleSummary('历史综合信誉', r)}
+    ${hint ? '<p>' + hint + '</p>' : ''}
+    <details><summary>如何计算信誉</summary>
+      <p>货款结清后，已公开的评价按相同规则计分。评价时未签收会单独标注。买家、卖家和每个商品分别统计。同一对手只保留最近一票，交易金额不影响权重。</p>
+      <p>新评价人以 0.2 权重计入。锁款前已登记满 144 块，且同角色已有另外两位符合条件的独立签收对手时，按历史评价给出 0.2 至 1 的权重。</p>
+      <p>至少两位成熟评价人且其权重合计达到 1，才显示正式参考分。样本不足时加入一票权重为 1 的中性 3 星来计算初步评分，没有有效票则不出分。</p>
+      <p>首次活跃取 DID 登记高度，已知关联身份合并计算。36 块内双向成交或收款首次支出直接转回买家的订单，以及证据待核的订单不计分。回流信号无法覆盖多跳转账，也不等同于刷单。</p>
+    </details>
+    ${s.chain.guest && r.reviews ? '<small>连接钱包后可查看评价明细。</small>' : ''}`;
+}
+
 function reputationView(s, did) {
   const { tradeCount, score, counterparties, entries } = reputation(did, s.trades, s.reviews);
   const { ownerDid: owner, status } = s.identities.find(i => i.did === did) ?? {};
   const labels = { active: '使用中', pending: '待核实', conflict: '冲突待核', recovering: '找回待生效', retired: '已退役' };
   return ['信誉明细', `<h3>${nameOf(s, did)}</h3><p>${esc(did)}</p>${owner ? row('AI 代理所属身份', owner) : ''}
     ${status ? row('身份状态', labels[status] ?? '待核实') : ''}
-    ${row('金额加权评分', score ? score.toFixed(2) + ' / 5' : '暂无评分')}${row('成交笔数', tradeCount)}${row('收到评价', entries.length + ' 笔')}${row('评价来自', counterparties + ' 位交易对手')}
-    <p>货款结清且买家签收后才可评价。每笔成交按对方评分和成交金额加权，未收到评价的交易不计分。信誉仅供参考。</p>
-    ${entries.map(({ review: r, trade }) => `<div class="note">
-      <b>${nameOf(s, r.author)}</b> ${stars(r.score)}${recordBadge(r.offchain, r.id)}<p>${esc(r.text)}</p>
+    ${s.chain ? chainReputation(s, did) : row('演示金额加权评分', score ? score.toFixed(2) + ' / 5' : '暂无评分') +
+      row('成交笔数', tradeCount) + row('收到评价', entries.length + ' 笔') + row('评价来自', counterparties + ' 位交易对手')}
+    ${(s.chain?.guest ? [] : entries).map(({ review: r, trade }) => `<div class="note">
+      <b>${nameOf(s, r.author)}</b> 评${trade.seller === did ? '卖家' : '买家'} ${reviewStars(r, trade)}${recordBadge(r.offchain, r.id)}<p>${esc(r.text)}</p>
       <small>成交金额 ${money(trade.amount,s.chain)} · ${esc(trade.txId)}</small>
       ${reviewReply(r)}</div>`).join('')}`];
 }
@@ -265,6 +312,9 @@ function content(s, type, id, demandId, model, draft) {
   const item = s.listings.find(l => l.id === (type === 'trade' || type === 'deliver' ? trade?.listingId : id));
   if (['trade', 'deliver', 'review'].includes(type) && !peerOf(trade, s.did)) return ['交易不可用', '<p>请刷新后重试。</p>'];
   switch (type) {
+    case 'backupExport':
+    case 'backupImport': return canBackup(trade, s) ? backupForm(trade, type === 'backupImport')
+      : ['交易不可用', '<p>请使用原买家身份核对订单。</p>'];
     case 'reputation': return reputationView(s, id);
     case 'list': return publish(s, model, draft, null, demandId || draft?.target);
     case 'editListing': return item && canEditListing(s, item) ? publish(s, model, null, item)
@@ -313,16 +363,29 @@ function content(s, type, id, demandId, model, draft) {
         row('结果指纹', trade.resultFingerprint ?? '待卖家准备') : ''}
       ${trade.network === 'xctest2' ? chainDetail(trade, s) :
         row('交易编号', trade.txId || '暂未返回') + row('区块高度', trade.height ?? '—')}`];
-    case 'review':
-      if (!canReview(trade)) return ['暂不可评价', '<p>货款结清且买家签收后才可评价。</p>'];
+    case 'review': {
+      if (!canStartReview(trade, s.did)) return ['暂不可评价', '<p>请核对结清状态。未签收时由买家先发起评价。</p>'];
+      const existing = s.reviews.filter(r => r.tradeId === id);
+      if (existing.some(r => r.author === s.did)) return ['已评价', '<p>每笔交易只能评价一次。</p>'];
+      if (trade.reviewClosed) return ['互评期已结束', '<p>仍可回复对方的评价。</p>'];
+      const buyer = trade.buyer === s.did;
+      const choices = options({ 1: '1 星', 2: '2 星', 3: '3 星', 4: '4 星', 5: '5 星' });
+      const blind = local && !existing.length;
+      const info = trade.reviewUntil ? '请在 ' + when(trade.reviewUntil) + ' 前提交，提交后双方评价一同公开。' :
+        '双方提交后同时公开。若只有一方提交，首评 7 天后公开，届时另一方只能回复。';
       return ['评价对方', hidden('tradeId', id) + row('成交金额', money(trade.amount,s.chain)) + chatButton(s,peerOf(trade,s.did)) +
-      '<label>评分<select name="score" required><option value="">请选择星级</option>' +
-      options({ 1: '1 星', 2: '2 星', 3: '3 星', 4: '4 星', 5: '5 星' }) + '</select></label>' +
-      area('text', local ? '评价内容' : '公开评价') + '<p>评价提交后不可删改。</p>', '提交评价'];
+        (!trade.delivered ? '<div class="notice">此条评价将标注「评价时未签收」，公开后按相同规则计分。评价不会签收、退款或阻止后续核验。请勿泄露文件、链接或密钥。</div>' : '') +
+        (blind ? '<div class="notice">双盲互评 · ' + info + '</div>' : '') +
+        '<div class="fields"><label>' + (buyer ? '卖家服务' : '买家履约') +
+        '<select name="score" required><option value="">请选择星级</option>' + choices + '</select></label>' +
+        (buyer && local ? '<label>商品质量（选填）<select name="productScore"><option value="">暂不评分</option>' + choices + '</select></label>' : '') +
+        '</div>' + area('text', local ? '评价内容' : '公开评价') + '<p>评价提交后不可删改。请勿填写私密信息。</p>', '提交评价'];
+    }
     case 'reply': {
       const review = s.reviews.find(r => r.id === id);
       const order = review && s.trades.find(t => t.id === review.tradeId);
-      if (!canReview(order) || peerOf(order, review.author) !== s.did || review.reply != null) {
+      if (!canReview(order) || !validReviewMarker(order, review) || peerOf(order, review.author) !== s.did ||
+          Object.hasOwn(review, 'pendingUntil') || review.reply != null) {
         return ['暂不可回复', '<p>请刷新并核对交易与评价状态。</p>'];
       }
       return ['回复评价', hidden('reviewId', id) + `<p>${esc(review.text)}${recordBadge(review.offchain, review.id)}</p>`
@@ -339,7 +402,7 @@ function dialog(s, type, id, demandId, model, draft) {
   return `<form data-type="${type === 'respond' ? 'offer' : type}">
     <div class="row"><h2 id="dialog-title">${title}</h2>${action('close', '', icon('close') + '<span class="sr">关闭</span>', 'close')}</div>
     ${submit ? walletIdentity(s) : ''}${body}
-    ${local ? '<div class="notice">请在钱包确认签名。' + local + '仅在本机社区保存为链下记录，不扣除测试币。</div>' : ''}
+    ${local ? '<div class="notice">请在钱包确认签名。' + local + '由社区保存为链下记录，不扣除测试币。' + (type === 'statement' ? '来源声明对访客可见。' : '公开后，已登录用户可查看详情。') + '</div>' : ''}
     ${fee ? row('链上手续费', money(s.chain.lockFee,s.chain)) : ''}
     ${fee && s.chain.team && s.chain.fundingFee != null ?
       '<small>如需先备款，将另收 ' + money(s.chain.fundingFee,s.chain) + '。备款确认后请继续原操作。</small>' : ''}<div class="error" role="alert"></div>

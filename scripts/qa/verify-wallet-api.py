@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Thread
 import time
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 import httpx
@@ -65,6 +66,8 @@ def serve(wallet):
             with httpx.Client(base_url="http://" + host + "/v1/", trust_env=False, timeout=30) as session:
                 def request(path, raw=None, expected=200):
                     r = session.get(path) if raw is None else session.post(path, json={"raw": raw})
+                    if r.status_code != expected:
+                        print("FAIL HTTP", path.partition("/")[0], "expected", expected, "got", r.status_code, file=sys.stderr)
                     check(r.status_code == expected and r.headers["cache-control"] == "no-store")
                     return r.json()
                 yield request
@@ -139,7 +142,13 @@ def exercise(f, wallet, db):
     h = http("status")
     check(h["height"] == 207 and h["tip"] == rpc("getbestblockhash"))
     check(h["checkpoint"] is None and h["teamAnchor"] is None)
-    check(http("wallet/" + info["market"], expected=400)["detail"])
+    # A new index can read a script account. Ordinary transfers still require
+    # a regular recipient, checked separately during preflight below.
+    account = http("wallet/" + info["market"])
+    check(account["address"] == info["market"] and account["tip"] == h["tip"])
+    check(account["available"] == sum(o["amount"] for o in account["utxos"]))
+    check(all(o["script"] == address_script(info["market"]).hex() for o in account["utxos"]))
+    check(http("wallet/" + info["market"][:-1], expected=400)["detail"])
     check(f.read(f.recipient)["available"] == 0)
     prev = f.rpc.get_output(f.source, 0)
     amount, fee = info["value"], info["fee"]
@@ -166,7 +175,7 @@ def exercise(f, wallet, db):
     http("preflight", sign(info["market"]).serialize().hex(), 400)
     http("preflight", sign(f.recipient, fee_out=fee+1).serialize().hex(), 409)
     check(not rpc("getrawmempool") and not wallet.index.submitted(tx.txid))
-    print("PASS 拒绝 P2SH32 市场地址查询及转账，拒绝高出 1 聪的双输出手续费，未写链")
+    print("PASS 允许查询 P2SH32 账户，拒绝错误地址、向脚本账户普通转账及多收 0.00000001 测试币手续费，未写链")
     f.submit("preflight", raw)
     check(not wallet.index.reserved(f.source, 0) and not wallet.index.submitted(tx.txid))
     sent = f.submit("broadcast", raw)
@@ -245,6 +254,11 @@ def exercise(f, wallet, db):
                 reopened.q("UPDATE reservations SET tx=? WHERE prev=? AND n=1", (next_tx.txid, tx.txid))
             check(not rpc("getrawmempool") and not accepted.attempts)
             print("PASS 预留记录不匹配时拒绝提交，未广播")
+            # The same genesis and txid never authorize crossing index scopes.
+            with patch.object(retry, "isolated", not retry.isolated):
+                req("broadcast", lost, 503)
+            check(reopened.reserved(tx.txid, 1) and not rpc("getrawmempool") and not accepted.attempts)
+            print("PASS 原签名补交时网络与预留索引范围不一致，拒绝广播并保留原输入")
             expected = {"txid": next_tx.txid}
             check(req("preflight", lost) == expected and not accepted.attempts)
             check(reopened.reserved(tx.txid, 1) and not rpc("getrawmempool"))

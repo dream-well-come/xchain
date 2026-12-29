@@ -10,7 +10,10 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const wallet = join(root, 'wallet');
 const site = communityOrigin(process.argv.slice(2));
-const outputRoot = site ? join(root, '.stage/community-wallet', new URL(site).hostname) : wallet;
+const base = process.env.WEB3AI_WALLET_OUTPUT
+const outputRoot = base ? (site
+  ? join(base, process.argv[2] === '--seed' ? 'seed-wallet' : 'community-wallet', new URL(site).hostname)
+  : join(base, 'default/wallet')) : site ? join(root, '.stage/community-wallet', new URL(site).hostname) : wallet;
 const sites = ['http://127.0.0.1:4178', ...(site ? [site] : [])];
 const extension = join(wallet, 'upstream/extension');
 const keys = JSON.parse(await readFile(join(wallet, 'extension-keys.json'), 'utf8'));
@@ -46,13 +49,21 @@ try {
     if (merged) {
       const overlay = join(wallet, 'merged')
       execFileSync('patch', ['-p1', '-F0', '-i', join(overlay, 'team.patch')], { cwd:stage, stdio:'inherit' })
-      for (const file of ['routes.ts', 'merged.css', 'vite.config.ts']) {
-        await writeFile(join(stage, file === 'vite.config.ts' ? '' : 'src', file), await readFile(join(overlay, file)))
+      for (const file of ['routes.ts', 'merged.css', 'refund.ts', 'nodes.ts', 'checkout.ts', 'order-ticket.ts', 'recovery.ts', 'recovery.html', 'refund-ticket.ts', 'refund.html', 'vite.config.ts']) {
+        await writeFile(join(stage, file === 'vite.config.ts' || file.endsWith('.html') ? '' : 'src', file), await readFile(join(overlay, file)))
       }
       if (site) await appendFile(join(stage, 'src/routes.ts'), '\ncommunities.push(' + JSON.stringify(site) + ')\n')
+      execFileSync('patch', ['-p1', '-F0', '-i', join(overlay, 'refund.patch')], { cwd:stage, stdio:'inherit' })
+      execFileSync('patch', ['-p1', '-F0', '-i', join(overlay, 'recovery.patch')], { cwd:stage, stdio:'inherit' })
+      execFileSync('patch', ['-p1', '-F0', '-i', join(overlay, 'checkout.patch')], { cwd:stage, stdio:'inherit' })
+      const delivery = join(stage,'src/delivery')
+      await mkdir(delivery)
+      for (const name of ['vault','source','fingerprint','dataset-members','file-format','file-progress','sha256','open-delivery']) {
+        await writeFile(join(delivery,name+'.js'), await readFile(join(root,'market/community/src',name+'.js')))
+      }
       execFileSync(process.execPath, [join(tools, 'typescript/bin/tsc'), '--noEmit'], { cwd:stage, stdio:'inherit' })
     }
-    const release = merged ? '2.2.4' : version
+    const release = merged ? '2.2.7' : version
     const origin = 'http://127.0.0.1:' + port;
     const output = join(stage, dir);
     execFileSync(process.execPath, [join(tools, 'vite/bin/vite.js'), 'build'], {
@@ -64,7 +75,8 @@ try {
     assert.equal(manifest.version, release);
     assert.equal(manifest.manifest_version, 3);
     assert.deepEqual(manifest.permissions, ['storage']);
-    const expected = merged ? ['http://127.0.0.1:4178', 'https://wallet.xchain-team.workers.dev'] : [origin]
+    const expected = merged ? ['http://127.0.0.1:4178', 'https://wallet.xchain-team.workers.dev', origin] : [origin]
+    assert.deepEqual(manifest.optional_host_permissions, merged ? ['https://*/*'] : undefined);
     assert.deepEqual(manifest.host_permissions, expected.map(v => v + '/*'));
     assert.deepEqual(manifest.externally_connectable, {
       matches: merged ? sites.map(v => v + '/*') : ['http://127.0.0.1:4178/*', 'http://127.0.0.1:4179/*'],
@@ -73,7 +85,7 @@ try {
     const worker = merged ? 'protocol-unified-' + release + variant + '.js' : 'protocol-worker.js'
     assert.deepEqual(manifest.background, { service_worker: worker, type: 'module' });
     assert.deepEqual(manifest.content_security_policy.extension_pages.split(';').map(s => s.trim())
-      .filter(s => s.startsWith('connect-src')), ['connect-src ' + expected.join(' ')]);
+      .filter(s => s.startsWith('connect-src')), ['connect-src ' + expected.join(' ') + (merged ? ' https:' : '')]);
     const publicKey = keys[mode === 'isolated' ? 'isolated' : 'team']
     const key = Buffer.from(publicKey, 'base64');
     const pub = createPublicKey({ key, format: 'der', type: 'spki' });
@@ -87,6 +99,13 @@ try {
     await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
     const file = 'Web3AI-xChain-Chrome-' + release + '-' + (merged ? 'unified' : mode === 'follower' ? 'team' : mode) + '.zip';
     const files = (await readdir(output, { recursive:true })).filter(f => f !== 'assets').sort();
+    if (merged) {
+      assert.ok(files.includes('refund.html') && files.includes('recovery.html'))
+      const sha = await readFile(join(stage,'src/delivery/sha256.js'),'utf8')
+      const notice = sha.match(/^\/\*([\s\S]*?)\*\//)?.[1]
+      assert.ok(notice?.includes('Copyright Fedor Indutny'))
+      await appendFile(join(output,'THIRD_PARTY_NOTICES.txt'),'\n' + notice)
+    }
     for (const required of ['index.html', 'protocol.html', worker, 'THIRD_PARTY_NOTICES.txt']) {
       assert.ok(files.includes(required), 'Missing asset: ' + required);
     }
@@ -109,7 +128,7 @@ with ZipFile(sys.argv[1]) as z:
     builds[mode] = { id, sha256, file };
     console.log(mode, expected.join(' + '), id, sha256);
   }
-  if (site) await mkdir(outputRoot, { recursive:true });
+  if (site || base) await mkdir(outputRoot, { recursive:true });
   for (const [mode, {file}] of Object.entries(builds)) {
     if (site && mode !== 'team') continue;
     const dir = targets.find(([name]) => name === mode)[2];
